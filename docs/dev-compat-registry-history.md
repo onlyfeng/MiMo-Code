@@ -6438,3 +6438,7 @@ Compat runtime/test snapshot `a7c494174f20b8b7d2a570980aaa822a9a264ba9` inherits
 ## 2026-11-28 grouped stateless Responses reasoning propagation
 
 Compat runtime/test snapshot `5f6366209212dfefbfc7516a3430323281ac02e7` inherits the six-capability upstream `f8b87f631277fc99f956740f7c83122132f87d3e` sync through a clean merge. DC-WEBSEARCH-001 and DC-SESSION-001 keep their overlays. See [the shared synchronization record](upstream-sync-2026-11-28-f8b87f63.md).
+
+## 2026-11-30 client-supplied session ID conflict propagation
+
+Compat runtime/test snapshot `4d2d601cd766e2760010443bbe7c5603c6a5ff9d` inherits upstream #2864 through main `16eff7217e8b3bdfd240a0be579f9f93682e5c1b`. Checkpoint coverage and the session process-ownership checks pass alongside the new 409 regression. See [the synchronization record](upstream-sync-2026-11-30-832941ef.md).
