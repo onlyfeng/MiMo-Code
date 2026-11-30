@@ -4941,3 +4941,7 @@ The one-commit review advances from `6aed4550c95a25204e50ae73f1d9893312d1782a` t
 ## 2026-11-28 grouped stateless Responses reasoning
 
 The seven-commit review advances from `4b029a9b4cf838f72ecb729345ddf10d8cef9ad0` to `f8b87f631277fc99f956740f7c83122132f87d3e` (upstream pull requests #2873 through #2879). Main `4bde16cd18bff0ddb5ac35cf2531e6459461e6e2` adopts reasoning `itemId` retention for stateless Responses, the opt-in dream and distill documentation, version 0.1.18 and the inbox and sync test isolation; compat `5f6366209212dfefbfc7516a3430323281ac02e7` inherits them through a clean merge. The fork's FD-009 route test replaces the upstream case that #2879 fixes. The bundled guidance snapshot advances from `79c6e5a01d15cf376a4033524de387a932fd6a7f` to the synchronization merge. No entry changes. See [the synchronization record](upstream-sync-2026-11-28-f8b87f63.md).
+
+## 2026-11-30 client-supplied session ID conflict
+
+The one-commit review advances from `f8b87f631277fc99f956740f7c83122132f87d3e` to `832941ef7125bd9ca3351cde0db00a531148429d` (upstream #2864). Main `16eff7217e8b3bdfd240a0be579f9f93682e5c1b` adopts HTTP 409 and the conflicting session ID for repeat creation. Compat `4d2d601cd766e2760010443bbe7c5603c6a5ff9d` inherits the response alongside its checkpoint-coverage API. See [the synchronization record](upstream-sync-2026-11-30-832941ef.md).
