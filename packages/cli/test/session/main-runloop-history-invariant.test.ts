@@ -193,7 +193,10 @@ describe("main runLoop history monotonic-growth invariant", () => {
     }
   }, 20_000)
 
-  test("overflow replay marks replayed user input as an internal hook", async () => {
+  // Upstream #2888 dropped the overflow user replay: the original request is
+  // summarized, never cloned, and only the internal continuation follows the
+  // boundary, still marked as a hook so it cannot pass for a direct request.
+  test("overflow compaction continues with an internal hook instead of cloning the user", async () => {
     await using tmp = await tmpdir({ git: true })
     const stub = startScriptedLLMServer([{ lines: textStopResponse("summary") }])
 
@@ -264,15 +267,22 @@ describe("main runLoop history monotonic-growth invariant", () => {
                 }),
               ).toBe("continue")
 
-              const replay = (yield* sessions.messages({ sessionID: session.id })).findLast(
-                (message) =>
-                  message.info.role === "user" &&
-                  message.info.id > boundary.info.id &&
-                  message.parts.some(
-                    (part) => part.type === "text" && part.text.includes("restricted-user"),
-                  ),
+              const after = (yield* sessions.messages({ sessionID: session.id })).filter(
+                (message) => message.info.role === "user" && message.info.id > boundary.info.id,
               )
-              expect(replay?.info.role === "user" && replay.info.source).toBe("hook")
+              expect(
+                after.some((message) =>
+                  message.parts.some((part) => part.type === "text" && part.text.includes("restricted-user")),
+                ),
+              ).toBe(false)
+              expect(after).toHaveLength(1)
+              const continuation = after[0]
+              expect(continuation?.info.role === "user" && continuation.info.source).toBe("hook")
+              expect(
+                continuation?.parts.every(
+                  (part) => part.type === "text" && part.synthetic === true && part.metadata?.compaction_continue === true,
+                ),
+              ).toBe(true)
             }),
           ),
       })

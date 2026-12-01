@@ -736,12 +736,16 @@ the others. Review all three together whenever `session/compaction.ts`,
   synthetic text part, so the boundary stands and the session drops below the
   trigger — EXCEPT when the step finished with `content-filter`, which is
   rejected before any of the step's content is inspected, with or without text.
-  Every other failure shape keeps upstream's rollback exactly: provider
-  overflow, repeated text, and a blocked or errored step. A step that produced
-  nothing at all is NOT decided here — it is retried first under
+  Every other failure shape keeps upstream's handling exactly: repeated text
+  and a blocked or errored step roll back, and a provider overflow of the
+  summary request rolls back without a boundary and otherwise takes upstream's
+  history-guided fallback summary (#2888), never the step's reasoning. A step
+  that produced nothing at all is NOT decided here — it is retried first under
   [FD-012](#fd-012--a-compaction-step-that-produced-nothing-is-retried-once-by-default) and
-  reaches this rollback only once that retry is exhausted. The fallback never
-  fabricates a summary — it only promotes content the model actually produced.
+  reaches this rollback only once that retry is exhausted. The reasoning
+  fallback never fabricates a summary — it only promotes content the model
+  actually produced; the overflow branch's fixed history pointer is upstream's
+  behavior, not this entry's.
 - Finish-reason boundary (a rejection list, so each entry is a recorded
   judgement rather than an accident): `content-filter` REJECTS, with or without
   text — the provider withheld the answer, so whatever leaked out before the
@@ -783,9 +787,12 @@ the others. Review all three together whenever `session/compaction.ts`,
   precisely this task, since a summary prompt invites the model to spend the
   step recapping. The reasoning IS the requested recap, so adopting it is
   strictly better than discarding a turn that cannot be retried.
-- Upstream relationship: extends upstream `compaction.ts`. The three rollback
-  branches above the fallback are unchanged, so an upstream change to any of
-  them merges cleanly; only the final no-text branch differs. Upstream
+- Upstream relationship: extends upstream `compaction.ts`. The overflow,
+  repeated-text and stop branches above the reasoning fallback are upstream's,
+  so an upstream change to any of them merges cleanly; only the final no-text
+  branch differs, and it is skipped when the overflow fallback supplied the
+  summary.
+  Upstream
   `2491aae5`'s cleanup around the whole compaction effect is adopted: an
   unprojected boundary is removed and an interrupted summary is marked aborted.
   Pure-empty retries of conversation steps belong to `SessionRetry.policy`;

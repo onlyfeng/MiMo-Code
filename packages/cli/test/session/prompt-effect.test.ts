@@ -2498,11 +2498,11 @@ it.live("re-announces the full skill catalog after compaction", () =>
   ),
 )
 
-// Overflow compaction replays the latest user turn past the boundary. When
-// that turn carries only a catalog delta, its entry stays behind; the window
-// must announce a full entry again rather than trust the delta's metadata,
-// whose text lists only the changed skill.
-it.live("re-announces a full skill catalog when overflow replay carries only a delta", () =>
+// Overflow compaction summarizes the latest user turn, which here carries only
+// a catalog delta (upstream #2888 removed the replay that used to carry it past
+// the boundary). The new window must announce a full entry again rather than
+// trust the delta's metadata, whose text lists only the changed skill.
+it.live("re-announces a full skill catalog when overflow compaction summarizes a delta turn", () =>
   provideTmpdirServer(
     Effect.fnUntraced(function* ({ dir, llm }) {
       const write = (name: string, description: string) =>
@@ -2537,8 +2537,8 @@ it.live("re-announces a full skill catalog when overflow replay carries only a d
       expect(second).toContain(delta)
       expect(second.split(entry).length - 1).toBe(1)
 
-      // Overflow replays the second turn, the one holding the delta; the first
-      // turn and its entry stay behind the boundary.
+      // Both turns, the second one's delta and the first one's entry, stay
+      // behind the boundary.
       yield* compaction.create({ sessionID: chat.id, agent: "build", model: ref, auto: true, overflow: true })
       const snapshot = yield* sessions.messages({ sessionID: chat.id })
       yield* llm.text("overflow summary")
@@ -2721,7 +2721,7 @@ for (const harness of ["codex", "auto"] as const) {
   )
 }
 
-it.live("provider-overflow compaction uses its configured model and keeps replayed media", () =>
+it.live("provider-overflow compaction uses its configured model, strips media for summary, and continues without cloning the user message", () =>
   provideTmpdirServer(
     Effect.fnUntraced(function* ({ llm }) {
       const prompt = yield* SessionPrompt.Service
@@ -2733,8 +2733,6 @@ it.live("provider-overflow compaction uses its configured model and keeps replay
         path: "/tmp/example/large.png",
         text: { value: "", start: 0, end: 0 },
       }
-      // Overflow replay only fires when earlier user content remains after the
-      // replayed message is taken out of the summarization history.
       yield* prompt.prompt({
         sessionID: chat.id,
         agent: "build",
@@ -2766,7 +2764,7 @@ it.live("provider-overflow compaction uses its configured model and keeps replay
         overflow: true,
       })
       const snapshot = yield* sessions.messages({ sessionID: chat.id })
-      yield* llm.text("overflow summary")
+      yield* llm.text("overflow summary mentioning /tmp/example/large.png")
       expect(
         yield* compaction.process({
           parentID: snapshot.at(-1)!.info.id,
@@ -2784,45 +2782,37 @@ it.live("provider-overflow compaction uses its configured model and keeps replay
         expect(JSON.stringify(request.messages[0])).not.toContain("You have been working on the task described above")
         expect(JSON.stringify(request.messages.at(-1))).toContain("1. Task Overview")
       }
-      expect(JSON.stringify(request)).not.toContain(mcpErrorImage)
+      // Summary call includes the latest user turn and attachment path while stripping image bytes.
+      const serializedReq = JSON.stringify(request)
+      expect(serializedReq).toContain("inspect this image")
+      expect(serializedReq).toContain("/tmp/example/large.png")
+      expect(serializedReq).not.toContain(mcpErrorImage)
 
-      // The prompt path persists `source`; the replayed user message must keep
-      // the media file part (including source) verbatim.
+      // Persisted history keeps only the original image message and a synthetic compaction_continue.
       const after = yield* sessions.messages({ sessionID: chat.id })
       const userMessages = after.filter((message) => message.info.role === "user")
-      const originalFile = userMessages
-        .find((message) => message.info.id !== userMessages.at(-1)!.info.id && message.parts.some((part) => part.type === "file"))!
-        .parts.find((part) => part.type === "file")
+      const fileUsers = userMessages.filter((message) => message.parts.some((part) => part.type === "file"))
+      expect(fileUsers).toHaveLength(1)
+      const originalFile = fileUsers[0]!.parts.find((part) => part.type === "file")
       expect(originalFile?.type).toBe("file")
       if (originalFile?.type === "file") expect(originalFile.source).toEqual(imageSource)
-      const replayed = userMessages.at(-1)!
-      expect(replayed.parts.some((part) => part.type === "text" && part.text.includes("[Attached image/png"))).toBe(false)
-      const replayedFile = replayed.parts.find((part) => part.type === "file")
-      expect(replayedFile?.type).toBe("file")
-      expect(replayedFile?.source).toEqual(imageSource)
-      if (replayedFile?.type === "file") {
-        expect(replayedFile.mime).toBe("image/png")
-        expect(replayedFile.filename).toBe("large.png")
-        expect(replayedFile.url).toBe(mcpErrorImageURL)
-      }
 
-      // The next model turn for the replayed message sends the image on the wire.
+      const followup = userMessages.at(-1)!
+      expect(followup.parts.some((part) => part.type === "file")).toBe(false)
+      expect(
+        followup.parts.every(
+          (part) => part.type === "text" && part.synthetic === true && part.metadata?.compaction_continue === true,
+        ),
+      ).toBe(true)
+
+      // The next model turn receives the summary and synthetic continuation without inline replayed media.
       yield* llm.text("continued")
       yield* prompt.loop({ sessionID: chat.id })
       const followUp = (yield* llm.inputs).at(-1)!
       const followUpSerialized = JSON.stringify(followUp)
-      expect(followUpSerialized).toContain(mcpErrorImage)
-      expect(followUpSerialized).not.toContain("[Attached image/png")
-      expect(followUp).toMatchObject({
-        messages: expect.arrayContaining([
-          {
-            role: "user",
-            content: expect.arrayContaining([
-              expect.objectContaining({ type: "image_url", image_url: { url: mcpErrorImageURL } }),
-            ]),
-          },
-        ]),
-      })
+      expect(followUpSerialized).toContain("overflow summary mentioning /tmp/example/large.png")
+      expect(followUpSerialized).toContain("`history` tool")
+      expect(followUpSerialized).not.toContain(mcpErrorImage)
     }),
     {
       git: true,
@@ -2831,6 +2821,300 @@ it.live("provider-overflow compaction uses its configured model and keeps replay
         agent: { compaction: { model: "test/gpt-5-test" } },
       }),
     },
+  ),
+)
+
+it.live("provider-overflow compaction shrinks large tool outputs for summary and falls back to history-guided summary when the summary call overflows", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const compaction = yield* SessionCompaction.Service
+      const chat = yield* sessions.create({ title: "Overflow summary shrink and fallback" })
+
+      // Seed a turn with an oversized completed tool result (> 8K tokens).
+      const userMsg = yield* prompt.prompt({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        noReply: true,
+        parts: [{ type: "text", text: "analyze large log" }],
+      })
+      const asstId = MessageID.ascending()
+      yield* sessions.updateMessage({
+        id: asstId,
+        sessionID: chat.id,
+        agentID: "main",
+        role: "assistant",
+        parentID: userMsg.info.id,
+        time: { created: Date.now(), completed: Date.now() },
+        modelID: ref.modelID,
+        providerID: ref.providerID,
+        mode: "build",
+        agent: "build",
+        path: { cwd: "/tmp/example", root: "/tmp/example" },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        finish: "tool-calls",
+      })
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        sessionID: chat.id,
+        messageID: asstId,
+        type: "tool",
+        tool: "read",
+        callID: "call_huge_log",
+        state: {
+          status: "completed",
+          input: { file_path: "/tmp/example/huge.log" },
+          output: "L".repeat(40_000),
+          title: "read",
+          metadata: {},
+          time: { start: 1, end: 2 },
+        },
+      })
+
+      // Case A: overflow compaction shrinks the oversized tool output in the summary request.
+      const boundaryA = yield* compaction.create({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        auto: true,
+        overflow: true,
+        agentID: "main",
+      })
+      const snapA = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      yield* llm.text("SHRUNK_SUMMARY")
+      expect(
+        yield* compaction.process({
+          parentID: boundaryA,
+          messages: snapA,
+          sessionID: chat.id,
+          auto: true,
+          overflow: true,
+          agentID: "main",
+        }),
+      ).toBe("continue")
+      const summaryReqA = JSON.stringify((yield* llm.inputs)[0])
+      expect(summaryReqA).toContain("analyze large log")
+      expect(summaryReqA).toContain("Tool result omitted during compaction:")
+      expect(summaryReqA).not.toContain("L".repeat(2_000))
+
+      // Case B: if the summary call itself returns HTTP 400 overflow, fall back to a
+      // history-guided projection with an actionable message_id anchor so the session
+      // keeps running instead of stranding.
+      yield* llm.text("after shrunk")
+      yield* prompt.loop({ sessionID: chat.id })
+      const nextHugeUser = yield* prompt.prompt({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        format: { type: "json_schema", schema: { type: "object" }, retryCount: 2 },
+        tools: { read: true },
+        task_id: "task_fallback_check",
+        noReply: true,
+        parts: [{ type: "text", text: "next huge request" }],
+      })
+      const boundaryB = yield* compaction.create({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        auto: true,
+        overflow: true,
+        agentID: "main",
+      })
+      const snapB = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      yield* llm.error(400, { type: "error", error: { code: "context_length_exceeded" } })
+      expect(
+        yield* compaction.process({
+          parentID: boundaryB,
+          messages: snapB,
+          sessionID: chat.id,
+          auto: true,
+          overflow: true,
+          agentID: "main",
+        }),
+      ).toBe("continue")
+
+      const afterB = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      const boundaryMsgB = afterB.find((m) => m.info.id === boundaryB)
+      expect(boundaryMsgB).toBeDefined()
+      const boundaryPartB = boundaryMsgB!.parts.find(
+        (p): p is MessageV2.CompactionPart => p.type === "compaction",
+      )
+      expect(boundaryPartB?.projection?.summary).toContain("could not be summarized automatically")
+      expect(boundaryPartB?.projection?.summary).toContain('operation="around"')
+      expect(boundaryPartB?.projection?.summary).toContain(`message_id="${nextHugeUser.info.id}"`)
+      expect(boundaryPartB?.projection?.summary).toContain(chat.id)
+
+      const summaryMsgB = afterB.find((m) => m.info.id === boundaryPartB?.projection?.summary_message_id)
+      expect(summaryMsgB?.info.role).toBe("assistant")
+      if (summaryMsgB?.info.role === "assistant") expect(summaryMsgB.info.error).toBeUndefined()
+
+      // Synthetic continuation preserves format, tools, and task_id from the compacted turn.
+      const continueMsgB = afterB.at(-1)!
+      expect(continueMsgB.info.role).toBe("user")
+      if (continueMsgB.info.role === "user") {
+        expect(continueMsgB.info.format).toEqual({ type: "json_schema", schema: { type: "object" }, retryCount: 2 })
+        expect(continueMsgB.info.tools).toEqual({ read: true })
+        expect(continueMsgB.info.task_id).toBe("task_fallback_check")
+      }
+
+      // Subsequent prompt.loop sends the fallback summary with anchor ID and preserves json_schema format.
+      yield* llm.tool("StructuredOutput", { recovered: true })
+      const loopResult = yield* prompt.loop({ sessionID: chat.id })
+      expect(loopResult.info.role).toBe("assistant")
+      if (loopResult.info.role === "assistant") {
+        expect(loopResult.info.structured).toEqual({ recovered: true })
+      }
+      const recoveredReq = (yield* llm.inputs).at(-1)!
+      const recoveredText = JSON.stringify(recoveredReq)
+      expect(recoveredText).toContain("could not be summarized automatically")
+      expect(recoveredText).toContain(nextHugeUser.info.id)
+    }),
+    { git: true, config: providerCfg },
+  ),
+)
+
+it.live("auto compaction skips autocontinue when a real user arrives mid-compaction, but keeps it when the arrived inbox input is cancelled", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const compaction = yield* SessionCompaction.Service
+      const chat = yield* sessions.create({ title: "Compaction arrived steer guard" })
+
+      yield* prompt.prompt({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        noReply: true,
+        parts: [{ type: "text", text: "first turn" }],
+      })
+      yield* llm.text("first reply")
+      yield* prompt.loop({ sessionID: chat.id })
+
+      // Case A: non-cancelled user arrives mid-compaction → no synthetic compaction_continue.
+      const boundaryA = yield* compaction.create({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        auto: true,
+        agentID: "main",
+      })
+      const snapA = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      const releaseA = defer<void>()
+      yield* llm.hold("SUMMARY_WITH_STEER", releaseA.promise)
+      const procA = yield* compaction
+        .process({
+          parentID: boundaryA,
+          messages: snapA,
+          sessionID: chat.id,
+          auto: true,
+          agentID: "main",
+        })
+        .pipe(Effect.forkChild)
+      yield* llm.wait(2)
+
+      const steerUser = yield* sessions.updateMessage({
+        id: MessageID.ascending(),
+        sessionID: chat.id,
+        agentID: "main",
+        role: "user" as const,
+        time: { created: Date.now() },
+        agent: "build",
+        model: ref,
+      })
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        sessionID: chat.id,
+        messageID: steerUser.id,
+        type: "text",
+        text: "steer arrived during compaction",
+      })
+
+      releaseA.resolve(undefined)
+      expect(yield* Fiber.join(procA)).toBe("continue")
+
+      const afterA = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      const postUsersA = afterA
+        .slice(afterA.findIndex((m) => m.info.id === boundaryA) + 1)
+        .filter((m) => m.info.role === "user")
+      expect(postUsersA.map((m) => m.info.id)).toEqual([steerUser.id])
+
+      // Case B: arrived user whose inbox receipt is already cancelled → compaction_continue is still injected.
+      yield* llm.text("steer reply")
+      yield* prompt.loop({ sessionID: chat.id })
+      const boundaryB = yield* compaction.create({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        auto: true,
+        agentID: "main",
+      })
+      const snapB = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      const releaseB = defer<void>()
+      yield* llm.hold("SUMMARY_WITH_CANCELLED_STEER", releaseB.promise)
+      const procB = yield* compaction
+        .process({
+          parentID: boundaryB,
+          messages: snapB,
+          sessionID: chat.id,
+          auto: true,
+          agentID: "main",
+        })
+        .pipe(Effect.forkChild)
+      yield* llm.wait(4)
+
+      const cancelledUser = yield* sessions.updateMessage({
+        id: MessageID.ascending(),
+        sessionID: chat.id,
+        agentID: "main",
+        role: "user" as const,
+        time: { created: Date.now() },
+        agent: "build",
+        model: ref,
+      })
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        sessionID: chat.id,
+        messageID: cancelledUser.id,
+        type: "text",
+        text: "cancelled steer",
+      })
+      const now = Date.now()
+      Database.use((db) =>
+        db
+          .insert(InboxTable)
+          .values({
+            id: `inbox_${cancelledUser.id}`,
+            receiver_session_id: chat.id,
+            receiver_actor_id: "main",
+            type: "prompt",
+            input_message_id: cancelledUser.id,
+            state: "cancelled",
+            outcome: "never_ran",
+            epoch: 0,
+            consumed: false,
+            idempotency_key: "",
+            created_at: now,
+            time_updated: now,
+          })
+          .run(),
+      )
+
+      releaseB.resolve(undefined)
+      expect(yield* Fiber.join(procB)).toBe("continue")
+
+      const afterB = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      const postUsersB = afterB
+        .slice(afterB.findIndex((m) => m.info.id === boundaryB) + 1)
+        .filter((m) => m.info.role === "user")
+      expect(
+        postUsersB.some((m) => m.parts.some((p) => p.type === "text" && p.metadata?.compaction_continue === true)),
+      ).toBe(true)
+    }),
+    { git: true, config: providerCfg },
   ),
 )
 
@@ -9515,7 +9799,7 @@ admissionMcpIt.live(
 )
 
 failedAdmissionMcpIt.live(
-  "overflow compaction replays the active request when a direct MCP resource admission fails",
+  "overflow compaction summarizes and continues the active request when a direct MCP resource admission fails",
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ llm }) {
@@ -9537,7 +9821,7 @@ failedAdmissionMcpIt.live(
           messageID: active.id,
           sessionID: chat.id,
           type: "text",
-          text: "ACTIVE_REQUEST_MUST_BE_REPLAYED",
+          text: "ACTIVE_REQUEST_MUST_BE_SUMMARIZED",
         })
         yield* compaction.create({ sessionID: chat.id, agent: "build", model: ref, auto: true, overflow: true })
         const boundary = (yield* sessions.messages({ sessionID: chat.id })).find((message) =>
@@ -9615,33 +9899,47 @@ failedAdmissionMcpIt.live(
           result.parts.some((part) => part.type === "text" && part.text === "continued after failed admission"),
         ).toBe(true)
         expect(messages.some((message) => message.info.id === directMessageID)).toBe(false)
-        const replay = messages.filter(
+        // Upstream #2888: the active request is summarized, never cloned; the one
+        // hook user after the summary is the synthetic continuation.
+        const continuation = messages.filter(
           (message) =>
             message.info.role === "user" &&
             message.info.source === "hook" &&
             !message.parts.some((part) => part.type === "compaction"),
         )
-        expect(replay).toHaveLength(1)
+        expect(continuation).toHaveLength(1)
         expect(
-          replay[0].parts.some((part) => part.type === "text" && part.text === "ACTIVE_REQUEST_MUST_BE_REPLAYED"),
+          continuation[0].parts.every(
+            (part) => part.type === "text" && part.synthetic === true && part.metadata?.compaction_continue === true,
+          ),
         ).toBe(true)
+        expect(
+          messages.filter((message) =>
+            message.parts.some((part) => part.type === "text" && part.text === "ACTIVE_REQUEST_MUST_BE_SUMMARIZED"),
+          ),
+        ).toHaveLength(1)
         const compactionSummary = messages.find(
           (message) => message.info.role === "assistant" && message.info.summary === true,
         )
         expect(compactionSummary).toBeDefined()
         if (boundary && compactionSummary) {
           expect(MessageV2.compareOrder(boundary.info, compactionSummary.info)).toBeLessThan(0)
-          expect(MessageV2.compareOrder(compactionSummary.info, replay[0].info)).toBeLessThan(0)
+          expect(MessageV2.compareOrder(compactionSummary.info, continuation[0].info)).toBeLessThan(0)
           expect(compactionSummary.info.role).toBe("assistant")
           if (compactionSummary.info.role === "assistant")
             expect(compactionSummary.info.parentID).toBe(boundary.info.id)
         }
         expect(result.info.role).toBe("assistant")
         if (result.info.role === "assistant") {
-          expect(result.info.parentID).toBe(replay[0].info.id)
-          expect(MessageV2.compareOrder(replay[0].info, result.info)).toBeLessThan(0)
+          expect(result.info.parentID).toBe(continuation[0].info.id)
+          expect(MessageV2.compareOrder(continuation[0].info, result.info)).toBeLessThan(0)
         }
-        expect(JSON.stringify((yield* llm.inputs).at(-1)?.messages)).toContain("ACTIVE_REQUEST_MUST_BE_REPLAYED")
+        const inputs = yield* llm.inputs
+        expect(JSON.stringify(inputs[0]?.messages)).toContain("ACTIVE_REQUEST_MUST_BE_SUMMARIZED")
+        const last = JSON.stringify(inputs.at(-1)?.messages)
+        expect(last).toContain("failed admission race summary")
+        expect(last).toContain("Continue if you have next steps")
+        expect(last).not.toContain("ACTIVE_REQUEST_MUST_BE_SUMMARIZED")
       }),
       {
         git: true,

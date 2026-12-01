@@ -1734,10 +1734,12 @@ own source list remains the complete watch surface.
   moving the current reminder would make a reloaded prompt differ from the
   first send. An attachment-only all-synthetic prompt keeps the caller `system`
   on the persisted user (`prompt.system ?? input.system`) while still skipping
-  the `resolvePrompt` fallback. Overflow replay copies media `file` parts
-  verbatim under FC-001's `commitUserMessageIfLatest`, keeping `source: "hook"`
-  and `task_id`. Responses tool images stay tied to their tool call, using the
-  actual adapter provider and shared image limits.
+  the `resolvePrompt` fallback. Provider-overflow compaction no longer clones
+  the request (upstream #2888 removed the replay): the original message and its
+  media stay behind the boundary, and only the `source: "hook"` continuation
+  follows, committed through FC-001's `commitUserMessageIfLatest` with the
+  request's `format`, `tools` and `task_id`. Responses tool images stay tied to
+  their tool call, using the actual adapter provider and shared image limits.
 - Automatic titles use persisted genuine user text, the configured lite model
   then the exact source model, and an isolated StructuredOutput request;
   attachment-only input keeps a filename fallback and image bytes never enter
@@ -1757,7 +1759,7 @@ own source list remains the complete watch surface.
 - Tests/evidence: `test/session/image-envelope-read-order.test.ts` (fails if
   the legacy guard or the reorder is removed), the persisted read-back,
   envelope and attachment-only-system cases of `test/session/prompt.test.ts`,
-  the keeps-replayed-media case of `test/session/prompt-effect.test.ts`,
+  the no-clone provider-overflow case of `test/session/prompt-effect.test.ts`,
   `test/session/tool-gate-cancel.test.ts`, `test/history/import.test.ts`,
   the pure-empty identity case of `invalid-output-continuation.test.ts`, the
   `sessionErrorText` regression, and
@@ -2146,9 +2148,12 @@ own source list remains the complete watch surface.
   Compaction is the third `getFrozen` consumer: its projection suppresses
   historical generated catalogs and keeps current reminder metadata, its system
   excludes the retired catalog, and the next context window receives an entry
-  reminder. Overflow replay copies every non-`compaction` part verbatim,
-  including media (FC-009), while the summarization request itself strips media
-  under overflow. Rows already marked `time.compacted` still project the cleared
+  reminder. Provider-overflow compaction summarizes the whole turn with media
+  stripped and oversized tool results shrunk, and no longer replays the request
+  (upstream #2888). If that summary request itself overflows past a boundary,
+  the projection stores upstream's history-guided fallback summary, anchored at
+  the request's message ID, instead of rolling back. Rows already marked
+  `time.compacted` still project the cleared
   placeholder, a config that still sets the removed `compaction.prune` loads
   with one warning, and checkpoint thresholds resolve against `usable()`.
   `/status` labels the ratio gap `headroom`; the buffer setting only validates
@@ -2169,9 +2174,16 @@ own source list remains the complete watch surface.
   waits for that actor's pending admissions before and after inserting an
   automatic continuation, and a newer committed request removes the exact stale
   continuation and its parts; a failed or interrupted admission releases the
-  wait, and another actor's pending request does not block. Snapshot tails use
-  message identity and the actual chronological endpoint, not an array length
-  shared across views.
+  wait, and another actor's pending request does not block. An arrived external
+  request drives the run unless every inbox receipt it has is cancelled or
+  rejected (upstream #2888). Inputs that will not run stay visible and the
+  continuation is committed after the newest of them; any other arrival leaves
+  the boundary as the expected latest user, so the atomic commit refuses. A
+  request without a receipt still drives the run: the loop orders by persisted
+  position rather than ID and answers it even when it predates the summary, so
+  upstream's ID-order exception for such requests is not adopted. Snapshot
+  tails use message identity and the actual chronological endpoint, not an
+  array length shared across views.
 - Upstream relationship: adopts upstream's max-context controls and ratio-only
   trigger. The retained fork adaptations concern bounded projection, frozen
   request identity, and no-tool summaries, not extra trigger headroom. Upstream
@@ -2179,8 +2191,10 @@ own source list remains the complete watch surface.
   `SessionCompaction.prune`, rebuild-time microcompact, pressure levels and
   `MIMOCODE_DISABLE_PRUNE`), and the fork's `observedToolParts` protection
   inside `SessionCompaction.prune` retired with it. Upstream's boundary-model
-  summary selection and failed/interrupted cleanup are adopted; compat keeps
-  active-only frozen tool membership and its tail budget under DC-CONTEXT-001.
+  summary selection and failed/interrupted cleanup are adopted, as are #2888's
+  replay-free overflow summarization and summary-overflow fallback; its
+  continuation gate is adapted as described above. Compat keeps active-only
+  frozen tool membership and its tail budget under DC-CONTEXT-001.
 - Watch surfaces: `packages/cli/src/config/config.ts`,
   `packages/cli/src/flag/flag.ts`,
   `packages/cli/src/session/overflow.ts`,
@@ -2202,6 +2216,11 @@ own source list remains the complete watch surface.
   invalid small budgets and checks candidate triggers against the real resolver.
   `compaction-projection.test.ts` and prompt-effect regressions bind the
   projection budget, frozen system/tool bytes, and no-tool summary policy.
+  Prompt-effect's summary-overflow fallback and arrived/cancelled-steer cases
+  bind upstream #2888's fallback and continuation gate; removing either the
+  cancelled-receipt exception or the continuation anchor fails the cancelled
+  case, and the process-time projection case keeps a receipt-less request that
+  arrived during compaction as the run's driver.
 - Review basis: upstream `6203ea2e292b86e0f45d2ff2043f19bcfdcfbc85`;
   main behavior `0b665c7e681e44cac6f1a6acf18732015fb2bf86`. The selected trigger
   was additionally compared with release `2a0eb706e95a77cba34a319e9f11f33f26d4450c`
