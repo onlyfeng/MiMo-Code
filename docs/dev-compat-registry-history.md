@@ -6442,3 +6442,7 @@ Compat runtime/test snapshot `5f6366209212dfefbfc7516a3430323281ac02e7` inherits
 ## 2026-11-30 client-supplied session ID conflict propagation
 
 Compat runtime/test snapshot `4d2d601cd766e2760010443bbe7c5603c6a5ff9d` inherits upstream #2864 through main `16eff7217e8b3bdfd240a0be579f9f93682e5c1b`. Checkpoint coverage and the session process-ownership checks pass alongside the new 409 regression. See [the synchronization record](upstream-sync-2026-11-30-832941ef.md).
+
+## 2026-12-01 replay-free overflow compaction propagation
+
+Compat runtime/test snapshot `8b75e4ef229bd0a60c0062666a6ee31d364f596e` inherits upstream #2888 through main `dc329191850aec8b8f6d404b7ac774c3a6b302d0`. Request-preflight recovery now carries the active turn through the summary; five compat-only cases were updated and DC-CONTEXT-001 describes its recovery floor as a conservative bound. See [the synchronization record](upstream-sync-2026-12-01-a2ad358a.md).

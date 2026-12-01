@@ -10,15 +10,15 @@ registry/history commit does not advance either behavior reference below.
 
 ## Current review record
 
-- Last reviewed: 2026-11-30. Audited `f8b87f631277fc99f956740f7c83122132f87d3e..832941ef7125bd9ca3351cde0db00a531148429d`, upstream pull request #2864.
+- Last reviewed: 2026-12-01. Audited `832941ef7125bd9ca3351cde0db00a531148429d..a2ad358ac6612a567240e143124b32978f31ebd6`, upstream pull request #2888.
 
-- Scope: C01 (N=1). See [the synchronization record](upstream-sync-2026-11-30-832941ef.md).
+- Scope: C01–C04 (N=4). See [the synchronization record](upstream-sync-2026-12-01-a2ad358a.md).
 
-- Starting main: `d0ffd513a854f44bd137230a35c2651b90f7399c`. Starting compat: `72ffad30d404203ae8912fdb176674b0bd68d477`. Main runtime snapshot: `16eff7217e8b3bdfd240a0be579f9f93682e5c1b`. Compat runtime snapshot: `4d2d601cd766e2760010443bbe7c5603c6a5ff9d`.
+- Starting main: `7b2c20a386859f51fb9079a9dc4812572f315125`. Starting compat: `1f19b295c93c1760a76f1cb3d38c0a4d4451b8c8`. Main runtime snapshot: `dc329191850aec8b8f6d404b7ac774c3a6b302d0`. Compat runtime snapshot: `8b75e4ef229bd0a60c0062666a6ee31d364f596e`.
 
-- Result: Inherit HTTP 409 for a duplicate client-supplied session ID. DC-CONTEXT-001 keeps the checkpoint-coverage route and its SDK declarations alongside the new response. DC-SESSION-001's process-ownership contract continues to apply.
+- Result: Inherit replay-free overflow compaction, the continuation's request fields, the summary-overflow fallback and main's adapted continuation gate. Compat request preflight routes recovery to that shared compaction, so the active turn now reaches the next request through the summary and the synthetic continuation rather than verbatim; five compat-only prompt-effect cases assert that, and DC-CONTEXT-001 now calls its current-turn recovery floor a conservative bound. Preflight logic and the compat active-tool membership in `compaction.ts` are unchanged.
 
-- Validation: 19 focused cases pass on Windows with Bun 1.3.14, including checkpoint coverage and process ownership. CLI and SDK typechecks pass and lint reports zero errors. See [the synchronization record](upstream-sync-2026-11-30-832941ef.md) for validation and publication evidence.
+- Validation: on macOS with Bun 1.3.14 the full compat `prompt-effect.test.ts` and 43 further affected files pass, including the preflight, checkpoint-coverage and session-owner suites. CLI typecheck passes and lint reports zero errors. See [the synchronization record](upstream-sync-2026-12-01-a2ad358a.md) for validation and publication evidence.
 
 Earlier review records and dated propagation notes (75 sections, dated 2026-09-09 to 2026-11-06) moved verbatim to [the compat history](dev-compat-registry-history.md#2026-11-07-registry-normalization). They record past decisions; the DC entries below and the current review record above are the live contract.
 
