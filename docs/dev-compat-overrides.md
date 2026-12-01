@@ -350,7 +350,11 @@ unchanged until a user sets them.
   from a compaction summary, or from a step on another model; the estimate then
   decides, as it does when the measured request also reaches the trigger. A
   measurement never raises an estimate. The recovery floor and the no-progress
-  test keep using the estimate. Shared thresholds do not imply identical
+  test keep using the estimate. Since upstream #2888 the shared overflow
+  compaction that recovery routes to summarizes the current turn instead of
+  replaying it, so the floor is a conservative bound on what recovery keeps:
+  the active request reaches the next request through the summary and the
+  synthetic continuation, not verbatim. Shared thresholds do not imply identical
   trigger timing. It routes recoverable
   overflow to existing recovery and distinguishes an unrecoverable static prefix.
   The shared rebuild helper reloads the latest persisted same-actor messages
