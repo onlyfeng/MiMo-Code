@@ -15,14 +15,14 @@ authority.
 
 - Status: active
 - Canonical owner: fork `main`; inherited unchanged by `dev/compat`
-- Last reviewed: 2026-11-30
-- Upstream: `832941ef7125bd9ca3351cde0db00a531148429d`
-- Prior reviewed upstream: `f8b87f631277fc99f956740f7c83122132f87d3e` (2026-11-28)
-- Review completion: C01 adopts upstream #2864. A duplicate client-supplied ID on `POST /session` returns HTTP 409 and names the conflicting session. `dev/compat` inherits the response and keeps its checkpoint-coverage API. See [the synchronization record](upstream-sync-2026-11-30-832941ef.md).
-- Main behavior (runtime/tests): `16eff7217e8b3bdfd240a0be579f9f93682e5c1b` (synchronization merge)
-- Inherited compat behavior: `4d2d601cd766e2760010443bbe7c5603c6a5ff9d` (propagation merge)
+- Last reviewed: 2026-12-01
+- Upstream: `a2ad358ac6612a567240e143124b32978f31ebd6`
+- Prior reviewed upstream: `832941ef7125bd9ca3351cde0db00a531148429d` (2026-11-30)
+- Review completion: C01–C03 adopt upstream #2888. Provider-overflow compaction summarizes the whole turn instead of cloning the request, the continuation carries the request's format, tools and task binding, and a summary request that overflows past a boundary projects a history-guided fallback summary. C04 adapts its continuation gate to FC-015: inputs whose every receipt is cancelled or rejected no longer suppress the continuation, which is committed after them; the receipt-less ID rule is not adopted. FD-010, FC-009 and FC-015 change in the synchronization merge. `dev/compat` inherits it, and five compat preflight cases now assert that the summary carries the active turn. See [the synchronization record](upstream-sync-2026-12-01-a2ad358a.md).
+- Main behavior (runtime/tests): `dc329191850aec8b8f6d404b7ac774c3a6b302d0` (synchronization merge)
+- Inherited compat behavior: `8b75e4ef229bd0a60c0062666a6ee31d364f596e` (propagation merge)
 - Bundled guidance content: `4bde16cd18bff0ddb5ac35cf2531e6459461e6e2` (dream and distill auto-runs documented as off by default; fork guidance retained).
-- Prior fork `main` tip: `d0ffd513a854f44bd137230a35c2651b90f7399c`. Prior fork `dev/compat` tip: `72ffad30d404203ae8912fdb176674b0bd68d477`.
+- Prior fork `main` tip: `7b2c20a386859f51fb9079a9dc4812572f315125`. Prior fork `dev/compat` tip: `1f19b295c93c1760a76f1cb3d38c0a4d4451b8c8`.
 - Complete code-difference audit: [2026-09-15 implementation closure](fork-difference-closure-2026-09-15.md), with fixed Git trees, per-file ownership, completed F01–F11 decisions and retained boundaries.
 - Original audit baseline: [2026-09-15 findings](fork-difference-audit-2026-09-15.md); its 529 file pairs, source snapshots and pre-implementation findings remain historical.
 - History: [fork-registry-history.md](fork-registry-history.md)
@@ -36,7 +36,7 @@ entry names its own evidence, and the next synchronization reviews it. The
 selected released capability audit is recorded in
 [the model API review](released-model-api-review-2026-09-08.md).
 
-Latest reviewed synchronization is the [2026-11-30 session ID conflict response](upstream-sync-2026-11-30-832941ef.md), C01 (N=1).
+Latest reviewed synchronization is the [2026-12-01 replay-free overflow compaction](upstream-sync-2026-12-01-a2ad358a.md), C01–C04 (N=4).
 
 Path note: living registry entries use the `packages/cli/` and `packages/sdk/` layout from the 2026-10-02 synchronization, including inside older dated bullets; dated synchronization records keep the paths of their time.
 
@@ -2225,7 +2225,10 @@ own source list remains the complete watch surface.
   main behavior `0b665c7e681e44cac6f1a6acf18732015fb2bf86`. The selected trigger
   was additionally compared with release `2a0eb706e95a77cba34a319e9f11f33f26d4450c`
   and upstream `0abfeba186191c1a361cf3f27b802e9d29bf0fdc`; this named-behavior
-  adoption does not advance the overall upstream review baseline.
+  adoption does not advance the overall upstream review baseline. The
+  2026-12-01 synchronization re-reviewed projection, overflow summarization and
+  the continuation gate against upstream
+  `a2ad358ac6612a567240e143124b32978f31ebd6` at main behavior `dc329191850aec8b8f6d404b7ac774c3a6b302d0`.
 - Retirement condition: upstream preserves equivalent configuration precedence,
   value grammar, provider caps, zero restoration, ratio triggers, bounded
   frozen-prefix projection, and no-tool summaries, with behavior-focused

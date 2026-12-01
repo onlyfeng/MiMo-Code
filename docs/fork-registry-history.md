@@ -4945,3 +4945,7 @@ The seven-commit review advances from `4b029a9b4cf838f72ecb729345ddf10d8cef9ad0`
 ## 2026-11-30 client-supplied session ID conflict
 
 The one-commit review advances from `f8b87f631277fc99f956740f7c83122132f87d3e` to `832941ef7125bd9ca3351cde0db00a531148429d` (upstream #2864). Main `16eff7217e8b3bdfd240a0be579f9f93682e5c1b` adopts HTTP 409 and the conflicting session ID for repeat creation. Compat `4d2d601cd766e2760010443bbe7c5603c6a5ff9d` inherits the response alongside its checkpoint-coverage API. See [the synchronization record](upstream-sync-2026-11-30-832941ef.md).
+
+## 2026-12-01 replay-free overflow compaction
+
+The one-commit review advances from `832941ef7125bd9ca3351cde0db00a531148429d` to `a2ad358ac6612a567240e143124b32978f31ebd6` (upstream #2888). Main `dc329191850aec8b8f6d404b7ac774c3a6b302d0` adopts replay-free overflow summarization, the continuation's request fields and the summary-overflow fallback, and adapts the continuation gate to FC-015. The same merge amends FD-010, FC-009 and FC-015. Compat `8b75e4ef229bd0a60c0062666a6ee31d364f596e` inherits them. See [the synchronization record](upstream-sync-2026-12-01-a2ad358a.md).
