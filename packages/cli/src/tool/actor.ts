@@ -139,8 +139,7 @@ function receiptOf(row: InboxRow) {
   }
 }
 
-const MODEL_PARAM_DESCRIPTION =
-  "(optional) Model for this subagent: a model group name (e.g. ultra/standard/lite) or a literal provider/model (e.g. mimo-v2.5-pro). Overrides the agent's configured model; defaults to the agent's model, else the parent's. If no model_groups are configured, the tier names resolve to the default model. To discover valid provider/model values (e.g. a vision-capable model for image tasks), run `actor models` (or `actor models --vision`)."
+const MODEL_PARAM_DESCRIPTION = "A full provider/model ID or a model group name."
 
 const VARIANT_PARAM_DESCRIPTION =
   "(optional) Named variant of this subagent's model, usually a reasoning-effort level (e.g. low/high/max). It must be one the resolved model lists — run `actor models` to see each model's variants; an unknown name fails before the subagent starts and lists the valid ones. When omitted, the agent's configured variant wins on its own resolved model; otherwise your current variant is inherited on the same model, or on a different model that lists it. An unsupported agent variant stays unset. The variant stays fixed for the actor's lifetime."
@@ -331,7 +330,7 @@ export const ActorTool = Tool.define(
       })
 
       const modelsSchema = z.strictObject({
-        action: z.literal("models"),
+        action: z.literal("models").describe("List configured models."),
         vision: z.boolean().optional().describe("(optional) If true, list only vision-capable models (models that accept image input)."),
         limit: z.number().int().positive().optional().describe("(optional) Max number of models to return. Default 50."),
       })
@@ -702,11 +701,11 @@ export const ActorTool = Tool.define(
             const variants = Object.keys(m.variants ?? {})
             return `${m.providerID}/${m.id}${m.capabilities.input.image ? " (vision)" : ""}${variants.length > 0 ? ` [variants: ${variants.join(", ")}]` : ""}`
           })
-          const header = op.vision ? `Vision-capable models` : `Available models`
-          const more = ordered.length > shown.length ? `\n… and ${ordered.length - shown.length} more (raise --limit)` : ""
+          const header = op.vision ? "Configured vision-capable model candidates" : "Configured model candidates"
+          const more = ordered.length > shown.length ? `\n… and ${ordered.length - shown.length} more (raise limit)` : ""
           const output = shown.length === 0
             ? (op.vision ? "No vision-capable models are configured. Configure a vision model or use an OCR tool." : "No models are configured.")
-            : `${header} (${shown.length} of ${ordered.length}):\n${lines.join("\n")}${more}\nPass a listed model and, optionally, one of its variants in actor run/spawn JSON arguments.`
+            : `${header} (${shown.length} of ${ordered.length}):\n${lines.join("\n")}${more}\nA listed model can still fail when called (for example, due to access, credentials, or quota).\nTo select a listed variant, pass \`variant\` in actor run/spawn JSON arguments.`
           return { title: header, output, metadata: { count: shown.length, total: ordered.length, vision: !!op.vision } as Record<string, any> }
         }
 
