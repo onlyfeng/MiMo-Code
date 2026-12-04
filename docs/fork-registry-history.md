@@ -4949,3 +4949,7 @@ The one-commit review advances from `f8b87f631277fc99f956740f7c83122132f87d3e` t
 ## 2026-12-01 replay-free overflow compaction
 
 The one-commit review advances from `832941ef7125bd9ca3351cde0db00a531148429d` to `a2ad358ac6612a567240e143124b32978f31ebd6` (upstream #2888). Main `dc329191850aec8b8f6d404b7ac774c3a6b302d0` adopts replay-free overflow summarization, the continuation's request fields and the summary-overflow fallback, and adapts the continuation gate to FC-015. The same merge amends FD-010, FC-009 and FC-015. Compat `8b75e4ef229bd0a60c0062666a6ee31d364f596e` inherits them. See [the synchronization record](upstream-sync-2026-12-01-a2ad358a.md).
+
+## 2026-12-04 Actor model selection
+
+Main `ff1c28938e563d29e0cd24caf4d4abf5f5aa447c` adopts upstream #2895 at `08a2313edb71171d2a3c2aba4ecd3286b1ebb372` from prior baseline `a2ad358ac6612a567240e143124b32978f31ebd6`. The four capabilities cover launch guidance, discovery output, vision hints and persisted model metadata tests. Compat `d93507d878502035ef572da549762fcb442095fb` inherits them with its variant guidance. See [the synchronization record](upstream-sync-2026-12-04-08a2313e.md).
