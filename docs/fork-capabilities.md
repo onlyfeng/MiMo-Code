@@ -15,14 +15,14 @@ authority.
 
 - Status: active
 - Canonical owner: fork `main`; inherited unchanged by `dev/compat`
-- Last reviewed: 2026-12-01
-- Upstream: `a2ad358ac6612a567240e143124b32978f31ebd6`
-- Prior reviewed upstream: `832941ef7125bd9ca3351cde0db00a531148429d` (2026-11-30)
-- Review completion: C01–C03 adopt upstream #2888. Provider-overflow compaction summarizes the whole turn instead of cloning the request, the continuation carries the request's format, tools and task binding, and a summary request that overflows past a boundary projects a history-guided fallback summary. C04 adapts its continuation gate to FC-015: inputs whose every receipt is cancelled or rejected no longer suppress the continuation, which is committed after them; the receipt-less ID rule is not adopted. FD-010, FC-009 and FC-015 change in the synchronization merge. `dev/compat` inherits it, and five compat preflight cases now assert that the summary carries the active turn. See [the synchronization record](upstream-sync-2026-12-01-a2ad358a.md).
-- Main behavior (runtime/tests): `dc329191850aec8b8f6d404b7ac774c3a6b302d0` (synchronization merge)
-- Inherited compat behavior: `8b75e4ef229bd0a60c0062666a6ee31d364f596e` (propagation merge)
+- Last reviewed: 2026-12-04
+- Upstream: `08a2313edb71171d2a3c2aba4ecd3286b1ebb372`
+- Prior reviewed upstream: `a2ad358ac6612a567240e143124b32978f31ebd6` (2026-12-01)
+- Review completion: C01–C04 adopt upstream #2895: Actor model choice guidance, a caveat for configured candidates, filtered vision hints and persisted launch-route coverage. FC-011 records the shared guidance. Compat adapts the discovery and launch examples for DC-ACTOR-002 variants. See [the synchronization record](upstream-sync-2026-12-04-08a2313e.md).
+- Main behavior (runtime/tests): `ff1c28938e563d29e0cd24caf4d4abf5f5aa447c` (synchronization merge)
+- Inherited compat behavior: `d93507d878502035ef572da549762fcb442095fb` (propagation merge)
 - Bundled guidance content: `4bde16cd18bff0ddb5ac35cf2531e6459461e6e2` (dream and distill auto-runs documented as off by default; fork guidance retained).
-- Prior fork `main` tip: `7b2c20a386859f51fb9079a9dc4812572f315125`. Prior fork `dev/compat` tip: `1f19b295c93c1760a76f1cb3d38c0a4d4451b8c8`.
+- Prior fork `main` tip is `4a92a3b8bc224a0fa7c3359e7a78d492859c6b76`. Prior fork `dev/compat` tip is `66e603cb2e36fb09ec7bf79c8720403f2d4c7954`.
 - Complete code-difference audit: [2026-09-15 implementation closure](fork-difference-closure-2026-09-15.md), with fixed Git trees, per-file ownership, completed F01–F11 decisions and retained boundaries.
 - Original audit baseline: [2026-09-15 findings](fork-difference-audit-2026-09-15.md); its 529 file pairs, source snapshots and pre-implementation findings remain historical.
 - History: [fork-registry-history.md](fork-registry-history.md)
@@ -36,7 +36,7 @@ entry names its own evidence, and the next synchronization reviews it. The
 selected released capability audit is recorded in
 [the model API review](released-model-api-review-2026-09-08.md).
 
-Latest reviewed synchronization is the [2026-12-01 replay-free overflow compaction](upstream-sync-2026-12-01-a2ad358a.md), C01–C04 (N=4).
+Latest reviewed synchronization is the [2026-12-04 Actor model selection review](upstream-sync-2026-12-04-08a2313e.md), C01–C04 (N=4).
 
 Path note: living registry entries use the `packages/cli/` and `packages/sdk/` layout from the 2026-10-02 synchronization, including inside older dated bullets; dated synchronization records keep the paths of their time.
 
@@ -1825,6 +1825,8 @@ own source list remains the complete watch surface.
   behavior-focused tests.
 
 ## FC-011 — fork-facing model prompts and bundled skill guidance
+
+- 2026-12-04: Actor's detailed description explains when to omit a model override, how to clarify the provider, and why a configured candidate can fail. Model discovery and text-only vision hints use the same candidate terminology. Spawn-first and compact declaration guidance still apply. See C01–C03 in [the synchronization record](upstream-sync-2026-12-04-08a2313e.md).
 
 - 2026-11-26: the bundled `mimocode-docs/reference/config.md` row for `harness_model` still said the field drove "automatic harness inference", which the 2026-11-13 synchronization removed (FD-005). It now matches the config schema description: a legacy compatibility field that does not select the harness or change the API model or transport. `test/skill/mimocode-docs.test.ts` and `test/skill/builtin.test.ts` pass.
 
