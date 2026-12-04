@@ -6446,3 +6446,7 @@ Compat runtime/test snapshot `4d2d601cd766e2760010443bbe7c5603c6a5ff9d` inherits
 ## 2026-12-01 replay-free overflow compaction propagation
 
 Compat runtime/test snapshot `8b75e4ef229bd0a60c0062666a6ee31d364f596e` inherits upstream #2888 through main `dc329191850aec8b8f6d404b7ac774c3a6b302d0`. Request-preflight recovery now carries the active turn through the summary; five compat-only cases were updated and DC-CONTEXT-001 describes its recovery floor as a conservative bound. See [the synchronization record](upstream-sync-2026-12-01-a2ad358a.md).
+
+## 2026-12-04 Actor model selection propagation
+
+Compat runtime/test snapshot `d93507d878502035ef572da549762fcb442095fb` inherits upstream #2895 through main `ff1c28938e563d29e0cd24caf4d4abf5f5aa447c`. The merge applies the upstream candidate and vision wording, tests the persisted launch route and preserves the DC-ACTOR-002 variants and JSON hint. See [the synchronization record](upstream-sync-2026-12-04-08a2313e.md).

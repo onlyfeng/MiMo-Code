@@ -10,15 +10,15 @@ registry/history commit does not advance either behavior reference below.
 
 ## Current review record
 
-- Last reviewed: 2026-12-01. Audited `832941ef7125bd9ca3351cde0db00a531148429d..a2ad358ac6612a567240e143124b32978f31ebd6`, upstream pull request #2888.
+- Last reviewed on 2026-12-04. Audited `a2ad358ac6612a567240e143124b32978f31ebd6..08a2313edb71171d2a3c2aba4ecd3286b1ebb372`, upstream pull request #2895.
 
-- Scope: C01–C04 (N=4). See [the synchronization record](upstream-sync-2026-12-01-a2ad358a.md).
+- Scope covers C01–C04 (N=4). See [the synchronization record](upstream-sync-2026-12-04-08a2313e.md).
 
-- Starting main: `7b2c20a386859f51fb9079a9dc4812572f315125`. Starting compat: `1f19b295c93c1760a76f1cb3d38c0a4d4451b8c8`. Main runtime snapshot: `dc329191850aec8b8f6d404b7ac774c3a6b302d0`. Compat runtime snapshot: `8b75e4ef229bd0a60c0062666a6ee31d364f596e`.
+- Starting main was `4a92a3b8bc224a0fa7c3359e7a78d492859c6b76`. Starting compat was `66e603cb2e36fb09ec7bf79c8720403f2d4c7954`. The main runtime snapshot is `ff1c28938e563d29e0cd24caf4d4abf5f5aa447c` and the compat runtime snapshot is `d93507d878502035ef572da549762fcb442095fb`.
 
-- Result: Inherit replay-free overflow compaction, the continuation's request fields, the summary-overflow fallback and main's adapted continuation gate. Compat request preflight routes recovery to that shared compaction, so the active turn now reaches the next request through the summary and the synthetic continuation rather than verbatim; five compat-only prompt-effect cases assert that, and DC-CONTEXT-001 now calls its current-turn recovery floor a conservative bound. Preflight logic and the compat active-tool membership in `compaction.ts` are unchanged.
+- Compat inherits Actor model selection, filtered vision guidance and SQLite launch receipt coverage. Discovery distinguishes list membership from provider access and includes the DC-ACTOR-002 variant list and JSON selector hint. The explicit model and variant example applies when the user requests those selections.
 
-- Validation: on macOS with Bun 1.3.14 the full compat `prompt-effect.test.ts` and 43 further affected files pass, including the preflight, checkpoint-coverage and session-owner suites. CLI typecheck passes and lint reports zero errors. See [the synchronization record](upstream-sync-2026-12-01-a2ad358a.md) for validation and publication evidence.
+- Local and CI validation are recorded with the audited SHAs in [the synchronization record](upstream-sync-2026-12-04-08a2313e.md).
 
 Earlier review records and dated propagation notes (75 sections, dated 2026-09-09 to 2026-11-06) moved verbatim to [the compat history](dev-compat-registry-history.md#2026-11-07-registry-normalization). They record past decisions; the DC entries below and the current review record above are the live contract.
 
@@ -632,6 +632,8 @@ unchanged until a user sets them.
   or are retired independently.
 
 ## DC-ACTOR-002 — explicit subagent model variant
+
+- 2026-12-04 update. The Actor model-selection policy lives in the shared launch guidance. The compat discovery result keeps each model's variant list and names the JSON `variant` selector alongside the upstream caveat about configured candidates. The launch example uses an explicit user request.
 
 - Status: active
 - Canonical owner: `dev/compat` model-facing actor creation
