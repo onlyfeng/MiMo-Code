@@ -274,6 +274,57 @@ describe("session.system", () => {
     })
   })
 
+  test("retains the full user description and restores its location when search is disabled", async () => {
+    const name = "catalog-example"
+    const prefix = "😀".repeat(118)
+    const description = prefix + " detailed trigger"
+    await using tmp = await tmpdir({
+      git: true,
+      init: (dir) =>
+        Bun.write(
+          path.join(dir, ".mimocode", "skills", name, "SKILL.md"),
+          `---\nname: ${name}\ndescription: >-\n  ${prefix}\n  detailed trigger\n---\nUse the example skill.`,
+        ),
+    })
+
+    await Effect.runPromise(
+      provideInstance(tmp.path)(
+        Effect.gen(function* () {
+          const sys = yield* SystemPrompt.Service
+          const agent = yield* (yield* Agent.Service).get("build")
+          const current = yield* sys.skillCatalog(agent)
+          const entry = diffSkillCatalog({ announced: undefined, current, compact: true })
+          if (entry?.kind !== "entry") throw new Error("Expected a catalog entry")
+          const text = renderSkillCatalogReminder(entry, true)
+          expect(text).toContain(`- ${name} — ${description}\n`)
+          expect(text).not.toContain("<location>")
+
+          const expanded = yield* sys.skillCatalog(agent, { tools: { skill_search: false } })
+          const update = diffSkillCatalog({ announced: entry.meta.skills, current: expanded })
+          if (update?.kind !== "delta") throw new Error("Expected a catalog update")
+          expect(renderSkillCatalogReminder(update)).toContain(`<description>${description}</description>`)
+          expect(diffSkillCatalog({ announced: update.meta.skills, current: expanded })).toBeUndefined()
+        }),
+      ).pipe(Effect.provide(SystemPrompt.defaultLayer), Effect.provide(Agent.defaultLayer)),
+    )
+  })
+
+  test("compact catalog preserves implicit bundled triggers and user overrides", () => {
+    const current = [
+      { name: "sales", description: "Use this skill whenever Sales is explicitly invoked or the task involves customer meetings.", bundled: true },
+      { name: "product-design", description: "Use this skill when Product Design is explicitly invoked or the main task is UX research.", bundled: true },
+    ].map(skill => ({ ...skill, location: "/tmp/example/SKILL.md" }))
+    const catalog = (skills: typeof current) => {
+      const entry = diffSkillCatalog({ announced: undefined, current: skills, compact: true })
+      if (!entry) throw new Error("Expected skills")
+      return renderSkillCatalogReminder(entry, true)
+    }
+    const text = catalog(current)
+    expect(text).toContain("By name or for customer meetings")
+    expect(text).toContain("By name or for UX research")
+    expect(catalog([{ ...current[0], bundled: false, description: "A local trigger" }])).toContain("- sales — A local trigger")
+  })
+
   test("skill catalog reminder is sorted by name and stable across calls", async () => {
     await using tmp = await tmpdir({
       git: true,

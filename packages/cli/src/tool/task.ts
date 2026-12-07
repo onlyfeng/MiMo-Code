@@ -1,5 +1,6 @@
 import * as Tool from "./tool"
 import DESCRIPTION from "./task.txt"
+import COMPACT_DESCRIPTION from "./task.compact.txt"
 import z from "zod"
 import { Effect } from "effect"
 import { TaskRegistry } from "@/task/registry"
@@ -7,91 +8,97 @@ import type { SessionID } from "../session/schema"
 
 const id = "task"
 
-const statusSchema = z.enum(["open", "in_progress", "blocked", "done", "abandoned"])
+function makeParameters(compact: boolean) {
+  const field = Tool.fieldDescriptions(compact)
+  const statusSchema = z.enum(["open", "in_progress", "blocked", "done", "abandoned"])
 
-const createOperation = z.strictObject({
-  action: z.literal("create"),
-  summary: z.string().min(1).describe("Task summary for a single task."),
-  parent_id: z.string().min(1).optional().describe("Parent task id for sub-tasks."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
-})
+  const createOperation = z.strictObject({
+    action: z.literal("create"),
+    summary: z.string().min(1).meta(field("Task summary for a single task.")),
+    parent_id: z.string().min(1).optional().meta(field("Parent task id for sub-tasks.")),
+    session_id: z.string().min(1).optional().meta(field("Session id to act on. Defaults to current session.")),
+  })
 
-const listOperation = z.strictObject({
-  action: z.literal("list"),
-  status: statusSchema.optional().describe("Filter by status."),
-  include_terminal: z.boolean().optional().describe("Include done/abandoned tasks. Default false."),
-  include_archived: z.boolean().optional().describe("Include archived tasks. Default false."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
-})
+  const listOperation = z.strictObject({
+    action: z.literal("list"),
+    status: statusSchema.optional().meta(field("Filter by status.")),
+    include_terminal: z.boolean().optional().meta(field("Include done/abandoned tasks. Default false.")),
+    include_archived: z.boolean().optional().meta(field("Include archived tasks. Default false.")),
+    session_id: z.string().min(1).optional().meta(field("Session id to act on. Defaults to current session.")),
+  })
 
-const getOperation = z.strictObject({
-  action: z.literal("get"),
-  id: z.string().min(1).describe("Task id, e.g. T1 or T1.1."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
-})
+  const getOperation = z.strictObject({
+    action: z.literal("get"),
+    id: z.string().min(1).meta(field("Task id, e.g. T1 or T1.1.")),
+    session_id: z.string().min(1).optional().meta(field("Session id to act on. Defaults to current session.")),
+  })
 
-const startOperation = z.strictObject({
-  action: z.literal("start"),
-  id: z.string().min(1).describe("Task id, e.g. T1 or T1.1."),
-  event_summary: z.string().min(1).optional().describe("Short note on starting."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
-})
+  const startOperation = z.strictObject({
+    action: z.literal("start"),
+    id: z.string().min(1).meta(field("Task id, e.g. T1 or T1.1.")),
+    event_summary: z.string().min(1).optional().meta(field("Short note on starting.")),
+    session_id: z.string().min(1).optional().meta(field("Session id to act on. Defaults to current session.")),
+  })
 
-const blockOperation = z.strictObject({
-  action: z.literal("block"),
-  id: z.string().min(1).describe("Task id, e.g. T1 or T1.1."),
-  event_summary: z.string().min(1).optional().describe("Short reason for blocking."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
-})
+  const blockOperation = z.strictObject({
+    action: z.literal("block"),
+    id: z.string().min(1).meta(field("Task id, e.g. T1 or T1.1.")),
+    event_summary: z.string().min(1).optional().meta(field("Short reason for blocking.")),
+    session_id: z.string().min(1).optional().meta(field("Session id to act on. Defaults to current session.")),
+  })
 
-const unblockOperation = z.strictObject({
-  action: z.literal("unblock"),
-  id: z.string().min(1).describe("Task id, e.g. T1 or T1.1."),
-  event_summary: z.string().min(1).optional().describe("Short reason for unblocking."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
-})
+  const unblockOperation = z.strictObject({
+    action: z.literal("unblock"),
+    id: z.string().min(1).meta(field("Task id, e.g. T1 or T1.1.")),
+    event_summary: z.string().min(1).optional().meta(field("Short reason for unblocking.")),
+    session_id: z.string().min(1).optional().meta(field("Session id to act on. Defaults to current session.")),
+  })
 
-const doneOperation = z.strictObject({
-  action: z.literal("done"),
-  id: z.string().min(1).describe("Task id, e.g. T1 or T1.1."),
-  event_summary: z.string().min(1).optional().describe("Short summary of what was completed."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
-})
+  const doneOperation = z.strictObject({
+    action: z.literal("done"),
+    id: z.string().min(1).meta(field("Task id, e.g. T1 or T1.1.")),
+    event_summary: z.string().min(1).optional().meta(field("Short summary of what was completed.")),
+    session_id: z.string().min(1).optional().meta(field("Session id to act on. Defaults to current session.")),
+  })
 
-const abandonOperation = z.strictObject({
-  action: z.literal("abandon"),
-  id: z.string().min(1).describe("Task id, e.g. T1 or T1.1."),
-  event_summary: z.string().min(1).optional().describe("Short reason for abandoning."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
-})
+  const abandonOperation = z.strictObject({
+    action: z.literal("abandon"),
+    id: z.string().min(1).meta(field("Task id, e.g. T1 or T1.1.")),
+    event_summary: z.string().min(1).optional().meta(field("Short reason for abandoning.")),
+    session_id: z.string().min(1).optional().meta(field("Session id to act on. Defaults to current session.")),
+  })
 
-const renameOperation = z.strictObject({
-  action: z.literal("rename"),
-  id: z.string().min(1).describe("Task id, e.g. T1 or T1.1."),
-  summary: z.string().min(1).describe("New task summary."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
-})
+  const renameOperation = z.strictObject({
+    action: z.literal("rename"),
+    id: z.string().min(1).meta(field("Task id, e.g. T1 or T1.1.")),
+    summary: z.string().min(1).meta(field("New task summary.")),
+    session_id: z.string().min(1).optional().meta(field("Session id to act on. Defaults to current session.")),
+  })
 
-const parameters = z.strictObject({
-  // .meta({ type: "object" }) is REQUIRED — without it, the emitted JSON
-  // schema's `operation` node has only `anyOf`, no `type`. Some models
-  // (notably mimo-v2.5-pro) then stringify the entire envelope, producing
-  // {"operation":"{\"action\":\"create\",...}"} which fails zod validation.
-  // See research-tool-call-schema/REPORT.md §2.5 "success-nested" warning.
-  operation: z
-    .discriminatedUnion("action", [
-      createOperation,
-      listOperation,
-      getOperation,
-      startOperation,
-      blockOperation,
-      unblockOperation,
-      doneOperation,
-      abandonOperation,
-      renameOperation,
-    ])
-    .meta({ type: "object" }),
-})
+  return z.strictObject({
+    // .meta({ type: "object" }) is REQUIRED — without it, the emitted JSON
+    // schema's `operation` node has only `anyOf`, no `type`. Some models
+    // (notably mimo-v2.5-pro) then stringify the entire envelope, producing
+    // {"operation":"{\"action\":\"create\",...}"} which fails zod validation.
+    // See research-tool-call-schema/REPORT.md §2.5 "success-nested" warning.
+    operation: z
+      .discriminatedUnion("action", [
+        createOperation,
+        listOperation,
+        getOperation,
+        startOperation,
+        blockOperation,
+        unblockOperation,
+        doneOperation,
+        abandonOperation,
+        renameOperation,
+      ])
+      .meta({ type: "object" }),
+  })
+}
+
+const parameters = makeParameters(false)
+const compactParameters = makeParameters(true)
 
 type TaskInput = z.infer<typeof parameters>
 type TaskOperation = TaskInput
@@ -226,11 +233,11 @@ export const TaskTool = Tool.define<typeof parameters, Metadata, TaskRegistry.Se
       return yield* Effect.fail(new Error(`Unknown operation: ${(op as { action: string }).action}`))
     })
 
-    return {
-      description: DESCRIPTION,
-      parameters,
+    return (compact: boolean) => Effect.succeed({
+      description: compact ? COMPACT_DESCRIPTION : DESCRIPTION,
+      parameters: compact ? compactParameters : parameters,
       execute: (args: z.infer<typeof parameters>, ctx: Tool.Context<Metadata>) =>
         run(args, ctx).pipe(Effect.orDie),
-    } satisfies Tool.DefWithoutID<typeof parameters, Metadata>
+    } satisfies Tool.DefWithoutID<typeof parameters, Metadata>)
   }),
 )

@@ -33,6 +33,7 @@ The dated notes that entries still carried through 2026-11-26 (155 notes) and th
 | DC-PLATFORM-001 | `ripgrep` and `archive` fallbacks                                                                                                          | Restricted-network/Windows adaptation under fixed-cwd path semantics         | Keep compat-only; preserve inherited relative-path resolution                                                             |
 | DC-MODEL-001    | Agent config, MaxMode, retry status, title path, SDK/OpenAPI                                                                               | Per-agent extension over shared bounded retry; title generation stays shared | Preserve opt-in, final-step bound, title isolation, and subagent status isolation                                         |
 | DC-CONTEXT-001  | Model-visible text, request preflight, title/skills/memory, compaction, checkpoint coverage, chronology, and TUI context/revert projection | Bounded-content hardening around shared request construction                 | Preserve caps, snapshots, stable paths, effective-window preflight, positional coverage, chronology, and recovery routing |
+| DC-CONTEXT-002 | `compact_context`, CLI, prompt assembly, tool descriptions and schemas, skill catalog and search | Opt-in shorter model context | Compare both modes whenever an upstream change alters model-facing guidance or discovery |
 | DC-ACTOR-001    | Actor context, default-fork checkpoint, replace-agent, static-prefix overflow                                                              | Full-context extension beyond shared capture and actor identity scope        | Preserve frozen membership/system/cwd and fail unrecoverable prefixes                                                     |
 | DC-ACTOR-002    | Actor run/spawn JSON `variant`, `actor models` listing, spawn-to-prompt propagation                       | Model-facing extension over inherited actor model selection                  | Preserve pre-admission validation, explicit/configured precedence, parent fallback, and actor-lifetime persistence                   |
 | DC-TUI-001      | Prompt/footer model metadata and title locale                                                                                              | Request-metadata display override alongside shared locale propagation        | Preserve provider/model/variant truth, locale submission, and known-limit disclosure                                      |
@@ -299,6 +300,25 @@ unchanged until a user sets them.
   opt-in, generated interfaces, mode exclusions, retry behavior, and final-step
   enforcement; do not retire merely because the global experimental switch
   exists.
+
+## DC-CONTEXT-002 — opt-in compact model context
+
+- **Status** Experimental, opt-in on `dev/compat`.
+- **Base** The default and explicit `false` use the original system prompt,
+  tool schemas and skill catalog. Existing full-mode prefix snapshots remain usable.
+- **Delta** The owning process applies `--compact-context` or `--no-compact-context`
+  after merging project, global and managed configuration. Compact mode shortens
+  model-facing descriptions and adds on-demand guides. A full-context actor
+  and a forked checkpoint writer use the mode recorded in their captured prefix.
+- **Watch** Compare changes in `actor.txt`, `workflow.txt` and system prompts with
+  their compact guidance, particularly examples that steer model tool selection.
+  Keep custom skill descriptions intact so author-defined invocation conditions stay visible.
+  Changes to skill manifests, search, permissions or Codex exec may affect when
+  a compact catalog can safely replace full descriptions.
+- **Tests** Run `test/cli/compact-context.test.ts`, `test/session/system.test.ts`,
+  `test/session/prompt-skill-command-multi.test.ts` and `test/tool/registry-toolset.test.ts`
+  from `packages/cli`. The opt-in `test/tool/actor-spawn-preference.test.ts`
+  compares actual delegation decisions across modes on the same model.
 
 ## DC-CONTEXT-001 — model-visible content caps and request preflight
 

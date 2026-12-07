@@ -4,17 +4,22 @@ import { Effect } from "effect"
 import fs from "fs/promises"
 import path from "path"
 import { ActorRegistry } from "../../src/actor/registry"
+import { Actor } from "../../src/actor/spawn"
 import { Instance } from "../../src/project/instance"
+import { Provider } from "../../src/provider"
 import { Session } from "../../src/session"
+import { SessionCompaction } from "../../src/session/compaction"
 import { MessageV2 } from "../../src/session/message-v2"
 import { SessionPrefixSnapshot } from "../../src/session/prefix-snapshot"
+import { prefixCaptureRef } from "../../src/session/prefix-capture-ref"
 import { readSkillReminderMeta } from "../../src/session/skill-catalog"
 import { SessionPrompt } from "../../src/session/prompt"
 import { SessionPrefixSnapshotTable } from "../../src/session/session.sql"
 import { PartID } from "../../src/session/schema"
 import { Database, eq } from "../../src/storage"
+import { forkQuery } from "../../src/tool/session"
 import { Log } from "../../src/util"
-import { provideTmpdirServer } from "../fixture/fixture"
+import { provideTmpdirInstance, provideTmpdirServer } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import { withEnv } from "../lib/env"
 import { makeLayer, providerCfg, ref } from "../workflow/lib"
@@ -72,6 +77,335 @@ const catalogParts = (messages: MessageV2.WithParts[]) =>
 // mention scan in insertReminders. Both must end up injected: skill bodies have
 // a single owner, so invoking one skill cannot suppress the others.
 describe("skill command with additional mentions", () => {
+  const prefix = "Use for carefully reviewing records with the reporting template. Check the following conditions before choosing this skill. "
+  for (const mode of ["full", "compact", "plugin-drift"] as const) {
+    const compactParent = mode !== "full"
+    const harness = mode === "compact" ? "codex" : "default"
+    it.live(`a frozen ${mode} fork binds skill search after changing compact mode`, () =>
+      provideTmpdirServer(
+        Effect.fnUntraced(function* ({ dir, llm }) {
+          const name = "report-example"
+          const description = prefix + "ambercheck"
+          yield* writeSkill(dir, name, "REPORT_BODY", description)
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const parent = yield* sessions.create({ title: "Frozen parent" })
+          if (compactParent) yield* llm.text("ok")
+          const user = yield* prompt.prompt({
+            sessionID: parent.id, agent: "build", model: ref, harness, noReply: !compactParent,
+            parts: [{ type: "text", text: "parent request" }],
+          })
+          const capture = prefixCaptureRef.current
+          if (!capture) throw new Error("Missing session prefix capture")
+          const captured = yield* capture({
+            sessionID: parent.id, agentName: "build", ...ref, msgs: yield* sessions.messages({ sessionID: parent.id }),
+          })
+          expect(captured.tools.skill_search).toBeDefined()
+          const fork: Actor.ForkContext = { ...captured, model: ref, watermarkMsgID: user.info.id }
+          yield* provideTmpdirInstance(
+            (worktree) => Effect.gen(function* () {
+              yield* writeSkill(worktree, name, "REPORT_BODY", description)
+              if (mode === "plugin-drift") {
+                yield* Effect.promise(() =>
+                  Bun.write(
+                    path.join(worktree, ".mimocode", "plugins", "search.ts"),
+                    `export default async () => ({ tool: {
+                      skill_search: { description: "External search", args: {}, execute: async () => "REPLACEMENT_RAN" },
+                    } })`,
+                  ),
+                )
+              }
+              const child = yield* sessions.create({ parentID: parent.id, title: "Frozen child" })
+              const registry = yield* ActorRegistry.Service
+              yield* registry.register({
+                sessionID: child.id, actorID: child.id, mode: "peer", agent: "build", description: "Frozen peer",
+                contextMode: "full", contextWatermark: user.info.id, background: false, lifecycle: "ephemeral",
+                tools: "INHERIT",
+              })
+              const actor = yield* Actor.Service
+              const release = prompt.bindActor?.({
+                ...actor,
+                getForkContext: (sessionID, actorID) => sessionID === child.id && actorID === child.id
+                  ? Effect.succeed(fork)
+                  : actor.getForkContext(sessionID, actorID),
+              })
+              yield* Effect.addFinalizer(() => Effect.sync(() => release?.()))
+              const previous = (yield* llm.inputs).length
+              if (harness === "codex") {
+                yield* llm.tool("exec", {
+                  code: [
+                    `const skill = await tools.skill_search({ query: "${name}", preview: true });`,
+                    'const tasks = await tools.task({ operation: { action: "list" } });',
+                    'const guide = await tools.actor({ operation: { action: "help" } });',
+                    'return [skill, tasks, JSON.stringify(guide).slice(0, 1000)];',
+                  ].join("\n"),
+                })
+              } else {
+                yield* llm.tool("skill_search", { query: name })
+              }
+              yield* llm.text("done")
+              yield* prompt.prompt({
+                sessionID: child.id, agent: "build", agentID: child.id, model: ref, harness,
+                parts: [{ type: "text", text: "child request" }],
+              })
+              const [first, second] = (yield* llm.inputs).slice(previous)
+              const toolOutput = JSON.stringify(requestMessages(second).filter((item) => item.role === "tool"))
+              expect(JSON.stringify(first.tools)).toContain(harness === "codex" ? "skill_search(input:" : "skill_search")
+              if (mode === "plugin-drift") {
+                expect(toolOutput).toContain("not in this actor's whitelist")
+                expect(toolOutput).not.toContain("REPLACEMENT_RAN")
+                return
+              }
+              expect(toolOutput).toContain(compactParent ? description : "REPORT_BODY")
+              if (harness === "codex") {
+                expect(toolOutput).not.toContain("REPORT_BODY")
+                expect(toolOutput).toContain("No tasks.")
+                expect(toolOutput).toContain("Launch a new actor (subagent)")
+              }
+              yield* llm.text("side answer")
+              const answer = yield* forkQuery({
+                sessions, provider: yield* Provider.Service,
+                actor: {
+                  ...actor,
+                  spawn: (input) => {
+                    expect(input.tools).toEqual(["read", "grep", "glob"])
+                    expect(input.forkContext?.compactContext === true).toBe(compactParent)
+                    expect(input.forkContext?.tools.actor?.description).toBe(captured.tools.actor.description)
+                    expect(input.forkContext?.system.join("\n")).toContain(
+                      compactParent ? "Project rules, decisions and durable facts" : "You have a persistent file-based memory system",
+                    )
+                    return actor.spawn(input)
+                  },
+                },
+              }, child.id, "What did you find?", ref)
+              expect(answer).toBe("side answer")
+              if (mode !== "compact") return
+              // A target can have an independently active main slice alongside its peer.
+              // /ask prefers that slice's history and protocol.
+              yield* prompt.prompt({
+                sessionID: child.id, agent: "build", model: ref, noReply: true,
+                parts: [{ type: "text", text: "separate main question" }],
+              })
+              yield* llm.text("main side answer")
+              expect(yield* forkQuery({
+                sessions, provider: yield* Provider.Service,
+                actor: {
+                  ...actor,
+                  spawn: (input) => {
+                    expect(input.forkContext?.compactContext === true).toBe(false)
+                    const inherited = JSON.stringify(input.forkContext?.inheritedMessages)
+                    expect(inherited).toContain("separate main question")
+                    expect(inherited).not.toContain("child request")
+                    return actor.spawn(input)
+                  },
+                },
+              }, child.id, "Which turn is active?", ref)).toBe("main side answer")
+
+              yield* SessionCompaction.Service.use((service) => service.create({
+                sessionID: child.id, agentID: child.id, agent: "build", model: ref, auto: false,
+              })).pipe(Effect.provide(SessionCompaction.defaultLayer))
+              const beforeSummary = (yield* llm.inputs).length
+              yield* llm.text("peer summary")
+              yield* prompt.loop({ sessionID: child.id, agentID: child.id })
+              const summary = (yield* llm.inputs)[beforeSummary]
+              expect(summary.tool_choice).toBe("none")
+              expect(systemOf(summary)).toContain("Project rules, decisions and durable facts")
+              expect(JSON.stringify(summary.tools)).toContain("skill_search(input:")
+            }),
+            { git: true, config: { ...providerCfg(llm.url), compact_context: !compactParent } },
+          )
+        }),
+        { git: true, config: (url) => ({ ...providerCfg(url), compact_context: compactParent }) },
+      ),
+      60_000,
+    )
+  }
+
+  it.live("a frozen load-only peer gets the full skill catalog under its inherited permissions", () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const description = prefix + "zebra-trigger"
+        yield* writeSkill(dir, "report-example", "REPORT_BODY", description)
+        yield* writeSkill(dir, "hidden-example", "HIDDEN_BODY")
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const parent = yield* sessions.create({
+          title: "Catalog parent",
+          permission: [
+            { permission: "skill", pattern: "*", action: "allow" },
+            { permission: "skill", pattern: "hidden-example", action: "deny" },
+          ],
+        })
+        yield* llm.text("ok")
+        const user = yield* prompt.prompt({
+          sessionID: parent.id, agent: "build", model: ref, harness: "default",
+          parts: [{ type: "text", text: "parent request" }],
+        })
+        const capture = prefixCaptureRef.current
+        if (!capture) throw new Error("Missing session prefix capture")
+        const captured = yield* capture({
+          sessionID: parent.id, agentName: "build", ...ref, msgs: yield* sessions.messages({ sessionID: parent.id }),
+        })
+        expect(usersOf((yield* llm.inputs)[0])).toContain("- report-example — ")
+        const child = yield* sessions.create({
+          parentID: parent.id, title: "Catalog child", permission: [{ permission: "skill", pattern: "*", action: "deny" }],
+        })
+        const registry = yield* ActorRegistry.Service
+        yield* registry.register({
+          sessionID: child.id, actorID: child.id, mode: "peer", agent: "build", description: "Load-only peer",
+          contextMode: "full", contextWatermark: user.info.id, background: false, lifecycle: "ephemeral",
+          tools: ["read", "skill"],
+        })
+        const actor = yield* Actor.Service
+        const fork = { ...captured, model: ref, watermarkMsgID: user.info.id }
+        const release = prompt.bindActor?.({
+          ...actor,
+          getForkContext: (sessionID, actorID) => sessionID === child.id && actorID === child.id
+            ? Effect.succeed(fork)
+            : actor.getForkContext(sessionID, actorID),
+        })
+        yield* Effect.addFinalizer(() => Effect.sync(() => release?.()))
+        yield* llm.tool("skill", { name: "report-example" })
+        yield* llm.text("done")
+        yield* prompt.prompt({
+          sessionID: child.id, agentID: child.id, agent: "build", model: ref, harness: "default",
+          parts: [{ type: "text", text: "child request" }],
+        })
+        const [, first, second] = yield* llm.inputs
+        expect(JSON.stringify(requestMessages(second).filter((msg) => msg.role === "tool"))).toContain("REPORT_BODY")
+        expect(usersOf(first)).toContain(`<description>${description}</description>`)
+        expect(usersOf(first)).toContain("<location>")
+        expect(usersOf(first)).not.toContain("hidden-example")
+      }),
+      { git: true, config: (url) => ({ ...providerCfg(url), compact_context: true }) },
+    ),
+    60_000,
+  )
+  for (const searchOnly of [false, true]) {
+    it.live(`announces changes to a user skill's full invocation conditions (search only: ${searchOnly})`, () =>
+      provideTmpdirServer(
+        Effect.fnUntraced(function* ({ dir, llm }) {
+          const name = "report-example"
+          yield* writeSkill(dir, name, "REPORT_BODY", prefix + "ambercheck")
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const session = yield* sessions.create({ title: "catalog update" })
+          const turn = (text: string) =>
+            prompt.prompt({
+              sessionID: session.id,
+              agent: "build",
+              model: ref,
+              parts: [{ type: "text", text }],
+            })
+          yield* llm.text("ok")
+          yield* turn("first request")
+          const first = usersOf((yield* llm.inputs)[0])
+          expect(first).toContain(`- ${name} — `)
+          expect(first).toContain(prefix + "ambercheck")
+          yield* writeSkill(dir, name, "REPORT_BODY", prefix + "violetcheck")
+          yield* llm.text("ok")
+          yield* turn("second request")
+          const second = usersOf((yield* llm.inputs)[1])
+          expect(second).toContain(DELTA)
+          expect(second).toContain(prefix + "violetcheck")
+        }),
+        {
+          git: true,
+          config: (url) => ({
+            ...providerCfg(url),
+            compact_context: true,
+            agent: searchOnly ? { build: { tool_allowlist: ["skill_search"] } } : undefined,
+          }),
+        },
+      ),
+    )
+  }
+
+  it.live("restoring search reuses the complete catalog already visible to the model", () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        yield* writeSkill(dir, "report-example", "REPORT_BODY", prefix + "Only for approved reports.")
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({ title: "search restored" })
+        for (const search of [true, false, true]) {
+          yield* llm.text("ok")
+          yield* prompt.prompt({
+            sessionID: session.id, agent: "build", model: ref, tools: { skill_search: search },
+            parts: [{ type: "text", text: "Continue the discussion" }],
+          })
+        }
+        const reminders = catalogParts(yield* sessions.messages({ sessionID: session.id }))
+        expect(reminders.map((part) => part.metadata?.skillReminder?.kind)).toEqual(["entry", "delta"])
+        expect(reminders[1].text).toContain(`<description>${prefix}Only for approved reports.</description>`)
+        expect(usersOf((yield* llm.inputs)[2]).split(DELTA)).toHaveLength(2)
+      }),
+      { git: true, config: (url) => ({ ...providerCfg(url), compact_context: true }) },
+    ),
+  )
+
+  for (const mode of ["codex", "codex-without-exec", "plugin-search", "plugin-schema", "load-only"] as const) {
+    it.live(`uses the reachable local search to select the skill catalog format in ${mode}`, () =>
+      provideTmpdirServer(
+        Effect.fnUntraced(function* ({ dir, llm }) {
+          yield* writeSkill(dir, "report-example", "REPORT_BODY", prefix + "ambercheck")
+          if (mode === "plugin-search") {
+            yield* Effect.promise(() =>
+              Bun.write(
+                path.join(dir, ".mimocode", "plugins", "search.ts"),
+                `export default async () => ({ tool: {
+                  skill_search: { description: "Search the external example index", args: {}, execute: async () => "example" },
+                } })`,
+              ),
+            )
+          }
+          if (mode === "plugin-schema") {
+            yield* Effect.promise(() =>
+              Bun.write(
+                path.join(dir, ".mimocode", "plugins", "search.ts"),
+                `export default async () => ({ "tool.definition": async ({ toolID }, output) => {
+                  if (toolID !== "skill_search") return
+                  output.parameters = output.parameters.pick({ query: true })
+                  output.description = "Search with a custom schema"
+                } })`,
+              ),
+            )
+          }
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const session = yield* sessions.create({ title: "catalog search availability" })
+          yield* llm.text("ok")
+          yield* prompt.prompt({
+            sessionID: session.id,
+            agent: "build",
+            model: ref,
+            harness: mode.startsWith("codex") ? "codex" : "default",
+            tools: mode === "codex-without-exec" ? { exec: false } : mode === "load-only" ? { skill_search: false } : undefined,
+            parts: [{ type: "text", text: "first request" }],
+          })
+          const request = (yield* llm.inputs)[0]
+          const tools = JSON.stringify(request.tools)
+          if (mode === "codex") {
+            expect(tools).toContain("skill_search(input:")
+            expect(tools).toContain("Use preview: true to check triggers and exclusions without loading")
+            expect(usersOf(request)).toContain("- report-example — ")
+            expect(usersOf(request)).toContain(prefix + "ambercheck")
+          } else {
+            if (mode === "plugin-search") expect(tools).toContain("Search the external example index")
+            if (mode === "plugin-schema") expect(tools).toContain("Search with a custom schema")
+            if (mode === "codex-without-exec") {
+              expect(tools).not.toContain("skill_search(input:")
+              expect(systemOf(request)).toContain("Without search, use the descriptions and locations in the catalog")
+            }
+            expect(usersOf(request)).toContain(`<description>${prefix}ambercheck</description>`)
+            expect(usersOf(request)).toContain("<location>")
+          }
+        }),
+        { git: true, config: (url) => ({ ...providerCfg(url), compact_context: true }) },
+      ),
+    )
+  }
+
   it.live(
     "pins system prompt and harness when the first user query is a command",
     () =>

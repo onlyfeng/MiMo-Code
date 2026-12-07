@@ -417,6 +417,16 @@ MiMoCode 使用 JSON/JSONC 配置文件，并提供 JSON Schema 以获得编辑�
 
 > Windows 下 XDG 路径位于 `%LOCALAPPDATA%\mimocode\`。可通过 `MIMOCODE_HOME` 环境变量覆盖所有路径。
 
+### 精简模型上下文
+
+默认使用完整的系统说明、工具说明和技能目录。要试用精简模式，在项目或全局主配置中设置 `"compact_context": true`，设置为 `false` 可关闭。精简模式下可以通过 `actor` 和 `workflow` 的 `help` 操作按需查看详细说明。较短的说明可能改变模型何时选择工具或加载技能。
+
+精简目录保留自定义技能的完整描述，避免截掉作者写在末尾的触发条件或排除条件。内置技能可通过 `skill_search` 的 `preview: true` 查看完整描述。当前会话无法使用搜索时，会展示含描述和位置的完整目录。
+
+`mimo --compact-context` 临时开启，`mimo --no-compact-context` 临时关闭。命令行优先于配置文件，例如 `mimo run --compact-context "只回一句话"`。使用 `attach` 时，在启动服务的命令上设置，例如 `mimo serve --compact-context`。
+
+主会话切换模式后，后续请求使用新设置，已有历史消息仍占上下文。以 `context="full"` 创建的子代理会继续使用创建时捕获的系统说明和工具格式。
+
 ### JSON Schema
 
 MiMoCode 在首次加载配置时会自动注入 `$schema` 字段，使编辑器开箱即获得补全和校验：

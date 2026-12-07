@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import ACTOR_DESCRIPTION from "../../src/tool/actor.txt"
+import ACTOR_SUMMARY from "../../src/tool/actor.summary.txt"
 
 // Agents kept reaching for the BLOCKING `run` action because the tool prompt
 // listed it first and used it in nearly every example, which silently killed
@@ -8,6 +9,7 @@ import ACTOR_DESCRIPTION from "../../src/tool/actor.txt"
 describe("actor tool prompt steers to spawn first", () => {
   for (const [name, prompt] of [
     ["actor.txt", ACTOR_DESCRIPTION],
+    ["advertised actor summary", ACTOR_SUMMARY],
   ] as const) {
     describe(name, () => {
       test("names spawn as the default", () => {
@@ -44,6 +46,10 @@ describe("actor tool prompt steers to spawn first", () => {
     })
   }
 
+  test("the compact guide shows a three-way review in one message before collecting results", () => {
+    expect(ACTOR_SUMMARY).toMatch(/three-way review[^\n]*spawn[^\n]*in one message[^\n]*collect/i)
+  })
+
   test("actor.txt keeps at most one run example, labelled as the exception", () => {
     const examples = ACTOR_DESCRIPTION.slice(ACTOR_DESCRIPTION.indexOf("## Examples"))
     expect(examples.length).toBeGreaterThan(0)
@@ -53,5 +59,4 @@ describe("actor tool prompt steers to spawn first", () => {
     const spawnExamples = examples.match(/"action":"spawn"/g)?.length ?? 0
     expect(spawnExamples).toBeGreaterThanOrEqual(3)
   })
-
 })

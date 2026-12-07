@@ -1,0 +1,1 @@
+Search the web for current information or scrape a specified URL. Adjust result count, depth and live crawling as needed. Use {{year}} when searching for recent information or current events.

@@ -315,6 +315,8 @@ export interface Interface {
     auto: boolean
     overflow?: boolean
     agentID?: string
+    /** A live full-context actor retains the tool and system profile it inherited. */
+    compactContext?: boolean
     /** Internal receipt for a user actually committed by this compaction. */
     onUserCommitted?: (message: MessageV2.User) => void
     waitForPendingExternalRequest?: () => Effect.Effect<void>
@@ -374,16 +376,7 @@ export const layer: Layer.Layer<
       return overflow({ cfg: yield* config.get(), tokens: input.tokens, model: input.model })
     })
 
-    type ProcessInput = {
-      parentID: MessageID
-      messages: MessageV2.WithParts[]
-      sessionID: SessionID
-      auto: boolean
-      overflow?: boolean
-      agentID?: string
-      onUserCommitted?: (message: MessageV2.User) => void
-      waitForPendingExternalRequest?: () => Effect.Effect<void>
-    }
+    type ProcessInput = Parameters<Interface["process"]>[0]
     // What a compaction step has committed so far; the exit backstop reads it.
     type Progress = {
       boundary: boolean
@@ -458,6 +451,7 @@ export const layer: Layer.Layer<
         systemMode: promptConfig.systemMode,
         system: promptConfig.system ?? "",
         permission: Agent.runtimePermission(parentAgent, parentSession.permission),
+        compactContext: input.compactContext ?? ((yield* config.get()).compact_context === true),
       })
       const frozen = yield* SessionPrefixSnapshot.getFrozen({
         sessionID: input.sessionID,
@@ -558,6 +552,7 @@ export const layer: Layer.Layer<
         toolChoice: "none" as const,
         system: [],
         prebuiltSystem: frozen?.system,
+        compactContext: input.compactContext,
         messages: [...modelMessages, summaryRequest],
         mergeTurnContextBeforeLastMessage: true,
         model,

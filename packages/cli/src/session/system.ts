@@ -3,6 +3,7 @@ import { Context, Effect, Layer } from "effect"
 import { InstanceState } from "@/effect"
 
 import PROMPT_DEFAULT from "./prompt/default.txt"
+import PROMPT_COMPACT from "./prompt/default.compact.txt"
 import PROMPT_GPT from "./prompt/gpt.txt"
 import { Provider } from "@/provider"
 import { sortVisionModels } from "@/provider/provider"
@@ -13,12 +14,25 @@ import { canLoadSkills, canSearchSkills } from "@/skill/search-access"
 import { Flag } from "@/flag/flag"
 import { type HarnessMode, usesCodexMode } from "@/tool/gpt"
 
-export function provider(_model: Provider.Model, harness?: HarnessMode) {
-  return [usesCodexMode(harness) ? PROMPT_GPT : PROMPT_DEFAULT]
+const gptPrompt = (discovery: string, load: string) =>
+  PROMPT_GPT.replace("{{skill_discovery}}", discovery).replace("{{skill_load}}", load)
+
+const fullGpt = gptPrompt(
+  "- Discovery: A skill catalog reminder lists the skills available in the current conversation. Each entry includes a name, description, and location for its `SKILL.md`. The location may be an absolute filesystem path, a short aliased path, or a non-filesystem reference that must be read using its indicated tool or provider. When short aliased paths are used, the available-skills catalog also provides a mapping from aliases such as `r0` to their filesystem roots. Expand the alias before accessing the skill.",
+  "  1) After deciding to use a skill, the main agent must read its `SKILL.md` completely before taking task actions. If its location is a short aliased path, expand the matching root alias first from `### Skill roots`, then open and read its `SKILL.md` completely before taking task actions. For a filesystem path, open the file. For an environment-owned file, use the filesystem of the owning environment. For an orchestrator reference, call `skills.list` with `{\"authority\":{\"kind\":\"orchestrator\"}}`, select the matching package, and pass its `main_resource` to `skills.read`. For another non-filesystem reference, use its indicated tool or provider. If a read is truncated or paginated, continue until EOF.",
+)
+const compactGpt = gptPrompt(
+  "- Discovery: Short catalog entries can omit triggers and exclusions. For an unnamed skill, preview a task or candidate name with skill_search({query, preview: true}) before loading. Check the complete description, including explicit-invocation requirements. Without search, use the descriptions and locations in the catalog. Use only exposed tools.",
+  "  1) The main agent must read the loaded instructions completely before taking task actions. If a host supplies a skill location, expand any root alias and read the file through its owning environment. For an orchestrator reference, call `skills.list` with `{\"authority\":{\"kind\":\"orchestrator\"}}`, select the matching package, and pass its `main_resource` to `skills.read`. For another non-filesystem reference, use its indicated tool or provider. If a read is truncated or paginated, continue until EOF.",
+)
+
+export function provider(_model: Provider.Model, harness?: HarnessMode, compact = false) {
+  if (usesCodexMode(harness)) return [compact ? compactGpt : fullGpt]
+  return [compact ? PROMPT_COMPACT : PROMPT_DEFAULT]
 }
 
-export function agent(agent: Agent.Info, model: Provider.Model, harness?: HarnessMode) {
-  return agent.prompt ? [agent.prompt] : provider(model, harness)
+export function agent(agent: Agent.Info, model: Provider.Model, harness?: HarnessMode, compact = false) {
+  return agent.prompt ? [agent.prompt] : provider(model, harness, compact)
 }
 
 export interface Interface {

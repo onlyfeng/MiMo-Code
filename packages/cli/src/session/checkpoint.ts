@@ -1197,6 +1197,7 @@ export const layer: Layer.Layer<
       const forkCtx: ForkContext | undefined = yield* Effect.gen(function* () {
         if (writerPrefix && !forkMode)
           return {
+            ...(writerPrefix.compactContext && { compactContext: true }),
             modelIdentity: writerPrefix.modelIdentity,
             system: writerPrefix.system,
             turnContext: writerPrefix.turnContext,
@@ -1237,6 +1238,7 @@ export const layer: Layer.Layer<
           msgs: msgsAtWatermark,
         })
         return {
+          ...(prefix.compactContext && { compactContext: true }),
           modelIdentity: prefix.modelIdentity,
           system: prefix.system,
           turnContext: prefix.turnContext,

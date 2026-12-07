@@ -26,6 +26,8 @@ export function actorToolPendingLabel(action?: string): string {
       return "Cancelling..."
     case "models":
       return "Listing models..."
+    case "help":
+      return "Reading actor guide..."
     default:
       return "Delegating..."
   }
@@ -55,6 +57,7 @@ export function actorToolCompleteKey(input: {
     case "cancel":
       return input.actorId ?? input.title ?? true
     case "models":
+    case "help":
       return input.title ?? true
     case "spawn":
     case "run":
@@ -128,6 +131,7 @@ export function actorToolBody(input: {
   if (input.action === "models") {
     return failed ? "List models failed" : "List models"
   }
+  if (input.action === "help") return failed ? "Read actor guide failed" : "Read actor guide"
 
   if (input.action === "spawn") {
     return desc ? `Background ${agent} Task — ${desc}` : `Background ${agent} Task`

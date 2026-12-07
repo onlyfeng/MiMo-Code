@@ -78,6 +78,8 @@ This format lets the spawning agent and the checkpoint writer extract your progr
 `
 
 export interface ForkContext {
+  /** Captured tool protocol. Older full-context actors used the full definitions. */
+  readonly compactContext?: boolean
   /** Produced by the same resolved model that captured system/tools. */
   readonly modelIdentity?: string
   readonly system: string[]

@@ -39,6 +39,7 @@ import { JsonMigration } from "./storage"
 import { Database } from "./storage"
 import { ClaudeImport } from "./session/claude-import"
 import { Flag } from "./flag/flag"
+import { setCompactContextOverride } from "./config/config"
 import { errorMessage } from "./util/error"
 import { PluginCommand } from "./cli/cmd/plug"
 import { Heap } from "./cli/heap"
@@ -96,7 +97,19 @@ const cli = yargs(args)
     describe: "run without external plugins",
     type: "boolean",
   })
+  .option("compact-context", {
+    describe: "use compact model context for this process (--no-compact-context forces full descriptions)",
+    type: "boolean",
+  })
   .middleware(async (opts) => {
+    if (opts.compactContext !== undefined) {
+      if (opts._[0] === "attach" || (opts._[0] === "run" && opts.attach)) {
+        UI.error("Set --compact-context or --no-compact-context on the serving mimo process when attaching.")
+        process.exitCode = 1
+        throw CLI_EXIT
+      }
+      setCompactContextOverride(opts.compactContext)
+    }
     if (opts.pure) {
       process.env.MIMOCODE_PURE = "1"
     }

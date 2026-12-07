@@ -172,6 +172,7 @@ async function runToolScript(
   abort?: AbortSignal,
   opts?: {
     ask?: Tool.Context["ask"]
+    compactContext?: boolean
     requestTools?: Tool.Def[]
     maxToolCalls?: number
     timeoutSeconds?: number
@@ -219,6 +220,7 @@ async function runToolScript(
               callID: "call_test",
               extra: {
                 ...(opts?.model ? { model: opts.model } : {}),
+                compactContext: opts?.compactContext,
                 ...(opts?.requestTools ? { execTools: { current: opts.requestTools } } : {}),
                 ...(opts?.toolWhitelist ? { toolWhitelist: opts.toolWhitelist } : {}),
                 ...(opts?.mcp ? { execMcp: { current: opts.mcp } } : {}),
@@ -635,6 +637,7 @@ describe("exec", () => {
         family: "mimo-v2.6",
         harness_model: "gpt-5.6-sol",
       },
+      compactContext: true,
       onRegistryInput: (input) => {
         received = input
       },
@@ -643,6 +646,7 @@ describe("exec", () => {
     expect(result.metadata.status).toBe("completed")
     expect(received).toMatchObject({
       providerID: "xiaomi",
+      compactContext: true,
       modelID: "mimo",
     })
   })

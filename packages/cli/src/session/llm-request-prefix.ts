@@ -61,6 +61,8 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
   /** Exact source user boundary for the active model-visible turn. */
   currentUserID?: MessageID
   permission?: Permission.Ruleset
+  /** Selected with the snapshot profile, including when recapturing a frozen peer. */
+  compactContext?: boolean
   mcpTools?: Record<string, AITool>
   /** Resolved deferral mode; absent never defers. Deferral itself is decided here, as in the live path. */
   mcpToolSearch?: McpToolSearchMode
@@ -119,6 +121,7 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
       user: lastUser,
       sessionID: input.sessionID as string,
       agentID: lastUser.agentID,
+      compactContext: input.compactContext,
     }))
 
   // Resolve tools using parent agent's permission and toolAllowlist
@@ -127,6 +130,7 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
     providerID: input.model.providerID,
     agent: input.agent,
     permission: input.permission,
+    compactContext: input.compactContext,
     tools: lastUser.tools,
     additionalTools: Object.entries(input.mcpTools ?? {}).flatMap(([id, item]) => (item.execute ? [id] : [])),
     harness: lastUser.harness,

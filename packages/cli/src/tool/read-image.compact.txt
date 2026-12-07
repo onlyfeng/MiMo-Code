@@ -1,0 +1,1 @@
+Attach a local JPEG, PNG, WebP or GIF for visual analysis. Relative paths resolve against the session directory. Oversize images are recompressed when possible, otherwise refused. Convert unsupported formats first. Use Read for text or directories.

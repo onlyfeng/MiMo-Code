@@ -236,6 +236,8 @@ import {
   skillReminderRev,
 } from "./skill-catalog"
 import { renderSkillCatalogReminder } from "./skill-reminder"
+import { BuiltinSkillSearch } from "@/tool/skill-search"
+import { BuiltinExec } from "@/tool/tool-script"
 
 // @ts-ignore
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -820,6 +822,10 @@ export const layer = Layer.effect(
         if (boundActor === actor) boundActor = previous
       }
     }
+    const getForkContext = (sessionID: SessionID, actorID?: string) =>
+      actorID && actorID !== "main"
+        ? (boundActor ?? spawnRef.current)?.getForkContext(sessionID, actorID) ?? Effect.succeed(undefined)
+        : Effect.succeed(undefined)
 
     // Track sessions that have already shown the "loaded instructions" toast so we
     // surface it once per primary session rather than on every run-loop turn.
@@ -888,6 +894,10 @@ export const layer = Layer.effect(
         const captureUser = captureMessages.findLast((message) => message.info.role === "user")
         if (!captureUser || captureUser.info.role !== "user") return empty
         const capturePermission = Agent.runtimePermission(ag, captureSession.permission)
+        // A query against a live peer snapshots that actor's tool protocol, even
+        // when this project's configuration has changed since the original fork.
+        const parentFork = yield* getForkContext(input.sessionID, captureUser.info.agentID)
+        const compactContext = parentFork ? parentFork.compactContext === true : (yield* config.get()).compact_context === true
         const key = SessionPrefixSnapshot.profileKey({
           providerID: model.providerID,
           modelID: model.id,
@@ -900,6 +910,7 @@ export const layer = Layer.effect(
           systemMode: capturePrompt.systemMode,
           system: capturePrompt.system ?? "",
           permission: capturePermission,
+          compactContext,
         })
         // A prefix frozen while the catalog lived in the system tail has that
         // block stripped once here, so the captured system matches the one the
@@ -943,6 +954,7 @@ export const layer = Layer.effect(
           model,
           msgs: captureMessages,
           currentUserID: captureUser.info.id,
+          compactContext,
           languageProvider: language.provider,
           additions,
           permission: capturePermission,
@@ -975,6 +987,7 @@ export const layer = Layer.effect(
           }))
         return {
           ...prefix,
+          ...(compactContext && { compactContext: true }),
           system: snapshot.system,
           inheritedMessages: prefix.inheritedMessages,
           currentTurnMessages: prefix.currentTurnMessages,
@@ -2000,6 +2013,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       task_id?: string
       permission?: Permission.Ruleset
       preserveToolMembership?: boolean
+      compactContext: boolean
       frozenToolMembership?: ReadonlySet<string>
       frozenTools?: Record<string, AITool>
       frozenLoadedMcpTools?: ReadonlySet<string>
@@ -2200,6 +2214,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         agent: input.agent,
         permission: input.permission ?? input.session.permission,
         preserveMembership: input.preserveToolMembership,
+        compactContext: input.compactContext,
         harness: input.harness,
         tools: input.tools,
         additionalTools: mcpTools.flatMap(([id, item]) => (item.execute ? [id] : [])),
@@ -2767,10 +2782,23 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         ),
       )
 
+      // Codex exposes local skill search through exec. Advertise previews only if
+      // the request can call the builtin index, including on a frozen actor fork.
+      const searchRoute = useGPTTools ? "exec" : "skill_search"
+      const skillSearchReachable =
+        input.model.capabilities.toolcall &&
+        "skill_search" in snapshotTools &&
+        searchRoute in snapshotTools &&
+        activeTools.has(searchRoute) &&
+        input.frozenActiveTools?.has(searchRoute) !== false &&
+        execTools.current.some((item) => item.control === BuiltinSkillSearch) &&
+        (!useGPTTools || execTools.current.some((item) => item.control === BuiltinExec))
       return {
         tools,
         snapshotTools,
+        effectivePermission,
         activeTools: [...activeTools].filter((name) => tools[name]),
+        skillSearchReachable,
         loadedMcpTools: [...loadedMcpTools],
         searchExposed,
         mcpReadiness,
@@ -2784,7 +2812,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     const announceSkillReminders = Effect.fn("SessionPrompt.announceSkillReminders")(function* (input: {
       messages: MessageV2.WithParts[]
       agent: Agent.Info
-      session: Session.Info
+      permission: Permission.Ruleset
+      tools?: Record<string, boolean>
+      compact: boolean
     }) {
       const userIndex = input.messages.findLastIndex((message) => message.info.role === "user")
       if (userIndex < 0) return
@@ -2797,15 +2827,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const announced = announcedSkillCatalog(input.messages)
       const owner = input.messages[userIndex].info
       const current = yield* sys.skillCatalog(input.agent, {
-        permission: Agent.runtimePermission(input.agent, input.session.permission),
-        tools: owner.role === "user" ? owner.tools : undefined,
+        permission: input.permission,
+        tools: input.tools ?? (owner.role === "user" ? owner.tools : undefined),
       })
-      const change = diffSkillCatalog({ announced, current })
+      const change = diffSkillCatalog({ announced, current, compact: input.compact })
       if (!change) return
       yield* ensurePersistedUserSynthetic({
         message: input.messages[userIndex],
         reminder: { key: SKILL_REMINDER_KEY, rev: skillReminderRev(change.meta) },
-        text: renderSkillCatalogReminder(change),
+        text: renderSkillCatalogReminder(change, input.compact),
         metadata: { [SKILL_REMINDER_METADATA_KEY]: change.meta },
       })
     })
@@ -6345,6 +6375,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               (p): p is MessageV2.CompactionPart => p.type === "compaction",
             )
             const allMsgs = yield* sessions.messages({ sessionID, agentID: lastUser.agentID ?? "main" }).pipe(Effect.flatMap(renderTurnMessages))
+            const parentFork = yield* getForkContext(sessionID, lastUser.agentID)
             const result = yield* compaction.process({
               parentID: lastUser.id,
               onUserCommitted: recoveryCommitted(lastUser.id),
@@ -6352,6 +6383,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               sessionID,
               auto: compactionPart?.auto ?? false,
               overflow: compactionPart?.overflow,
+              compactContext: parentFork && parentFork.compactContext === true,
               agentID: lastUser.agentID,
               waitForPendingExternalRequest: () =>
                 waitForPendingExternalAdmission(sessionID, lastUser.agentID ?? "main"),
@@ -6617,8 +6649,20 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             }
           }
 
-          yield* announceSkillReminders({ messages: msgs, agent, session })
-          msgs = yield* insertReminders({ messages: msgs, agent, model, session })
+          const actorRecord = lastUser.agentID
+            ? yield* actorRegistry.get(sessionID, lastUser.agentID).pipe(Effect.orElseSucceed(() => undefined))
+            : undefined
+          const isForkAgent =
+            actorRecord?.contextMode === "full" && (actorRecord.mode === "subagent" || actorRecord.mode === "peer")
+          const forkCtx = isForkAgent ? yield* getForkContext(sessionID, lastUser.agentID) : undefined
+          const compactContext = forkCtx ? forkCtx.compactContext === true : (yield* config.get()).compact_context === true
+          if (!compactContext) {
+            yield* announceSkillReminders({
+              messages: msgs, agent, permission: Agent.runtimePermission(agent, session.permission),
+              compact: false,
+            })
+            msgs = yield* insertReminders({ messages: msgs, agent, model, session })
+          }
 
           const { handle, outcome } = yield* Effect.acquireUseRelease(
             sessions.createMessage<MessageV2.Assistant>({
@@ -6655,15 +6699,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 const lastUserMsg = msgs.findLast((m) => m.info.role === "user")
                 const bypassAgentCheck = lastUserMsg?.parts.some((p) => p.type === "agent") ?? false
 
-                const actorRecord = lastUser.agentID
-                  ? yield* actorRegistry.get(sessionID, lastUser.agentID).pipe(Effect.orElseSucceed(() => undefined))
-                  : undefined
-                const isForkAgent =
-                  actorRecord?.contextMode === "full" && (actorRecord.mode === "subagent" || actorRecord.mode === "peer")
-                const forkCtxEffect = isForkAgent
-                  ? (boundActor ?? spawnRef.current)?.getForkContext(sessionID, lastUser.agentID!)
-                  : undefined
-                const forkCtx = forkCtxEffect ? yield* forkCtxEffect : undefined
                 if (isForkAgent && !forkCtx) {
                   yield* slog.warn("fork agent runLoop: missing forkContext, failing actor", {
                     sessionID,
@@ -6685,6 +6720,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   task_id: currentTaskID,
                   permission: forkCtx?.parentPermission,
                   preserveToolMembership: Boolean(forkCtx),
+                  compactContext,
                   frozenToolMembership: forkCtx ? new Set(Object.keys(forkCtx.tools)) : undefined,
                   frozenTools: forkCtx?.tools,
                   frozenLoadedMcpTools: forkCtx?.loadedMcpTools ? new Set(forkCtx.loadedMcpTools) : undefined,
@@ -6694,6 +6730,18 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 })
                 const tools = resolvedTools.tools
                 const activeTools = resolvedTools.activeTools
+                if (compactContext) {
+                  yield* announceSkillReminders({
+                    messages: msgs,
+                    agent,
+                    permission: resolvedTools.effectivePermission,
+                    tools: forkCtx
+                      ? { skill: !!resolvedTools.snapshotTools.skill, skill_search: resolvedTools.skillSearchReachable }
+                      : undefined,
+                    compact: resolvedTools.skillSearchReachable,
+                  })
+                  msgs = yield* insertReminders({ messages: msgs, agent, model, session })
+                }
                 yield* announceMcpReminders({
                   messages: msgs,
                   readiness: resolvedTools.mcpReadiness,
@@ -7207,6 +7255,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   systemMode: sessionPrompt.systemMode,
                   system: sessionPrompt.system ?? "",
                   permission: runtimePermission,
+                  compactContext,
                 })
                 const frozen = yield* SessionPrefixSnapshot.getFrozen({
                   sessionID,
@@ -7252,6 +7301,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   languageProvider: (yield* provider.getLanguage(model)).provider,
                   msgs,
                   currentUserID: lastUser.id,
+                  compactContext,
                   permission: session.permission,
                   additions: frozen ? [] : yield* currentAdditions(),
                   prebuiltSystem: frozen?.system,
@@ -7310,6 +7360,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     languageProvider: (yield* provider.getLanguage(model)).provider,
                     msgs,
                     currentUserID: lastUser.id,
+                    compactContext,
                     additions: yield* currentAdditions(),
                     permission: session.permission,
                     prompt: sessionPrompt,

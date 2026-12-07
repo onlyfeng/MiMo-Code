@@ -2645,6 +2645,10 @@ export type Config = {
      */
     urls?: Array<string>
   }
+  /**
+   * Use shorter model instructions, tool descriptions and skill catalog entries. Defaults to false.
+   */
+  compact_context?: boolean
   watcher?: {
     ignore?: Array<string>
   }

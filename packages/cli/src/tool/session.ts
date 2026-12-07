@@ -85,6 +85,7 @@ export function forkQuery(deps: {
     if (prefix.inheritedMessages.length === 0)
       return "(fork-query unavailable: prefix capture returned no inherited messages)"
     const forkCtx = {
+      ...(prefix.compactContext && { compactContext: true }),
       modelIdentity: prefix.modelIdentity,
       system: prefix.system,
       turnContext: prefix.turnContext,

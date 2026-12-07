@@ -31,7 +31,7 @@ export type SkillReminderMeta = {
   skills: Record<string, string>
 }
 
-export type CatalogSkill = { name: string; description: string; location: string }
+export type CatalogSkill = { name: string; description: string; location: string; bundled?: boolean }
 
 export function isSkillCatalogReminder(text: string) {
   return text.includes(SKILL_CATALOG_REMINDER_MARKER)
@@ -61,13 +61,18 @@ function sha256(value: unknown) {
 
 // Only what the model sees in a catalog entry. Body edits are read at load
 // time, so they do not need a reminder.
-export function skillFingerprint(skill: CatalogSkill) {
-  return sha256([skill.name, skill.description, skill.location]).slice(0, 16)
+export function skillFingerprint(skill: CatalogSkill, compact = false) {
+  // Keep historical hashes in full mode. A changed trigger outside the
+  // compact preview must still invalidate the previous announcement.
+  const fields = compact
+    ? [skill.bundled ? "compact" : "compact-user-full", skill.name, skill.description, skill.bundled === true]
+    : [skill.name, skill.description, skill.location]
+  return sha256(fields).slice(0, 16)
 }
 
-export function catalogState(skills: readonly CatalogSkill[]): Record<string, string> {
+export function catalogState(skills: readonly CatalogSkill[], compact = false): Record<string, string> {
   return Object.fromEntries(
-    skills.map((skill) => [skill.name, skillFingerprint(skill)]).toSorted(([a], [b]) => a.localeCompare(b)),
+    skills.map((skill) => [skill.name, skillFingerprint(skill, compact)]).toSorted(([a], [b]) => a.localeCompare(b)),
   )
 }
 
@@ -128,14 +133,22 @@ export type SkillCatalogChange =
 export function diffSkillCatalog(input: {
   announced: Record<string, string> | undefined
   current: readonly CatalogSkill[]
+  compact?: boolean
 }): SkillCatalogChange | undefined {
   const skills = input.current.toSorted((a, b) => a.name.localeCompare(b.name))
-  const state = catalogState(skills)
+  const state = catalogState(skills, input.compact)
   if (!input.announced) {
     if (skills.length === 0) return undefined
     return { kind: "entry", skills, meta: { kind: "entry", skills: state } }
   }
   const announced = input.announced
+  // A full entry already includes every compact discovery detail plus the location.
+  // Keep that fingerprint for unchanged entries, including when a sibling changes.
+  if (input.compact) {
+    for (const skill of skills) {
+      if (announced[skill.name] === skillFingerprint(skill)) state[skill.name] = announced[skill.name]
+    }
+  }
   const changed = skills.filter((skill) => announced[skill.name] !== state[skill.name])
   const removed = Object.keys(announced)
     .filter((name) => !(name in state))

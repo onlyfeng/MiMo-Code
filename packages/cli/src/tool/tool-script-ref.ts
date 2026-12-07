@@ -42,6 +42,7 @@ export const toolScriptRegistry: {
         modelID: ModelID
         agent: Agent.Info
         harness?: HarnessMode
+        compactContext?: boolean
       }) => Effect.Effect<Tool.Def[]>)
     | undefined
 } = { current: undefined }

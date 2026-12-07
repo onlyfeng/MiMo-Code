@@ -1,0 +1,1 @@
+Fetch a fully qualified URL as markdown (default), text or HTML. Prefer a better targeted fetch tool when available. HTTP upgrades to HTTPS. Large responses may be summarized. If a configured gateway model fetches the page, a labeled digest is the model's account rather than original page content.

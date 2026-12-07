@@ -11,6 +11,7 @@ import { prepareWebModel } from "../web-model"
 import { Flag } from "@/flag/flag"
 import { Log } from "@/util"
 import DESCRIPTION from "./websearch.txt"
+import COMPACT_DESCRIPTION from "./websearch.compact.txt"
 
 const log = Log.create({ service: "websearch" })
 
@@ -27,25 +28,44 @@ export function fallbackTimeout(ms: number | undefined) {
   return ms !== undefined && ms > 0 ? Math.ceil(ms) : FALLBACK_TIMEOUT
 }
 
-const Parameters = z.object({
-  query: z.string().describe("Websearch query"),
-  numResults: z.number().optional().describe("Number of search results to return (default: 8)"),
-  timeout: z.number().describe("Optional timeout in seconds (max 120)").optional(),
-  livecrawl: z
-    .enum(["fallback", "preferred"])
-    .optional()
-    .describe(
-      "Live crawl mode - 'fallback': use live crawling as backup if cached content unavailable, 'preferred': prioritize live crawling (default: 'fallback')",
-    ),
-  type: z
-    .enum(["auto", "fast", "deep"])
-    .optional()
-    .describe("Search type - 'auto': balanced search (default), 'fast': quick results, 'deep': comprehensive search"),
-  contextMaxCharacters: z
-    .number()
-    .optional()
-    .describe("Maximum characters for context string optimized for LLMs (default: 10000)"),
-})
+function makeParameters(compact: boolean) {
+  const field = Tool.fieldDescriptions(compact)
+  return z.object({
+    query: z.string().describe("Websearch query"),
+    numResults: z.number().optional().describe("Number of search results to return (default: 8)"),
+    timeout: z.number().describe("Optional timeout in seconds (max 120)").optional(),
+    livecrawl: z
+      .enum(["fallback", "preferred"])
+      .optional()
+      .meta(
+        field(
+          "Live crawl mode - 'fallback': use live crawling as backup if cached content unavailable, 'preferred': prioritize live crawling (default: 'fallback')",
+          "Default fallback uses cached content first. Preferred prioritizes live crawling.",
+        ),
+      ),
+    type: z
+      .enum(["auto", "fast", "deep"])
+      .optional()
+      .meta(
+        field(
+          "Search type - 'auto': balanced search (default), 'fast': quick results, 'deep': comprehensive search",
+          "Balanced by default. Choose fast or deep as needed.",
+        ),
+      ),
+    contextMaxCharacters: z
+      .number()
+      .optional()
+      .meta(
+        field(
+          "Maximum characters for context string optimized for LLMs (default: 10000)",
+          "Result character budget. Default 10000.",
+        ),
+      ),
+  })
+}
+
+const Parameters = makeParameters(false)
+const compactParameters = makeParameters(true)
 
 export const WebSearchTool = Tool.define(
   "websearch",
@@ -80,11 +100,11 @@ export const WebSearchTool = Tool.define(
       })
     })
 
-    return {
+    return (compact: boolean) => Effect.succeed({
       get description() {
-        return DESCRIPTION.replace("{{year}}", new Date().getFullYear().toString())
+        return (compact ? COMPACT_DESCRIPTION : DESCRIPTION).replace("{{year}}", new Date().getFullYear().toString())
       },
-      parameters: Parameters,
+      parameters: compact ? compactParameters : Parameters,
       execute: (params: z.infer<typeof Parameters>, ctx: Tool.Context) =>
         Effect.gen(function* () {
           yield* ctx.ask({
@@ -134,6 +154,6 @@ export const WebSearchTool = Tool.define(
             metadata: served ? { servedBy: served.by } : {},
           }
         }).pipe(Effect.orDie),
-    }
+    })
   }),
 )

@@ -6,10 +6,20 @@ import { Ripgrep } from "../file/ripgrep"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { SessionCwd } from "./session-cwd"
 import DESCRIPTION from "./grep.txt"
+import COMPACT_DESCRIPTION from "./grep.compact.txt"
 import * as Tool from "./tool"
 import { resolveCurrentSessionPath } from "@/session/memory-path-template"
 
 const MAX_LINE_LENGTH = 2000
+
+function makeParameters(compact: boolean) {
+  const field = Tool.fieldDescriptions(compact)
+  return z.object({
+    pattern: z.string().meta(field("The regex pattern to search for in file contents")),
+    path: z.string().optional().meta(field("The directory to search in. Defaults to the current working directory.", "Omit for cwd.")),
+    include: z.string().optional().meta(field('File pattern to include in the search (e.g. "*.js", "*.{ts,tsx}")')),
+  })
+}
 
 export const GrepTool = Tool.define(
   "grep",
@@ -17,16 +27,9 @@ export const GrepTool = Tool.define(
     const fs = yield* AppFileSystem.Service
     const rg = yield* Ripgrep.Service
 
-    return {
-      description: DESCRIPTION,
-      parameters: z.object({
-        pattern: z.string().describe("The regex pattern to search for in file contents"),
-        path: z
-          .string()
-          .optional()
-          .describe("The directory to search in. Defaults to the current working directory."),
-        include: z.string().optional().describe('File pattern to include in the search (e.g. "*.js", "*.{ts,tsx}")'),
-      }),
+    return (compact: boolean) => Effect.succeed({
+      description: compact ? COMPACT_DESCRIPTION : DESCRIPTION,
+      parameters: makeParameters(compact),
       execute: (params: { pattern: string; path?: string; include?: string }, ctx: Tool.Context) =>
         Effect.gen(function* () {
           const empty = {
@@ -143,6 +146,6 @@ export const GrepTool = Tool.define(
             output: output.join("\n"),
           }
         }).pipe(Effect.orDie),
-    }
+    })
   }),
 )

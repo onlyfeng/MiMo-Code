@@ -20,8 +20,8 @@ export const SkillTool = Tool.define(
     const agents = yield* Agent.Service
     const rg = yield* Ripgrep.Service
 
-    return {
-      description: DESCRIPTION,
+    return (compact) => Effect.succeed({
+      description: compact ? "Load instructions and resources by exact skill name from the latest catalog." : DESCRIPTION,
       parameters: Parameters,
       execute: (params: z.infer<typeof Parameters>, ctx: Tool.Context) =>
         Effect.gen(function* () {
@@ -84,7 +84,7 @@ export const SkillTool = Tool.define(
             metadata: {},
           })
 
-          const rendered = yield* renderSkillContent(info, rg, ctx.abort)
+          const rendered = yield* renderSkillContent(info, rg, ctx.abort, compact)
 
           return {
             title: `Loaded skill: ${info.name}`,
@@ -95,6 +95,6 @@ export const SkillTool = Tool.define(
             },
           }
         }).pipe(Effect.orDie),
-    }
+    })
   }),
 )

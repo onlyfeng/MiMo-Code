@@ -32,6 +32,7 @@ type Profile = {
   systemMode: string
   system: string
   permission: Permission.Ruleset
+  compactContext?: boolean
 }
 
 function stableStringify(value: unknown): string {
@@ -53,9 +54,9 @@ function hash(value: unknown) {
   return createHash("sha256").update(stableStringify(value)).digest("hex")
 }
 
-export function profileKey(input: Profile) {
-  // Prompt/tool policy can change without changing any of the profile inputs.
-  return hash({ policy: "unified-default-harness-v1", profile: input })
+export function profileKey({ compactContext, ...profile }: Profile) {
+  // Keep existing full-context rows addressable. Tool membership may be identical in both modes.
+  return hash({ policy: compactContext ? "compact-context-v1" : "unified-default-harness-v1", profile })
 }
 
 export function systemHash(system: string[]) {

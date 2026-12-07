@@ -19,6 +19,7 @@ import {
   sniffAttachmentMime,
 } from "@/util/media"
 import IMAGE_DESCRIPTION from "./read-image.txt"
+import COMPACT_DESCRIPTION from "./read-image.compact.txt"
 import AUDIO_DESCRIPTION from "./read-audio.txt"
 import VIDEO_DESCRIPTION from "./read-video.txt"
 import { MEDIA_TOOL_IDS, type MediaKind } from "./media-kind"
@@ -206,11 +207,11 @@ function define<ID extends string>(id: ID, kind: MediaKind) {
         }
       })
 
-      return {
-        description: spec.description,
+      return (compact: boolean) => Effect.succeed({
+        description: compact && kind === "image" ? COMPACT_DESCRIPTION : spec.description,
         parameters,
         execute: (params: z.infer<typeof parameters>, ctx: Tool.Context) => run(params, ctx).pipe(Effect.orDie),
-      }
+      })
     }),
   )
 }

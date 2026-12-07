@@ -89,12 +89,40 @@ export function isTransientCapacityError(error: unknown): boolean {
  * prompt is byte-identical across projects and sessions; the real paths reach
  * the model through the memory paths reminder (session/prompt.ts).
  */
-function buildMemoryInstructions(memoryRoot: string): string {
+function buildMemoryInstructions(memoryRoot: string, compact: boolean): string {
   const memoryFile = path.join(memoryRoot, "projects", "<project_id>", "MEMORY.md")
   const sessionMemoryDir = path.join(memoryRoot, "sessions", "<session_id>")
   const globalMemoryFile = path.join(memoryRoot, "global", "MEMORY.md")
   const notesFile = path.join(sessionMemoryDir, "notes.md")
   const checkpointEnabled = !Flag.MIMOCODE_DISABLE_CHECKPOINT
+
+  if (compact) {
+    const files = [
+      "- Project rules, decisions and durable facts go in the project MEMORY.md named in the memory paths reminder.",
+      `- Global preferences and feedback: \`${globalMemoryFile}\`.${checkpointEnabled ? ' Rebuilds include it under "# Global memory" when present.' : ""}`,
+    ]
+    if (checkpointEnabled) {
+      files.push(
+        "- In the session directory, the checkpoint writer alone maintains checkpoint.md (§4 task tree, §5 current work) and tasks/<id>/progress.md. Subagents may read their task file.",
+      )
+    }
+
+    return [
+      "# Memory system",
+      files.join("\n"),
+      [
+        "## When to edit MEMORY.md directly",
+        `${checkpointEnabled ? "Normally leave extraction to the writer. " : ""}Record user-stated rules under ## Rules, project decisions under ## Architecture decisions and immediately useful facts under ## Discovered durable knowledge.`,
+        "Before asking the user for a past detail, search first via the Grep and Read tools. Verify remembered paths, symbols and settings before using them.",
+      ].join("\n"),
+      "## Notes scratchpad\nUse notes.md in the session directory from the memory paths reminder as your only scratchpad. Append lasting quotes, open questions, cross-project observations or future context under `## [turn N · YYYY-MM-DDTHH:MM:SSZ]`. Do not create other memory files.",
+      ...(checkpointEnabled
+        ? [
+            "## Active recall protocol\nAfter a rebuild, checkpoint, project/global memory and notes may be already in your context under 'Summary of previous conversation from checkpoint files:'. Skip rereading injected files. For missing details use Grep or Read with offset/limit. Read other task or session files on demand.",
+          ]
+        : []),
+    ].join("\n\n")
+  }
 
   const files = [
     `- Project memory at \`${memoryFile}\` — persistent across all sessions in this project. Contains: project context, rules, architecture decisions, durable cross-task knowledge.`,
@@ -191,6 +219,7 @@ export type StreamInput = {
   permission?: Permission.Ruleset
   system: string[]
   prebuiltSystem?: string[] // when set, skip buildSystemArray and use this verbatim
+  compactContext?: boolean
   messages: ModelMessage[]
   small?: boolean
   tools: Record<string, Tool>
@@ -292,6 +321,7 @@ export interface Interface {
     user: MessageV2.User
     sessionID: string
     agentID?: string
+    compactContext?: boolean
     ephemeral?: boolean
   }) => Effect.Effect<string[]>
 }
@@ -328,6 +358,7 @@ const live: Layer.Layer<
       user: MessageV2.User
       sessionID: string
       agentID?: string
+      compactContext?: boolean
       ephemeral?: boolean
     }) {
       // Checkpoint ownership intentionally fails open for an unregistered actor so
@@ -354,6 +385,7 @@ const live: Layer.Layer<
           input.agentID === "main" ||
           (actor?.mode === "peer" && !SYSTEM_SPAWNED_AGENT_TYPES.has(actor.agent)))
 
+      const compact = input.compactContext ?? ((yield* config.get()).compact_context === true)
       const system: string[] = []
       system.push(
         [
@@ -361,7 +393,7 @@ const live: Layer.Layer<
           // the same leading position as the agent prompt it replaces.
           ...(replaceAgent && input.user.system
             ? [input.user.system]
-            : SystemPrompt.agent(input.agent, input.model, input.user.harness)),
+            : SystemPrompt.agent(input.agent, input.model, input.user.harness, compact)),
         ]
           .filter((x) => x)
           .join("\n"),
@@ -388,7 +420,7 @@ const live: Layer.Layer<
         // checkpoint-flow call sites cover the writer/rebuild paths; this covers
         // the "agent edits MEMORY.md before any checkpoint" path. Idempotent.
         yield* Effect.promise(() => migrateProjectMemory(projectID)).pipe(Effect.ignore)
-        system.push(buildMemoryInstructions(yield* memory.root()))
+        system.push(buildMemoryInstructions(yield* memory.root(), compact))
       }
 
       // Plugins transform the stable base before the caller-controlled tail.
@@ -450,6 +482,7 @@ const live: Layer.Layer<
           sessionID: input.sessionID,
           agentID: input.agentID,
           ephemeral: input.ephemeral,
+          compactContext: input.compactContext,
         }))
 
       const variant =

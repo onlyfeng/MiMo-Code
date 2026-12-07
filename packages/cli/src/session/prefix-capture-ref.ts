@@ -33,6 +33,7 @@ export const prefixModelIdentity = (model: Provider.Model, harness?: HarnessMode
   ])
 
 export interface PrefixCaptureResult {
+  readonly compactContext?: boolean
   readonly modelIdentity?: string
   readonly system: string[]
   readonly turnContext: string | undefined

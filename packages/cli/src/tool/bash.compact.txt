@@ -1,0 +1,9 @@
+Run terminal commands on ${os} in ${shell}. DO NOT use it for file operations. Use dedicated search, read and edit tools and respect their permissions. Set workdir (prefer absolute) instead of changing directory in the command. Verify the parent before creating paths and quote paths containing spaces.
+
+Describe the action in 5–10 words. Timeout defaults to 120000 ms. Output above ${maxTokens} tokens is saved to a file; inspect it with Read or Grep instead of piping through head/tail. Use interactive:true only for commands requiring user input, such as credentials or confirmation. The user takes control while waiting.
+
+${chaining} Keep dependent sequences short, use pipes for pipelines and semicolons only when later commands may run after failure. Do not separate commands with newlines except in quoted strings.
+
+Commit or push only on explicit request. For a commit inspect status, staged/unstaged diffs and recent messages, stage only intended files, omit secrets, explain the reason in the repository's style and verify status afterward. Never create an empty commit, change git config, force-push main/master or use interactive git flags. Skipping hooks or running destructive operations requires an explicit request. Amend only a successful, unpushed commit you created in this conversation (verify author and status), on explicit request or for changes made by its pre-commit hook. A failed commit requires a fresh commit after fixing the cause. During commit preparation use git commands without delegating or exploring unrelated code.
+
+Use gh for GitHub. Before a requested PR review the entire branch diff, push the branch with tracking as needed, use a temporary --body-file for multiline text or text containing backticks or $() to avoid shell substitution, and return the PR URL. Use gh api for review comments.

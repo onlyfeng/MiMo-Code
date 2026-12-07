@@ -110,6 +110,7 @@ Use this skill.
           expect(requests[0].always).toContain("tool-skill")
           expect(result.metadata.dir).toBe(skill)
           expect(result.output).toContain(`<skill_content name="tool-skill">`)
+          expect(result.output).not.toContain("Skill for tool tests.")
           expect(result.output).toContain(`Base directory for this skill: ${pathToFileURL(skill).href}`)
           expect(result.output).toContain(`<file>${file}</file>`)
         }),

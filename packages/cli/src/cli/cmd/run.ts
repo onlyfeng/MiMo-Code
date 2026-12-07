@@ -173,7 +173,7 @@ function task(info: ToolProps<typeof ActorTool>) {
   const agent = Locale.titlecase(subagent)
   const desc = typeof op?.description === "string" && op.description.trim().length > 0 ? op.description : undefined
   const icon = status === "error" ? "✗" : status === "running" ? "•" : "✓"
-  const name = desc ?? `${agent} Task`
+  const name = desc ?? (op?.action === "help" ? "Read actor guide" : `${agent} Task`)
   inline({
     icon,
     title: name,
