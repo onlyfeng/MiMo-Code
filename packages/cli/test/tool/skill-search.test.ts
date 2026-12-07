@@ -63,6 +63,10 @@ Build the management presentation.
             ),
           )
           yield* Effect.promise(() => Bun.write(path.join(skill, "scripts", "build.ts"), "export {}"))
+          yield* Effect.promise(() => Bun.write(
+            path.join(dir, ".mimocode", "skill", "internal-report", "SKILL.md"),
+            "---\nname: internal-report\ndescription: Review internal records. Only when explicitly authorized. Do not use for public filings.\naliases: [business-review]\n---\nPrivate report workflow.",
+          ))
 
           const home = process.env.HOME
           const userProfile = process.env.USERPROFILE
@@ -109,8 +113,23 @@ Build the management presentation.
           expect(result.output).toContain(`<file>${path.join(skill, "scripts", "build.ts")}</file>`)
           expect(requests[0].permission).toBe("skill")
           expect(requests[0].patterns).toEqual(["business-review"])
+          expect(result.output).toContain("Generate executive business review presentations from sales spreadsheets.")
+          const preview = yield* tool.execute({ query: "quarterly-review", preview: true }, ctx)
+          const previewResult = JSON.parse(preview.output)
+          expect(previewResult.loaded_skill_id).toBeNull()
+          expect(previewResult.results[0]).toMatchObject({
+            skill_id: "business-review",
+            description: "Generate executive business review presentations from sales spreadsheets.",
+          })
+          expect(preview.output).not.toContain("<skill_content")
+          const named = yield* tool.execute({ query: "business-review", preview: true }, ctx)
+          expect(JSON.parse(named.output).results.map((hit: { skill_id: string }) => hit.skill_id)).toEqual(["business-review"])
+          const restricted = yield* tool.execute({ query: "internal-report", preview: true }, ctx)
+          expect(restricted.output).toContain("Only when explicitly authorized. Do not use for public filings.")
+          expect(restricted.output).not.toContain("<skill_content")
+          expect(requests).toHaveLength(1)
         }),
-      { git: true },
+      { git: true, config: { compact_context: true } },
     ),
   )
 
@@ -146,6 +165,7 @@ Build the management presentation.
             results: [],
             loaded_skill_id: null,
           })
+          expect(tool.parameters.parse({ query: "example", preview: true })).toEqual({ query: "example" })
           expect(requests).toEqual([])
         }),
       { git: true },
@@ -156,12 +176,14 @@ Build the management presentation.
     provideTmpdirInstance(
       (dir) =>
         Effect.gen(function* () {
+          const description =
+            "Prepare a report for external reviewers using the supplied records. Analyze quasar telemetry and operational metrics."
           yield* Effect.promise(() =>
             Bun.write(
               path.join(dir, ".mimocode", "skill", "quasar-analysis", "SKILL.md"),
               `---
 name: quasar-analysis
-description: Analyze quasar telemetry and operational metrics.
+description: ${description}
 ---
 
 # Quasar Analysis
@@ -205,10 +227,12 @@ description: Analyze quasar telemetry and operational metrics.
 
           expect(payload).toMatchObject({ status: "matched", loaded_skill_id: null })
           expect(payload.results[0].skill_id).toBe("quasar-analysis")
+          expect(payload.results[0].description).toBe(description)
+          expect(payload.results[0].reason).toContain("telemetry")
           expect(payload.results.length).toBeLessThanOrEqual(3)
           expect(requests).toEqual([])
         }),
-      { git: true },
+      { git: true, config: { compact_context: true } },
     ),
   )
 

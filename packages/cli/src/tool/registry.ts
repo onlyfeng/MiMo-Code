@@ -15,13 +15,13 @@ import { ViewImageTool } from "./view-image"
 import { ActorTool } from "./actor"
 import { TaskTool } from "./task"
 import { CronTool } from "./cron"
-import { WorkflowTool } from "./workflow"
+import { WorkflowTool, renderWorkflowCatalog } from "./workflow"
 import { WebFetchTool } from "./webfetch"
 import { WriteTool } from "./write"
 import { NotebookEditTool } from "./notebook-edit"
 import { InvalidTool } from "./invalid"
 import { SkillTool } from "./skill"
-import { SkillSearchTool } from "./skill-search"
+import { BuiltinSkillSearch, SkillSearchTool } from "./skill-search"
 import { MCP_TOOL_SEARCH_ID, McpToolSearchTool } from "./mcp-tool-search"
 import * as Tool from "./tool"
 import * as ToolSettlement from "./settlement"
@@ -68,32 +68,22 @@ import { TaskRegistry } from "@/task/registry"
 import { defaultLayer as SchedulerDefaultLayer } from "@/cron/scheduler"
 import { Auth } from "@/auth"
 import * as BashInteractive from "./bash-interactive"
-import { BuiltinWorkflow } from "@/workflow/builtin"
-import { ToolScriptTool, renderToolScriptDeclarations } from "./tool-script"
+import { BuiltinExec, ToolScriptTool, renderToolScriptDeclarations } from "./tool-script"
 import { bindToolScriptRef, GPT_TOP_LEVEL_TOOLS, TOOL_SCRIPT_EXCLUDED, toolScriptRegistry } from "./tool-script-ref"
 import { type HarnessMode, usesCodexMode } from "./gpt"
 import { canSearchSkills } from "../skill/search-access"
 
 const log = Log.create({ service: "tool.registry" })
 
-export function renderWorkflowCatalog(): string {
-  const list = BuiltinWorkflow.list()
-  if (list.length === 0) return ""
-  const entries = list.map((w) => {
-    const phases = w.phases?.length ? "\n  Phases: " + w.phases.map((p) => p.title).join(" → ") : ""
-    const when = w.whenToUse ? `\n  When to use: ${w.whenToUse}` : ""
-    return `- ${w.name}: ${w.description}${when}${phases}`
-  })
-  return [
-    "",
-    "## Built-in workflows",
-    'These named workflows are available via operation "run" with `name`. When a request matches one, invoke it instead of writing a script from scratch:',
-    "",
-    ...entries,
-    "",
-    'Invoke a built-in: workflow({ operation: "run", name: "deep-research", args: "<the refined request>" })',
-  ].join("\n")
+function actorNativeParameters(original: z.ZodType, patched: z.ZodType, compact: boolean) {
+  if (!compact || patched === original) return original
+  // A shell adapter changes the wire shape to { script } and translates it
+  // before execution. Nested Actor calls still use native operations.
+  const { properties } = z.toJSONSchema(patched)
+  return properties?.script && !properties.operation ? original : patched
 }
+
+export { renderWorkflowCatalog }
 
 const reservedConflictWarned = new Set<string>()
 
@@ -103,13 +93,8 @@ type ReadDef = Tool.InferDef<typeof ReadTool>
 type ReadMediaDef = Tool.InferDef<typeof ReadImageTool>
 type Named = { actor: ActorDef; read: ReadDef; media: Record<MediaKind, ReadMediaDef> }
 
-type State = {
-  custom: Tool.Def[]
-  builtin: Tool.Def[]
-  actor: ActorDef
-  read: ReadDef
-  media: Record<MediaKind, ReadMediaDef>
-}
+type Profile = Named & { builtin: Set<Tool.Def>; all: Tool.Def[]; compact: boolean }
+type State = { select: (compact?: boolean) => Effect.Effect<Profile> }
 
 export interface Interface {
   readonly ids: () => Effect.Effect<string[]>
@@ -121,6 +106,7 @@ export interface Interface {
     agent: Agent.Info
     permission?: Permission.Ruleset
     preserveMembership?: boolean
+    compactContext?: boolean
     harness?: HarnessMode
     tools?: Record<string, boolean>
     additionalTools?: readonly string[]
@@ -226,45 +212,53 @@ export const layer = Layer.effect(
           }
         }
 
-        yield* config.get()
+        const configured = (yield* config.get()).compact_context === true
         const questionEnabled =
           ["app", "cli", "desktop"].includes(Flag.MIMOCODE_CLIENT) || Flag.MIMOCODE_ENABLE_QUESTION_TOOL
 
-        const tool = yield* Effect.all({
-          invalid: Tool.init(invalid),
-          bash: Tool.init(bash),
-          read: Tool.init(read),
-          readimage: Tool.init(readimage),
-          readaudio: Tool.init(readaudio),
-          readvideo: Tool.init(readvideo),
-          viewimage: Tool.init(viewimage),
-          glob: Tool.init(globtool),
-          grep: Tool.init(greptool),
-          edit: Tool.init(edit),
-          write: Tool.init(writetool),
-          notebookedit: Tool.init(notebookedit),
-          actor: Tool.init(actor),
-          fetch: Tool.init(webfetch),
-          search: Tool.init(websearch),
-          code: Tool.init(codesearch),
-          skill: Tool.init(skilltool),
-          skillsearch: Tool.init(skillsearch),
-          mcptoolsearch: Tool.init(mcptoolsearch),
-          patch: Tool.init(patchtool),
-          question: Tool.init(question),
-          lsp: Tool.init(lsptool),
-          planexit: Tool.init(planexit),
-          memory: Tool.init(memorytool),
-          history: Tool.init(historytool),
-          task: Tool.init(tasktool),
-          cron: Tool.init(crontool),
-          workflow: Tool.init(workflowtool),
-          toolscript: Tool.init(toolscript),
+        const enabledCustom = custom.filter((tool) => {
+          if (tool.id !== MCP_TOOL_SEARCH_ID) return true
+          if (!reservedConflictWarned.has(tool.id)) {
+            reservedConflictWarned.add(tool.id)
+            log.warn(`custom tool '${tool.id}' conflicts with a reserved built-in and was ignored`)
+          }
+          return false
         })
+        const customIds = new Set(enabledCustom.map((t) => t.id))
 
-        return {
-          custom,
-          builtin: [
+        const load = Effect.fn("ToolRegistry.profile")(function* (compact: boolean) {
+          const tool = yield* Effect.all({
+            invalid: Tool.init(invalid, compact),
+            bash: Tool.init(bash, compact),
+            read: Tool.init(read, compact),
+            readimage: Tool.init(readimage, compact),
+            readaudio: Tool.init(readaudio, compact),
+            readvideo: Tool.init(readvideo, compact),
+            viewimage: Tool.init(viewimage, compact),
+            glob: Tool.init(globtool, compact),
+            grep: Tool.init(greptool, compact),
+            edit: Tool.init(edit, compact),
+            write: Tool.init(writetool, compact),
+            notebookedit: Tool.init(notebookedit, compact),
+            actor: Tool.init(actor, compact),
+            fetch: Tool.init(webfetch, compact),
+            search: Tool.init(websearch, compact),
+            code: Tool.init(codesearch, compact),
+            skill: Tool.init(skilltool, compact),
+            skillsearch: Tool.init(skillsearch, compact),
+            mcptoolsearch: Tool.init(mcptoolsearch, compact),
+            patch: Tool.init(patchtool, compact),
+            question: Tool.init(question, compact),
+            lsp: Tool.init(lsptool, compact),
+            planexit: Tool.init(planexit, compact),
+            memory: Tool.init(memorytool, compact),
+            history: Tool.init(historytool, compact),
+            task: Tool.init(tasktool, compact),
+            cron: Tool.init(crontool, compact),
+            workflow: Tool.init(workflowtool, compact),
+            toolscript: Tool.init(toolscript, compact),
+          })
+          const builtin = [
             tool.invalid,
             ...(questionEnabled ? [tool.question] : []),
             tool.bash,
@@ -294,27 +288,28 @@ export const layer = Layer.effect(
             tool.toolscript,
             ...(Flag.MIMOCODE_EXPERIMENTAL_CRON ? [tool.cron] : []),
             ...(Flag.MIMOCODE_EXPERIMENTAL_WORKFLOW_TOOL ? [tool.workflow] : []),
-          ],
-          actor: tool.actor,
-          read: tool.read,
-          media: { image: tool.readimage, audio: tool.readaudio, video: tool.readvideo },
-        }
+          ]
+          return {
+            compact,
+            builtin: new Set<Tool.Def>(builtin),
+            all: [...builtin.filter((tool) => !customIds.has(tool.id)), ...enabledCustom],
+            actor: tool.actor,
+            read: tool.read,
+            media: { image: tool.readimage, audio: tool.readaudio, video: tool.readvideo },
+          }
+        })
+
+        // Most instances use one profile. A frozen request can rebind the other
+        // on demand; concurrent requests share its initialization and plugins.
+        const full = yield* Effect.cached(load(false))
+        const compact = yield* Effect.cached(load(true))
+        return { select: (override = configured) => (override ? compact : full) }
       }),
     )
 
+    const profile = (compact?: boolean) => InstanceState.get(state).pipe(Effect.flatMap((s) => s.select(compact)))
     const all: Interface["all"] = Effect.fn("ToolRegistry.all")(function* () {
-      const s = yield* InstanceState.get(state)
-      const custom = s.custom.filter((tool) => {
-        if (tool.id !== MCP_TOOL_SEARCH_ID) return true
-        if (!reservedConflictWarned.has(tool.id)) {
-          reservedConflictWarned.add(tool.id)
-          log.warn(`custom tool '${tool.id}' conflicts with a reserved built-in and was ignored`)
-        }
-        return false
-      })
-      const customIds = new Set(custom.map((t) => t.id))
-      const builtins = s.builtin.filter((t) => !customIds.has(t.id))
-      return [...builtins, ...custom] as Tool.Def[]
+      return [...(yield* profile()).all]
     })
 
     const ids: Interface["ids"] = Effect.fn("ToolRegistry.ids")(function* () {
@@ -347,15 +342,16 @@ export const layer = Layer.effect(
     })
 
     const available = Effect.fn("ToolRegistry.available")(function* (input: Parameters<Interface["tools"]>[0]) {
-      const websearchSettings = (yield* config.get()).websearch
+      const settings = yield* config.get()
+      const websearchSettings = settings.websearch
       const useGPTTools = usesCodexMode(input.harness)
       // Only built-in media readers require support from the active model and adapter.
       const model = yield* provider
         .getModel(input.providerID, input.modelID)
         .pipe(Effect.catchDefect(() => Effect.succeed(undefined)))
-      const builtin = new Set((yield* InstanceState.get(state)).builtin)
-      let filtered = (yield* all()).filter((tool) => {
-        const mediaKind = builtin.has(tool) ? mediaToolKind(tool.id) : undefined
+      const selected = yield* profile(input.compactContext)
+      let filtered = selected.all.filter((tool) => {
+        const mediaKind = selected.builtin.has(tool) ? mediaToolKind(tool.id) : undefined
         if (mediaKind) return !useGPTTools && supportsMedia(model, mediaKind)
         if (tool.id === ToolScriptTool.id) return useGPTTools || Flag.MIMOCODE_ENABLE_EXEC_TOOL
         if (tool.id === WebSearchTool.id)
@@ -428,7 +424,7 @@ export const layer = Layer.effect(
         filtered = filtered.filter((tool) => tool.id !== ActorTool.id)
       }
 
-      return { filtered, useGPTTools }
+      return { filtered, useGPTTools, compact: selected.compact }
     })
 
     // Late-bound ref (see tool-script-ref.ts): exec dispatches through the same
@@ -447,22 +443,32 @@ export const layer = Layer.effect(
         Effect.fnUntraced(function* (tool: Tool.Def) {
           using _ = log.time(tool.id)
           const output = {
-            description: tool.id === BashTool.id && availableTools.useGPTTools ? bashDescription(true) : tool.description,
+            description: tool.id === BashTool.id && availableTools.useGPTTools
+              ? bashDescription(true, availableTools.compact)
+              : (tool.deferredGuide ?? tool.description),
             parameters: tool.parameters,
           }
           yield* plugin.trigger("tool.definition", { toolID: tool.id }, output)
+          // Only the unmodified built-in contract guarantees access to its guide through help.
+          const deferGuide = tool.deferredGuide !== undefined &&
+            output.description === tool.deferredGuide && output.parameters === tool.parameters
+          // A rewritten schema may no longer accept local skill queries or exec scripts.
+          const patchedSearchRoute =
+            output.parameters !== tool.parameters && (tool.control === BuiltinSkillSearch || tool.control === BuiltinExec)
           return {
             id: tool.id,
             description: [
-              output.description,
+              deferGuide ? tool.description : output.description,
               tool.id === ActorTool.id ? yield* describeTask(input.agent) : undefined,
-              tool.id === WorkflowTool.id ? yield* describeWorkflow() : undefined,
+              tool.id === WorkflowTool.id && !deferGuide ? yield* describeWorkflow() : undefined,
             ]
               .filter(Boolean)
               .join("\n"),
             parameters: output.parameters,
-            ...(tool.control === Tool.ActorControl ? { nativeParameters: tool.parameters } : {}),
-            ...(tool.control ? { control: tool.control } : {}),
+            ...(tool.control === Tool.ActorControl
+              ? { nativeParameters: actorNativeParameters(tool.parameters, output.parameters, availableTools.compact) }
+              : {}),
+            ...(tool.control && !patchedSearchRoute ? { control: tool.control } : {}),
             execute: tool.execute,
             formatValidationError: tool.formatValidationError,
           }
@@ -484,7 +490,7 @@ export const layer = Layer.effect(
     })
 
     const named: Interface["named"] = Effect.fn("ToolRegistry.named")(function* () {
-      const s = yield* InstanceState.get(state)
+      const s = yield* profile()
       return { actor: s.actor, read: s.read, media: s.media }
     })
 

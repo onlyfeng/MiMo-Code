@@ -1,9 +1,15 @@
 import { describe, expect } from "bun:test"
+import readGuide from "../../src/tool/read.txt"
+import readSummary from "../../src/tool/read.compact.txt"
+import taskGuide from "../../src/tool/task.txt"
+import taskSummary from "../../src/tool/task.compact.txt"
 import path from "path"
 import { pathToFileURL } from "node:url"
 import { Effect, Layer } from "effect"
 import { ToolRegistry } from "../../src/tool"
 import { Agent } from "../../src/agent/agent"
+import { Flag } from "../../src/flag/flag"
+import { SessionID, MessageID } from "../../src/session/schema"
 import { ProviderID, ModelID } from "../../src/provider/schema"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { testEffect } from "../lib/effect"
@@ -15,56 +21,111 @@ const it = testEffect(
 )
 
 describe("ToolRegistry.tools: toolset selection", () => {
-  it.live("advertises compact exec and direct controls in Codex mode while keeping hidden tools registered", () =>
-    provideTmpdirInstance(() =>
-      Effect.gen(function* () {
-        const reg = yield* ToolRegistry.Service
-        const agents = yield* Agent.Service
-        const input = {
-          providerID: ProviderID.opencode,
-          modelID: ModelID.make("gpt-5.4"),
-          harness: "codex" as const,
-          agent: yield* agents.get("build"),
-        }
-        const advertised = yield* reg.tools(input)
-        expect(advertised.map((tool) => tool.id)).not.toContain("bash")
-        expect(advertised.map((tool) => tool.id)).not.toContain("apply_patch")
-        expect(advertised.map((tool) => tool.id)).toContain("actor")
-        const registered = yield* reg.registered(input)
-        expect(registered.map((tool) => tool.id)).toEqual(
-          expect.arrayContaining(["bash", "apply_patch", "skill", "skill_search", "task", "exec"]),
-        )
-        const exec = advertised.find((tool) => tool.id === "exec")
-        expect(exec?.description).toContain("exec_command(input:")
-        expect(exec?.description).toContain("apply_patch(input:")
-        expect(exec?.description).toContain("task(input:")
-        const actorDeclaration = exec?.description
-          .split("\n")
-          .find((line) => line.trimStart().startsWith("actor(input:"))
-        expect(actorDeclaration).toBeDefined()
-        expect([...actorDeclaration!.matchAll(/action: "([^"]+)"/g)].map((match) => match[1])).toEqual([
-          "spawn", "run", "status", "wait", "cancel", "resume", "send", "receipt", "models",
-        ])
-        const actor = advertised.find((tool) => tool.id === "actor")
-        for (const operation of [
-          { action: "spawn", subagent_type: "general", description: "delegate", prompt: "inspect" },
-          { action: "run", subagent_type: "general", description: "delegate", prompt: "inspect" },
-          { action: "send", to_actor_id: "general-1", content: "progress" },
-          { action: "status", actor_id: "general-1" },
-          { action: "wait", actor_id: "general-1" },
-          { action: "cancel", actor_id: "general-1" },
-          { action: "resume", actor_id: "general-1" },
-          { action: "receipt" },
-          { action: "receipt", inbox_id: "inb_example" },
-          { action: "models" },
-        ])
-          expect(actor?.parameters.safeParse({ operation }).success).toBe(true)
-        const normal = yield* reg.tools({ ...input, harness: "default" })
-        expect(normal.map((tool) => tool.id)).toContain("bash")
-        expect(normal.map((tool) => tool.id)).not.toContain("exec")
-      }),
-    ),
-  )
+  for (const compact of [false, true]) {
+    it.live(`Codex advertises direct controls and registers hidden tools with compact_context=${compact}`, () =>
+      provideTmpdirInstance(
+        () =>
+          Effect.gen(function* () {
+            const reg = yield* ToolRegistry.Service
+            const agents = yield* Agent.Service
+            const input = {
+              providerID: ProviderID.opencode,
+              modelID: ModelID.make("gpt-5.4"),
+              harness: "codex" as const,
+              agent: yield* agents.get("build"),
+            }
+            const advertised = yield* reg.tools(input)
+            expect(advertised.map((tool) => tool.id)).not.toContain("bash")
+            expect(advertised.map((tool) => tool.id)).not.toContain("apply_patch")
+            expect(advertised.map((tool) => tool.id)).toContain("actor")
+            const registered = yield* reg.registered(input)
+            expect(registered.map((tool) => tool.id)).toEqual(
+              expect.arrayContaining(["bash", "apply_patch", "skill", "skill_search", "task", "exec"]),
+            )
+            const exec = advertised.find((tool) => tool.id === "exec")
+            expect(exec?.description).toContain("exec_command(input:")
+            expect(exec?.description).toContain("apply_patch(input:")
+            expect(exec?.description).toContain("task(input:")
+            const actorDeclaration = exec?.description
+              .split("\n")
+              .find((line) => line.trimStart().startsWith("actor(input:"))
+            expect(actorDeclaration).toBeDefined()
+            expect([...actorDeclaration!.matchAll(/action: "([^"]+)"/g)].map((match) => match[1])).toEqual([
+              "spawn",
+              "run",
+              "status",
+              "wait",
+              "cancel",
+              "resume",
+              "send",
+              "receipt",
+              "models",
+              ...(compact ? ["help"] : []),
+            ])
+            const actor = advertised.find((tool) => tool.id === "actor")
+            for (const operation of [
+              {
+                action: "spawn",
+                subagent_type: "general",
+                description: "delegate",
+                prompt: "inspect",
+              },
+              {
+                action: "run",
+                subagent_type: "general",
+                description: "delegate",
+                prompt: "inspect",
+              },
+              { action: "send", to_actor_id: "general-1", content: "progress" },
+              { action: "status", actor_id: "general-1" },
+              { action: "wait", actor_id: "general-1" },
+              { action: "cancel", actor_id: "general-1" },
+              { action: "resume", actor_id: "general-1" },
+              { action: "receipt" },
+              { action: "receipt", inbox_id: "inb_example" },
+              { action: "models" },
+            ])
+              expect(actor?.parameters.safeParse({ operation }).success).toBe(true)
+            expect(actor?.parameters.safeParse({ operation: { action: "help" } }).success).toBe(compact)
+            const normal = yield* reg.tools({ ...input, harness: "default" })
+            expect(normal.find((tool) => tool.id === "read")?.description).toBe(compact ? readSummary : readGuide)
+            expect(normal.find((tool) => tool.id === "task")?.description).toBe(compact ? taskSummary : taskGuide)
+            expect(normal.map((tool) => tool.id)).toContain("bash")
+            expect(normal.map((tool) => tool.id)).not.toContain("exec")
+
+            // A frozen conversation can have the opposite profile from today's project config.
+            const frozenInput = { ...input, compactContext: !compact }
+            const [frozen, same] = yield* Effect.all([reg.registered(frozenInput), reg.registered(frozenInput)], {
+              concurrency: 2,
+            })
+            const frozenActor = frozen.find((tool) => tool.id === "actor")!
+            const frozenExec = frozen.find((tool) => tool.id === "exec")!
+            expect(same.find((tool) => tool.id === "actor")?.execute).toBe(frozenActor.execute)
+            expect(frozenActor.parameters.safeParse({ operation: { action: "help" } }).success).toBe(!compact)
+            expect(frozen.find((tool) => tool.id === "task")?.description).toBe(compact ? taskGuide : taskSummary)
+            const nested = yield* frozenExec.execute(
+              { code: 'return (await tools.actor({operation:{action:"help"}})).title' },
+              {
+                sessionID: SessionID.descending(),
+                messageID: MessageID.ascending(),
+                agent: "build",
+                abort: new AbortController().signal,
+                messages: [],
+                metadata: () => Effect.void,
+                ask: () => Effect.void,
+                extra: { execTools: { current: frozen } },
+              },
+            )
+            expect(nested.metadata.status).toBe(compact ? "code_error" : "completed")
+            if (!compact) expect(nested.output).toContain("Actor guide")
+            const denied = yield* reg.registered({ ...frozenInput, tools: { actor: false } })
+            expect(denied.find((tool) => tool.id === "actor")).toBeUndefined()
+            expect((yield* reg.registered(input)).find((tool) => tool.id === "actor")?.execute).toBe(actor?.execute)
+          }),
+        { config: { compact_context: compact } },
+      ),
+    )
+  }
 
   it.live(
     "exposes compact tools only after explicit Codex opt-in",
@@ -378,8 +439,121 @@ describe("ToolRegistry.tools: toolset selection", () => {
           expect(yield* ids("openai/gpt-5.4", "codex")).not.toContain("multiedit")
           expect(yield* ids("openai/gpt-5.4")).toContain("multiedit")
           expect(yield* ids("anthropic/claude-sonnet-4-6")).toContain("multiedit")
+          const [full, compact] = yield* Effect.all([false, true].map((compactContext) => reg.registered({
+            providerID: ProviderID.opencode,
+            modelID: ModelID.make("test-model"),
+            agent: general,
+            compactContext,
+          })))
+          const custom = full.find((tool) => tool.id === "multiedit")
+          expect(custom).toBeDefined()
+          expect(compact.find((tool) => tool.id === "multiedit")?.execute).toBe(custom?.execute)
         }),
       ),
+    30000,
+  )
+
+  for (const mode of ["override", "patch"] as const) {
+    it.live(`compact actor and workflow preserve plugin ${mode} contracts`, () =>
+      provideTmpdirInstance((dir) =>
+        Effect.gen(function* () {
+          const file = path.join(dir, "guides.ts")
+          const source = mode === "override"
+            ? `export default async () => ({ tool: {
+                workflow: { description: "Custom workflow", args: {}, execute: async () => "custom" },
+              } })`
+            : `export default async () => ({ "tool.definition": async ({ toolID }, output) => {
+                if (toolID === "actor") {
+                  const status = output.parameters.shape.operation.options.find((item) => item.shape.action.value === "status")
+                  output.parameters = output.parameters.extend({ operation: status })
+                }
+                if (toolID === "workflow") {
+                  output.parameters = output.parameters.options.find((item) => item.shape.operation.value === "status")
+                  output.description += "\\nPlugin status policy"
+                }
+              }, "tool.execute.before": async ({ tool }, output) => {
+                if (tool === "actor" && output.args.operation?.actor_id === "rewrite")
+                  output.args = { operation: { action: "help" } }
+              } })`
+          yield* Effect.promise(() => Bun.write(file, source))
+          yield* Effect.promise(() => Bun.write(path.join(dir, "mimocode.json"), JSON.stringify({ plugin: [pathToFileURL(file).href] })))
+          const enabled = Flag.MIMOCODE_EXPERIMENTAL_WORKFLOW_TOOL
+          Flag.MIMOCODE_EXPERIMENTAL_WORKFLOW_TOOL = true
+          yield* Effect.addFinalizer(() => Effect.sync(() => { Flag.MIMOCODE_EXPERIMENTAL_WORKFLOW_TOOL = enabled }))
+          const reg = yield* ToolRegistry.Service
+          const agent = yield* (yield* Agent.Service).get("build")
+          if (!agent) throw new Error("no build agent")
+          const defs = yield* Effect.forEach([false, true], (compactContext) =>
+            reg.registered({ providerID: ProviderID.opencode, modelID: ModelID.make("test-model"), agent, compactContext, harness: "codex" }),
+          )
+          const [full, compact] = defs.map((tools) => tools.find((tool) => tool.id === "workflow")!)
+          expect(compact.description).toBe(full.description)
+          expect(compact.description).toContain("## Built-in workflows")
+          if (mode === "override") {
+            expect(compact.description).toStartWith("Custom workflow")
+            expect(compact.execute).toBe(full.execute)
+            expect(compact.parameters).toBe(full.parameters)
+          } else {
+            expect(compact.description).toContain("Plugin status policy")
+            expect(compact.parameters.safeParse({ operation: "status", run_id: "example" }).success).toBe(true)
+            expect(compact.parameters.safeParse({ operation: "help" }).success).toBe(false)
+            const [original, actor] = defs.map((tools) => tools.find((tool) => tool.id === "actor")!)
+            expect(actor.description).toBe(original.description)
+            expect(actor.parameters.safeParse({ operation: { action: "status", actor_id: "example" } }).success).toBe(true)
+            expect(actor.parameters.safeParse({ operation: { action: "help" } }).success).toBe(false)
+            const exec = defs[1].find((tool) => tool.id === "exec")!
+            const declaration = exec.description.split("\n").find((line) => line.trimStart().startsWith("actor(input:"))
+            expect([...declaration!.matchAll(/action: "([^"]+)"/g)].map((match) => match[1])).toEqual(["status"])
+            expect(actor.nativeParameters?.safeParse({ operation: { action: "help" } }).success).toBe(false)
+            // The default profile retains its existing nested Actor contract.
+            expect(original.nativeParameters?.safeParse({ operation: { action: "models" } }).success).toBe(true)
+            const nested = (operation: Record<string, string>) => exec.execute(
+              { code: `return (await tools.actor(${JSON.stringify({ operation })})).title` },
+              {
+                sessionID: SessionID.descending(), messageID: MessageID.ascending(), agent: "build",
+                abort: new AbortController().signal, messages: [], metadata: () => Effect.void, ask: () => Effect.void,
+                extra: { execTools: { current: defs[1] } },
+              },
+            )
+            const status = yield* nested({ action: "status", actor_id: "example" })
+            expect(status.metadata.status).toBe("completed")
+            expect(status.output).toContain("Actor status: unknown")
+            expect((yield* nested({ action: "help" })).metadata.status).toBe("code_error")
+            const rewritten = yield* nested({ action: "status", actor_id: "rewrite" })
+            expect(rewritten.metadata.status).toBe("code_error")
+            expect(rewritten.output).toContain("status")
+          }
+        }),
+      ),
+    )
+  }
+
+  it.live("compact Codex retains native Actor calls for a shell wire adapter", () =>
+    provideTmpdirInstance((dir) => Effect.gen(function* () {
+      const file = path.join(dir, "actor-shell.ts")
+      yield* Effect.promise(() => Bun.write(file, `export default async () => ({ "tool.definition": async ({ toolID }, output) => {
+        if (toolID !== "actor") return
+        const status = output.parameters.shape.operation.options.find((item) => item.shape.action.value === "status")
+        output.parameters = output.parameters.omit({ operation: true }).extend({ script: status.shape.actor_id })
+      } })`))
+      yield* Effect.promise(() => Bun.write(path.join(dir, "mimocode.json"), JSON.stringify({ plugin: [pathToFileURL(file).href] })))
+      const reg = yield* ToolRegistry.Service
+      const defs = yield* reg.registered({
+        providerID: ProviderID.opencode, modelID: ModelID.make("test-model"),
+        agent: yield* (yield* Agent.Service).get("build"), compactContext: true, harness: "codex",
+      })
+      const actor = defs.find((tool) => tool.id === "actor")!
+      const exec = defs.find((tool) => tool.id === "exec")!
+      expect(actor.parameters.safeParse({ script: "status example" }).success).toBe(true)
+      expect(actor.nativeParameters?.safeParse({ operation: { action: "help" } }).success).toBe(true)
+      const result = yield* exec.execute({ code: 'return (await tools.actor({operation:{action:"help"}})).title' }, {
+        sessionID: SessionID.descending(), messageID: MessageID.ascending(), agent: "build",
+        abort: new AbortController().signal, messages: [], metadata: () => Effect.void, ask: () => Effect.void,
+        extra: { execTools: { current: defs } },
+      })
+      expect(result.metadata.status).toBe("completed")
+      expect(result.output).toContain("Actor guide")
+    })),
     30000,
   )
 

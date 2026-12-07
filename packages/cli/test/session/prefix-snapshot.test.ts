@@ -434,6 +434,10 @@ describe("session prefix snapshot", () => {
       permission: [],
     }
     const key = SessionPrefixSnapshot.profileKey(profile)
+    // Persisted by the original full-context policy.
+    expect(key).toBe("c7df32fa36256d4b32d66e88ae249428ae698804fe1b74daaa9a726ba01f30c7")
+    expect(SessionPrefixSnapshot.profileKey({ ...profile, compactContext: false })).toBe(key)
+    expect(SessionPrefixSnapshot.profileKey({ ...profile, compactContext: true })).not.toBe(key)
     const variants = [
       { providerID: "other" },
       { modelID: "other-model" },

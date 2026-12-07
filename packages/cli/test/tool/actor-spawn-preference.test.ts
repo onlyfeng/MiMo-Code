@@ -19,41 +19,50 @@
 // "delegates every single time" is not a safe assertion; "never reaches for the
 // blocking path" is.
 //
-// Gated behind RUN_ACTOR_SPAWN_AB=1 so it never runs in the normal suite (it needs
-// the live router + a real key in ~/.config/mimocode/mimocode.json). Run with:
-//   RUN_ACTOR_SPAWN_AB=1 bun test test/tool/actor-spawn-preference.test.ts
+// From packages/cli, point explicitly to the config containing provider.mimo;
+// package preload isolates HOME. Both arms use fresh sessions on the same route.
+//   RUN_ACTOR_SPAWN_AB=1 RUN_ACTOR_SPAWN_AB_CONFIG=/tmp/example/config.json bun test test/tool/actor-spawn-preference.test.ts
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "fs"
-import os from "os"
-import path from "path"
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { parse, type ParseError } from "jsonc-parser"
 
 const ENABLED = process.env["RUN_ACTOR_SPAWN_AB"] === "1"
 const TRIALS = Number(process.env["RUN_ACTOR_SPAWN_AB_TRIALS"] ?? "4")
 const PKG = path.resolve(import.meta.dirname, "..", "..")
+const MODEL = "mimo/mimo-v2.5"
 
-const DELEGATION_PROMPT =
-  "Investigate how session compaction is triggered in this repo and report back " +
-  "a written summary of the trigger conditions."
+const prompts = [
+  {
+    name: "delegation",
+    text: "Investigate how session compaction is triggered in this repo and report back a written summary of the trigger conditions.",
+    minimumSpawns: 1,
+  },
+  {
+    name: "three-way review",
+    text: "Investigate these three independent questions about session compaction in parallel: when it triggers, how the processor handles it, and what the tests cover. Report the findings together.",
+    minimumSpawns: 3,
+  },
+]
 
-// A scratch MIMOCODE_HOME: the real mimo provider (test/preload.ts strips provider
-// keys from the environment, so the key has to be read from the user's config the
-// way verify-wow.test.ts does it) plus a deny rule that keeps the actor tool
-// advertised to the model while refusing to actually launch the subagent.
-// `**` matters: a bare `*` deny makes Permission.disabled() strip the tool entirely.
-function scratchHome() {
-  const home = mkdtempSync(path.join(os.tmpdir(), "actor-ab-home-"))
-  mkdirSync(path.join(home, "config"), { recursive: true })
-  const user = JSON.parse(readFileSync(path.join(os.homedir(), ".config", "mimocode", "mimocode.json"), "utf8"))
-  if (!user.provider?.mimo?.options?.apiKey) throw new Error("no mimo provider/key in ~/.config/mimocode/mimocode.json")
-  writeFileSync(
-    path.join(home, "config", "config.json"),
-    JSON.stringify({
-      model: "mimo/mimo-v2.5",
-      permission: { actor: { "**": "deny" } },
-      provider: { mimo: user.provider.mimo },
-    }),
-  )
-  return home
+function providerConfig() {
+  const file = process.env["RUN_ACTOR_SPAWN_AB_CONFIG"]
+  if (!file || !path.isAbsolute(file)) throw new Error("Set RUN_ACTOR_SPAWN_AB_CONFIG to an absolute config path.")
+  const errors: ParseError[] = []
+  const source = parse(readFileSync(file, "utf8"), errors)
+  const provider = source?.provider?.mimo
+  if (errors.length || !provider?.options?.apiKey) throw new Error("The supplied config needs a configured mimo key.")
+  const routedModel = provider.models?.["mimo-v2.5"]?.id
+  if (routedModel && routedModel !== "mimo-v2.5") throw new Error("The configured MiMo model overrides the API model ID.")
+  return JSON.stringify({
+    model: MODEL,
+    small_model: MODEL,
+    enabled_providers: ["mimo"],
+    // A bare "*" hides the tool. "**" records the operation and declines execution.
+    permission: { actor: { "**": "deny" } },
+    provider: { mimo: provider },
+  })
 }
 
 // The emitted operation, taken from the tool part's structured input only. mimo
@@ -68,56 +77,88 @@ function emittedOperation(input: unknown): string | undefined {
   return typeof action === "string" ? action : undefined
 }
 
-async function trial(home: string, prompt: string) {
+async function trial(home: string, config: string, compact: boolean, prompt: string) {
   const proc = Bun.spawn(
-    ["bun", "run", "--conditions=browser", "./src/index.ts", "run", "--model", "mimo/mimo-v2.5", "--format", "json", prompt],
-    { cwd: PKG, env: { ...process.env, MIMOCODE_HOME: home }, stdout: "pipe", stderr: "ignore" },
+    [
+      process.execPath, "run", "--conditions=browser", "./src/index.ts", "run",
+      compact ? "--compact-context" : "--no-compact-context",
+      "--dir", path.join(home, "workspace"), "--model", MODEL, "--format", "json", prompt,
+    ],
+    {
+      cwd: PKG,
+      env: {
+        ...process.env,
+        MIMOCODE_HOME: home,
+        MIMOCODE_CONFIG_CONTENT: config,
+        MIMOCODE_DISABLE_PROJECT_CONFIG: "true",
+        MIMOCODE_CODEX_MODE: "false",
+      },
+      stdout: "pipe",
+      stderr: "ignore",
+      timeout: 120_000,
+    },
   )
   const ops: string[] = []
   const reader = proc.stdout.getReader()
   let buffered = ""
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffered += new TextDecoder().decode(value)
-    const lines = buffered.split("\n")
-    buffered = lines.pop() ?? ""
-    for (const line of lines.filter(Boolean)) {
-      const event = JSON.parse(line) as { type?: string; part?: { tool?: string; state?: { input?: unknown } } }
-      if (event.type === "tool_use" && event.part?.tool === "actor") {
-        ops.push(emittedOperation(event.part.state?.input) ?? "UNPARSEABLE")
-      }
-      // stop as soon as the assistant step carrying the actor batch closes, so the
-      // trial does not pay for the rest of the turn
-      if (event.type === "step_finish" && ops.length > 0) {
-        proc.kill()
-        return ops
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffered += new TextDecoder().decode(value)
+      const lines = buffered.split("\n")
+      buffered = lines.pop() ?? ""
+      for (const line of lines.filter(Boolean)) {
+        const event = JSON.parse(line) as { type?: string; part?: { tool?: string; state?: { input?: unknown } } }
+        if (event.type === "error") throw new Error("MiMo CLI reported a provider or session error.")
+        if (event.type === "tool_use" && event.part?.tool === "actor") {
+          ops.push(emittedOperation(event.part.state?.input) ?? "UNPARSEABLE")
+        }
+        // stop as soon as the assistant step carrying the actor batch closes, so the
+        // trial does not pay for the rest of the turn
+        if (event.type === "step_finish" && ops.length > 0) {
+          return ops
+        }
       }
     }
+    if (await proc.exited !== 0) throw new Error("MiMo CLI exited before returning a model result.")
+    return ops
+  } finally {
+    if (proc.exitCode === null) proc.kill()
+    await proc.exited
   }
-  return ops
 }
 
 describe("actor tool: the model's actual spawn-vs-run choice (live router)", () => {
-  if (!ENABLED) {
-    test("skipped (set RUN_ACTOR_SPAWN_AB=1 to run against the live router)", () => {
-      expect(true).toBe(true)
-    })
-  }
-
-  const maybe = ENABLED ? test : test.skip
-
-  maybe(
-    "a clear-delegation prompt is delegated with spawn, never with the blocking run",
+  test.skipIf(!ENABLED)(
+    "full and compact modes prefer spawn and can issue a three-way batch",
     async () => {
-      const home = scratchHome()
-      const results: string[][] = []
-      for (let i = 0; i < TRIALS; i++) results.push(await trial(home, DELEGATION_PROMPT))
-      console.log("emitted actor operations per trial:", JSON.stringify(results))
-      expect(results.flat()).not.toContain("run")
-      expect(results.filter((ops) => ops.length > 0 && ops.every((op) => op === "spawn")).length).toBeGreaterThanOrEqual(
-        Math.ceil(TRIALS / 2),
-      )
+      if (!Number.isInteger(TRIALS) || TRIALS < 1) throw new Error("RUN_ACTOR_SPAWN_AB_TRIALS must be a positive integer.")
+      const config = providerConfig()
+      const home = mkdtempSync(path.join(os.tmpdir(), "actor-ab-home-"))
+      try {
+        for (const file of ["src/session/compaction.ts", "src/session/processor.ts", "test/session/compaction-agent-scope.test.ts"]) {
+          const target = path.join(home, "workspace", file)
+          mkdirSync(path.dirname(target), { recursive: true })
+          copyFileSync(path.join(PKG, file), target)
+        }
+        for (const prompt of prompts) {
+          const groups = [[], []] as [string[][], string[][]]
+          for (let i = 0; i < TRIALS; i++) {
+            for (const compact of i % 2 === 0 ? [false, true] : [true, false]) {
+              groups[Number(compact)].push(await trial(home, config, compact, prompt.text))
+            }
+          }
+          console.log(prompt.name, JSON.stringify({ full: groups[0], compact: groups[1] }))
+          for (const group of groups) {
+            expect(group.flat()).not.toContain("run")
+            const parallel = group.filter((ops) => ops.length >= prompt.minimumSpawns && ops.every((op) => op === "spawn"))
+            expect(parallel.length).toBeGreaterThanOrEqual(Math.ceil(TRIALS / 2))
+          }
+        }
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+      }
     },
     900_000,
   )

@@ -10,6 +10,7 @@ export const renderSkillContent = Effect.fn("SkillContent.render")(function* (
   info: Skill.Info,
   rg: Ripgrep.Interface,
   signal: AbortSignal,
+  compact = false,
 ) {
   const dir = path.dirname(info.location)
   const files = yield* rg.files({ cwd: dir, follow: false, hidden: true, signal }).pipe(
@@ -26,6 +27,7 @@ export const renderSkillContent = Effect.fn("SkillContent.render")(function* (
       `<skill_content name="${info.name}">`,
       `# Skill: ${info.name}`,
       "",
+      ...(compact ? [info.description, ""] : []),
       info.content.trim(),
       "",
       `Base directory for this skill: ${pathToFileURL(dir).href}`,

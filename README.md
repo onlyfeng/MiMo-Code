@@ -428,6 +428,16 @@ MiMoCode uses JSON/JSONC config files with published JSON Schemas for autocomple
 
 > On Windows, XDG paths fall under `%LOCALAPPDATA%\mimocode\`. You can override all paths with `MIMOCODE_HOME`.
 
+### Compact model context
+
+MiMoCode uses full system instructions, tool descriptions and skill catalogs by default. Set `"compact_context": true` in the project or global main config to try compact mode, or `false` to turn it off. The `help` operations on `actor` and `workflow` provide their full guides on demand. Shorter descriptions can change when a model chooses a tool or loads a skill.
+
+The compact catalog includes full descriptions for custom skills so their authors' triggers and exclusions stay visible. For bundled skills, `skill_search` with `preview: true` shows the full description. Sessions without skill search fall back to the catalog with descriptions and locations.
+
+Use `mimo --compact-context` or `mimo --no-compact-context` to override the config for one launch, including `mimo run --compact-context "Reply in one sentence"`. For attached clients, set the option on the serving process, for example `mimo serve --compact-context`.
+
+After switching modes, subsequent requests in the main session use the new setting. Existing messages still count toward the context window. An actor created with `context="full"` keeps the system instructions and tool schemas captured at creation.
+
 ### JSON Schemas
 
 MiMoCode auto-injects a `$schema` field when it first loads your config, so your editor gets completions and validation out of the box:

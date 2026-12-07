@@ -1,0 +1,1 @@
+Write or overwrite a file. Prefer reading unfamiliar existing content before overwriting it, and editing in place. Create files only when required and documentation or emojis only on request. For large output, write an initial portion then extend with Edit so a truncated tool call cannot leave the file incomplete.

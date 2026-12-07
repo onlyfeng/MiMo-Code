@@ -634,6 +634,8 @@ function makeSemaphore(max: number) {
   }
 }
 
+export const BuiltinExec = Symbol("BuiltinExec")
+
 export const ToolScriptTool = Tool.define(
   "exec",
   Effect.gen(function* () {
@@ -641,6 +643,7 @@ export const ToolScriptTool = Tool.define(
     const bus = yield* Bus.Service
     const plugin = yield* Plugin.Service
     return {
+      control: BuiltinExec,
       description: DESCRIPTION,
       parameters: z.object({
         code: z
@@ -844,6 +847,7 @@ export const ToolScriptTool = Tool.define(
                         modelID: model.id,
                         agent: agentInfo,
                         harness: ctx.extra?.harness as HarnessMode | undefined,
+                        compactContext: typeof ctx.extra?.compactContext === "boolean" ? ctx.extra.compactContext : undefined,
                       }
                     : undefined,
                 )

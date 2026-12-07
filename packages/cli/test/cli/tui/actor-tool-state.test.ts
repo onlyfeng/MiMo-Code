@@ -33,6 +33,7 @@ describe("actor tool pending label", () => {
     expect(actorToolPendingLabel("status")).toBe("Checking status...")
     expect(actorToolPendingLabel("cancel")).toBe("Cancelling...")
     expect(actorToolPendingLabel("models")).toBe("Listing models...")
+    expect(actorToolPendingLabel("help")).toBe("Reading actor guide...")
     expect(actorToolPendingLabel("spawn")).toBe("Delegating...")
     expect(actorToolPendingLabel("run")).toBe("Delegating...")
     expect(actorToolPendingLabel(undefined)).toBe("Delegating...")
@@ -104,6 +105,7 @@ describe("actor tool body", () => {
       "Status — explore-1",
     )
     expect(actorToolBody({ action: "models", partStatus: "completed" })).toBe("List models")
+    expect(actorToolBody({ action: "help", partStatus: "completed" })).toBe("Read actor guide")
   })
 
   test("spawn/run keep the description header shape", () => {

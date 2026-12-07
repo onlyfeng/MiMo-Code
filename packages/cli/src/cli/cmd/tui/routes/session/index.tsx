@@ -2634,7 +2634,7 @@ function Workflow(props: ToolProps<typeof WorkflowTool>) {
   // live transcript — keep them as a compact inline line.
   return (
     <Show when={operation() === "run"} fallback={
-      <InlineTool icon="⚡" spinner={isRunning()} pending="Starting workflow..." complete={true} part={props.part}>
+      <InlineTool icon="⚡" spinner={isRunning()} pending={operation() === "help" ? "Reading workflow guide..." : "Starting workflow..."} complete={true} part={props.part}>
         {`workflow ${operation()}${runID() ? ` ${runID()}` : ""}`}
       </InlineTool>
     }>

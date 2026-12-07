@@ -12,6 +12,7 @@ import { Env } from "../env"
 import { applyEdits, modify } from "jsonc-parser"
 import { Instance, type InstanceContext } from "../project/instance"
 import { existsSync } from "fs"
+import { getEnvironmentData, setEnvironmentData } from "node:worker_threads"
 import { GlobalBus } from "@/bus/global"
 import { Event } from "../server/event"
 import { Account } from "@/account/account"
@@ -108,6 +109,13 @@ const NonNegativeInt = Schema.Number.check(Schema.isInt()).check(Schema.isGreate
 // Token count as a number or a shorthand string ("300K", "1.5M", "50%").
 const TokenQuantity = Schema.Union([NonNegativeInt, Schema.String])
 
+// The TUI loads config in a worker. Worker environment data carries the CLI
+// override there without persisting it or exporting it to shell commands.
+const compactContextOverrideKey = "mimocode.cli.compactContext"
+export function setCompactContextOverride(value: boolean) {
+  setEnvironmentData(compactContextOverrideKey, value)
+}
+
 const InfoSchema = Schema.Struct({
   $schema: Schema.optional(Schema.String).annotate({
     description: "JSON schema reference for configuration validation",
@@ -123,6 +131,9 @@ const InfoSchema = Schema.Struct({
     description: "Command configuration, see https://mimo.xiaomi.com/mimocode/commands",
   }),
   skills: Schema.optional(ConfigSkills.Info).annotate({ description: "Additional skill folder paths" }),
+  compact_context: Schema.optional(Schema.Boolean).annotate({
+    description: "Use shorter model instructions, tool descriptions and skill catalog entries. Defaults to false.",
+  }),
   watcher: Schema.optional(
     Schema.Struct({
       ignore: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
@@ -1087,6 +1098,9 @@ export const layer = Layer.effect(
           const defaults = yield* loadConfig(process.env.MIMOCODE_CONFIG_DEFAULTS, { dir: ctx.directory, source: "MIMOCODE_CONFIG_DEFAULTS" })
           result = mergeConfigConcatArrays(defaults, result)
         }
+
+        const compactContext = getEnvironmentData(compactContextOverrideKey)
+        if (typeof compactContext === "boolean") result.compact_context = compactContext
 
         harnessDeclarations.set(
           result,

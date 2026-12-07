@@ -11,6 +11,10 @@ import { SessionCheckpoint } from "../../src/session/checkpoint"
 import { MessageID, type SessionID } from "../../src/session/schema"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { ActorTool } from "../../src/tool/actor"
+import actorGuide from "../../src/tool/actor.txt"
+import checkpointGuide from "../../src/tool/actor.checkpoint.txt"
+import { withCheckpointDescription } from "../../src/tool/checkpoint-description"
+import z from "zod"
 import { ActorRegistry } from "../../src/actor/registry"
 import { TaskRegistry } from "../../src/task/registry"
 import { ActorWaiter } from "../../src/actor/waiter"
@@ -133,7 +137,7 @@ function ctxFor(sessionID: SessionID) {
   }
 }
 
-it.live("actor gives model-selection guidance once, in the detailed tool description", () =>
+it.live("actor gives model-selection guidance once in the advertised description", () =>
   provideTmpdirInstance(() =>
     Effect.gen(function* () {
       const def = yield* (yield* ActorTool).init()
@@ -148,6 +152,37 @@ it.live("actor gives model-selection guidance once, in the detailed tool descrip
         const description = schema && "model" in schema.shape ? schema.shape.model.description : undefined
         expect(description).toBe("A full provider/model ID or a model group name.")
       }
+    }),
+  ),
+)
+
+it.live("actor advertises a small schema and serves the complete guide on demand", () =>
+  provideTmpdirInstance(() =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({})
+      const actor = yield* ActorTool
+      const full = yield* actor.init()
+      expect(full.description).toBe(withCheckpointDescription(actorGuide, checkpointGuide))
+      expect(full.parameters.safeParse({ operation: { action: "help" } }).success).toBe(false)
+      const def = yield* actor.init(true)
+      expect(def.description).toContain('{"operation":{"action":"help"}}')
+      expect(def.description).toMatch(/wait targets termination/i)
+      expect(def.description).toContain("Results arrive in completion notifications")
+      expect(def.description).toContain("actor_id returned by spawn or run")
+      expect(def.description).toContain("task_id only for a task issued in this session")
+      expect(def.description).not.toContain(actorGuide.trim())
+      const constraints = (schema: z.ZodType) => JSON.stringify(z.toJSONSchema(schema), (key, value) =>
+        key === "description" && typeof value === "string" ? undefined : value,
+      )
+      for (const original of full.parameters.shape.operation.options) {
+        const brief = def.parameters.shape.operation.options.find((option) => option.shape.action.value === original.shape.action.value)
+        expect(constraints(brief!)).toBe(constraints(original))
+      }
+      expect(JSON.stringify({ description: def.description, input_schema: z.toJSONSchema(def.parameters) }).length)
+        .toBeLessThan(8000)
+      const result = yield* def.execute({ operation: { action: "help" } }, ctxFor(chat.id))
+      expect(result.output).toBe(withCheckpointDescription(actorGuide, checkpointGuide))
     }),
   ),
 )

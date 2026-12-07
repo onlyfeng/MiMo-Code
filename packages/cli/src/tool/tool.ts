@@ -56,6 +56,8 @@ export interface ExecuteResult<M extends Metadata = Metadata> {
 export interface Def<Parameters extends z.ZodType = z.ZodType, M extends Metadata = Metadata> {
   id: string
   description: string
+  /** Original description for definition hooks when a compact tool moves its guide behind help. */
+  deferredGuide?: string
   parameters: Parameters
   /** Internal native invocation schema, retained separately from shell wire parameters. */
   nativeParameters?: z.ZodType
@@ -68,14 +70,19 @@ export type DefWithoutID<Parameters extends z.ZodType = z.ZodType, M extends Met
   "id"
 >
 
+// Field validation is shared across profiles. Only the JSON Schema annotation changes.
+export function fieldDescriptions(compact: boolean) {
+  return (full: string, summary?: string) => ({ description: compact ? summary : full })
+}
+
 export interface Info<Parameters extends z.ZodType = z.ZodType, M extends Metadata = Metadata> {
   id: string
-  init: () => Effect.Effect<DefWithoutID<Parameters, M>>
+  init: (compact?: boolean) => Effect.Effect<DefWithoutID<Parameters, M>>
 }
 
 type Init<Parameters extends z.ZodType, M extends Metadata> =
   | DefWithoutID<Parameters, M>
-  | (() => Effect.Effect<DefWithoutID<Parameters, M>>)
+  | ((compact: boolean) => Effect.Effect<DefWithoutID<Parameters, M>>)
 
 export type InferParameters<T> =
   T extends Info<infer P, any> ? z.infer<P> : T extends Effect.Effect<Info<infer P, any>, any, any> ? z.infer<P> : never
@@ -192,9 +199,9 @@ function wrap<Parameters extends z.ZodType, Result extends Metadata>(
   truncate: Truncate.Interface,
   agents: Agent.Interface,
 ) {
-  return () =>
+  return (compact = false) =>
     Effect.gen(function* () {
-      const toolInfo = typeof init === "function" ? { ...(yield* init()) } : { ...init }
+      const toolInfo = typeof init === "function" ? { ...(yield* init(compact)) } : { ...init }
       const execute = toolInfo.execute
       toolInfo.execute = (args, ctx) => {
         const attrs = {
@@ -252,9 +259,9 @@ export function define<Parameters extends z.ZodType, Result extends Metadata, R,
   )
 }
 
-export function init<P extends z.ZodType, M extends Metadata>(info: Info<P, M>): Effect.Effect<Def<P, M>> {
+export function init<P extends z.ZodType, M extends Metadata>(info: Info<P, M>, compact = false): Effect.Effect<Def<P, M>> {
   return Effect.gen(function* () {
-    const init = yield* info.init()
+    const init = yield* info.init(compact)
     return {
       ...init,
       id: info.id,

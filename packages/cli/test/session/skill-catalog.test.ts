@@ -37,6 +37,31 @@ describe("skill catalog diff", () => {
     expect(diffSkillCatalog({ announced: catalogState(current), current })).toBeUndefined()
   })
 
+  test("a full announcement satisfies compact mode, including after a search outage", () => {
+    const short = [skill("alpha"), skill("beta")]
+    const announced = catalogState(short)
+    expect(diffSkillCatalog({ announced, current: short, compact: true })).toBeUndefined()
+    const current = [short[0], skill("beta", "Updated. Only on explicit request.")]
+    const update = diffSkillCatalog({ announced, current, compact: true })
+    if (update?.kind !== "delta") throw new Error("expected changed skill")
+    expect(update.changed.map((item) => item.name)).toEqual(["beta"])
+    expect(renderSkillCatalogReminder(update, true)).toContain("Only on explicit request.")
+    const fallback = diffSkillCatalog({ announced: update.meta.skills, current })
+    if (fallback?.kind !== "delta") throw new Error("expected location for the updated skill")
+    expect(fallback.changed.map((item) => item.name)).toEqual(["beta"])
+    expect(renderSkillCatalogReminder(fallback)).toContain("<location>")
+    expect(diffSkillCatalog({ announced: fallback.meta.skills, current, compact: true })).toBeUndefined()
+  })
+
+  test("upgrades previously shortened custom descriptions once in persisted compact conversations", () => {
+    const local = skill("handover", "Prepare a handover. Only when explicitly authorized.")
+    const old = createHash("sha256").update(JSON.stringify(["compact", local.name, local.description, false])).digest("hex").slice(0, 16)
+    const update = diffSkillCatalog({ announced: { [local.name]: old }, current: [local], compact: true })
+    if (update?.kind !== "delta") throw new Error("expected full user description")
+    expect(renderSkillCatalogReminder(update, true)).toContain(local.description)
+    expect(diffSkillCatalog({ announced: update.meta.skills, current: [local], compact: true })).toBeUndefined()
+  })
+
   test("delta carries added and changed skills in full and removed skills by name", () => {
     const announced = catalogState([skill("alpha"), skill("beta"), skill("gone")])
     const change = diffSkillCatalog({

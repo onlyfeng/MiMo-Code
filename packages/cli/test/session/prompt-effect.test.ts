@@ -5287,6 +5287,56 @@ it.live(
 )
 
 it.live(
+  "switches frozen system prefixes when context mode changes with identical tools",
+  () =>
+    withoutDynamicSystemPrompt(() =>
+      provideTmpdirServer(
+        Effect.fnUntraced(function* ({ llm }) {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const settings = yield* (yield* Config.Service).get()
+          const chat = yield* sessions.create({
+            title: "Switch prompt mode",
+            permission: [{ permission: "*", pattern: "*", action: "deny" }],
+          })
+          for (const compact of [false, true, false]) {
+            settings.compact_context = compact
+            yield* llm.text("world")
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "build",
+              model: ref,
+              harness: "default",
+              parts: [{ type: "text", text: "hello" }],
+            })
+          }
+
+          const inputs = yield* llm.inputs
+          expect(inputs).toHaveLength(3)
+          expect(inputs[1].tools).toEqual(inputs[0].tools)
+          expect(inputs[2].tools).toEqual(inputs[0].tools)
+          const systems = inputs.map((input) =>
+            ((input.messages ?? []) as { role: string; content: unknown }[])
+              .filter((message) => message.role === "system")
+              .map((message) => message.content)
+              .join("\n"),
+          )
+          expect(systems[0]).toContain("an interactive CLI tool that helps users")
+          expect(systems[1]).toContain("an interactive CLI for software engineering.")
+          expect(systems[2]).toBe(systems[0])
+          const snapshots = Database.use((db) =>
+            db.select().from(SessionPrefixSnapshotTable).where(eq(SessionPrefixSnapshotTable.session_id, chat.id)).all(),
+          )
+          expect(snapshots).toHaveLength(2)
+          expect(snapshots[1].tools_hash).toBe(snapshots[0].tools_hash)
+        }),
+        { git: true, config: providerCfg },
+      ),
+    ),
+  30_000,
+)
+
+it.live(
   "checkpoint capture keeps the frozen tool membership before a live prefix rotation",
   () =>
     withoutDynamicSystemPrompt(() =>

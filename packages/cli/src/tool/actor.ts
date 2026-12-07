@@ -2,7 +2,8 @@ import * as Tool from "./tool"
 import { RecoverableError } from "./recoverable"
 import { Database, NotFoundError, and, desc, eq, or } from "@/storage"
 import { InboxTable } from "@/inbox/inbox.sql"
-import DESCRIPTION from "./actor.txt"
+import GUIDE from "./actor.txt"
+import DESCRIPTION from "./actor.summary.txt"
 import DESCRIPTION_CHECKPOINT from "./actor.checkpoint.txt"
 import { withCheckpointDescription, withCheckpointClause } from "./checkpoint-description"
 import z from "zod"
@@ -55,56 +56,6 @@ function crossSessionDelivery(sessionID: SessionID) {
     hint: `Session ${sessionID} is not open in any MiMo window. The message is queued and runs once that session is opened (for example \`mimo -s ${sessionID}\`). Tell the user it needs to be opened.`,
   }
 }
-
-const actorIdRequiredField = z
-  .string()
-  .min(1)
-  .describe(
-    "Actor session id to operate on. Distinct from the user-task IDs (T1, T2, ...) used by the `task` tool.",
-  )
-const statusSchema = z.strictObject({
-  action: z.literal("status"),
-  actor_id: actorIdRequiredField,
-})
-const sendSchema = z.strictObject({
-  action: z.literal("send"),
-  to_session_id: z
-    .string()
-    .min(1)
-    .optional()
-    .describe(
-      "(optional) Target session ID. Defaults to the current session — useful for sending to subagents in this session.",
-    ),
-  to_actor_id: z
-    .string()
-    .min(1)
-    .describe(
-      "Target actor ID. Use 'main' to send to a session's main agent, or a subagent ID like 'explore-1'.",
-    ),
-  content: z.string().min(1).describe("Message content (plain text). Wrapped in <inbox> for the receiver."),
-  type: z
-    .string()
-    .optional()
-    .describe(
-      "(optional) Message type. Default 'text' is wrapped in <inbox>...</inbox>. 'actor_notification' is passed through verbatim (sender pre-renders).",
-    ),
-  idempotency_key: z
-    .string()
-    .min(1)
-    .optional()
-    .describe(
-      "(optional) Your key for this message, e.g. a task key. Sending again with the same key is a no-op while the earlier message is queued, running or was consumed; it is sent anew only if the earlier one ended unseen (never_ran, cancelled, rejected).",
-    ),
-})
-
-const receiptSchema = z.strictObject({
-  action: z.literal("receipt"),
-  inbox_id: z
-    .string()
-    .min(1)
-    .optional()
-    .describe("(optional) inboxID returned by `send`. Omit to list the 20 newest messages this session sent."),
-})
 
 // M05-E2/E5: what became of a message, and which model and variant its receiver
 // runs it with. Visible only to the sending and the receiving session.
@@ -197,7 +148,7 @@ export const ActorTool = Tool.define(
     // InstanceState — Instance is only available at tool-init time
     // (per-invocation), not at service-resolution time when ActorTool is
     // wired into ToolRegistry's layer.
-    return Effect.fn("ActorTool.init")(function* () {
+    return Effect.fn("ActorTool.init")(function* (compact: boolean) {
       // F36a: build subagent_type as a dynamic z.enum from the agent registry,
       // filtered to spawnable agents (mode === "subagent" && !hidden). Excludes
       // hidden internals (title, summary, checkpoint-writer per F24) and
@@ -214,99 +165,195 @@ export const ActorTool = Tool.define(
       }
       const subagentTypeEnum = z.enum(spawnableNames as [string, ...string[]])
 
+      const field = Tool.fieldDescriptions(compact)
+      const actorIdRequiredField = z
+        .string()
+        .min(1)
+        .meta(
+          field(
+            "Actor session id to operate on. Distinct from the user-task IDs (T1, T2, ...) used by the `task` tool.",
+          ),
+        )
+      const statusSchema = z.strictObject({
+        action: z.literal("status"),
+        actor_id: actorIdRequiredField,
+      })
+      const sendSchema = z.strictObject({
+        action: z.literal("send"),
+        to_session_id: z
+          .string()
+          .min(1)
+          .optional()
+          .meta(
+            field(
+              "(optional) Target session ID. Defaults to the current session — useful for sending to subagents in this session.",
+              "Target session. Defaults to the current session.",
+            ),
+          ),
+        to_actor_id: z
+          .string()
+          .min(1)
+          .meta(
+            field(
+              "Target actor ID. Use 'main' to send to a session's main agent, or a subagent ID like 'explore-1'.",
+              "Target actor ID or main for the session’s primary agent.",
+            ),
+          ),
+        content: z
+          .string()
+          .min(1)
+          .meta(field("Message content (plain text). Wrapped in <inbox> for the receiver.", "Message text.")),
+        type: z
+          .string()
+          .optional()
+          .meta(
+            field(
+              "(optional) Message type. Default 'text' is wrapped in <inbox>...</inbox>. 'actor_notification' is passed through verbatim (sender pre-renders).",
+              "Default text. Pre-rendered actor_notification passes through.",
+            ),
+          ),
+        idempotency_key: z
+          .string()
+          .min(1)
+          .optional()
+          .meta(
+            field(
+              "(optional) Your key for this message, e.g. a task key. Sending again with the same key is a no-op while the earlier message is queued, running or was consumed; it is sent anew only if the earlier one ended unseen (never_ran, cancelled, rejected).",
+              "Deduplicates retries. A message that ended unseen can be sent again.",
+            ),
+          ),
+      })
+
+      const receiptSchema = z.strictObject({
+        action: z.literal("receipt"),
+        inbox_id: z
+          .string()
+          .min(1)
+          .optional()
+          .meta(
+            field(
+              "(optional) inboxID returned by `send`. Omit to list the 20 newest messages this session sent.",
+              "inboxID from send. Omit for the last 20 sent messages.",
+            ),
+          ),
+      })
+
       const timeoutField = z
         .number()
         .int()
         .positive()
         .optional()
-        .describe("(optional) Milliseconds to wait before returning { status: 'timeout' }. Default 600000 (10 min).")
+        .meta(
+          field(
+            "(optional) Milliseconds to wait before returning { status: 'timeout' }. Default 600000 (10 min).",
+          ),
+        )
 
       const contextField = z
         .enum(["none", "state", "full"])
         .optional()
         .describe(
           withCheckpointClause(
-            "(optional) Context inheritance. 'none' (default): child sees only prompt. 'full': child sees parent conversation (prefix cache sharing).",
-            "'state': child gets checkpoint summary.",
+            compact
+              ? "Default none: prompt only. Full: parent conversation."
+              : "(optional) Context inheritance. 'none' (default): child sees only prompt. 'full': child sees parent conversation (prefix cache sharing).",
+            compact ? "State: checkpoint summary." : "'state': child gets checkpoint summary.",
           ),
         )
 
       const runSchema = z.strictObject({
         action: z
           .literal("run")
-          .describe(
-            "RARE EXCEPTION — launches a subagent and waits for its inline result until completion, user input, or timeout. Interruption and timeout release the wait without cancelling the subagent. Use it only when you cannot make your very next decision without the result in THIS turn and the work is a tiny, fast lookup. For ordinary analysis, review, or implementation work use `spawn` instead.",
+          .meta(
+            field(
+              "RARE EXCEPTION — launches a subagent and waits for its inline result until completion, user input, or timeout. Interruption and timeout release the wait without cancelling the subagent. Use it only when you cannot make your very next decision without the result in THIS turn and the work is a tiny, fast lookup. For ordinary analysis, review, or implementation work use `spawn` instead.",
+              "Wait inline for a tiny lookup that blocks this turn.",
+            ),
           ),
-        description: z.string().min(1).describe("A short (3-5 words) description of the task."),
-        prompt: z.string().min(1).describe("The task for the agent to perform."),
-        subagent_type: subagentTypeEnum.describe("The type of specialized agent to use for this task."),
-        model: z
-          .string()
-          .min(1)
-          .optional()
-          .describe(MODEL_PARAM_DESCRIPTION),
+        description: z.string().min(1).meta(field("A short (3-5 words) description of the task.")),
+        prompt: z.string().min(1).meta(field("The task for the agent to perform.")),
+        subagent_type: subagentTypeEnum.meta(field("The type of specialized agent to use for this task.")),
+        model: z.string().min(1).optional().meta(field(MODEL_PARAM_DESCRIPTION)),
         variant: z
           .string()
           .min(1)
           .optional()
-          .describe(VARIANT_PARAM_DESCRIPTION),
+          .meta(field(VARIANT_PARAM_DESCRIPTION)),
         timeout_ms: timeoutField,
-        command: z.string().min(1).optional().describe("(optional) The command that triggered this task."),
+        command: z
+          .string()
+          .min(1)
+          .optional()
+          .meta(field("(optional) The command that triggered this task.")),
         context: contextField,
         task_id: z
           .string()
           .min(1)
           .optional()
-          .describe(
-            "(optional) If this subagent is doing work for a specific task in the `task` tool, pass that task's ID (e.g. T4, T2.1) here — only an ID the `task` tool returned this session. After completion, the actor.postStop hook validates that tasks/<task_id>/progress.md exists with the required sections. If the ID is malformed or names no existing task, the binding is silently dropped and the subagent's findings are NOT captured to that task. Leave omitted only for work that isn't tied to a task.",
+          .meta(
+            field(
+              "(optional) If this subagent is doing work for a specific task in the `task` tool, pass that task's ID (e.g. T4, T2.1) here — only an ID the `task` tool returned this session. After completion, the actor.postStop hook validates that tasks/<task_id>/progress.md exists with the required sections. If the ID is malformed or names no existing task, the binding is silently dropped and the subagent's findings are NOT captured to that task. Leave omitted only for work that isn't tied to a task.",
+            ),
           ),
         output_schema: z
           .record(z.string(), z.any())
           .optional()
-          .describe(
-            "(optional) A JSON Schema. When set, the subagent is forced to return a single structured object matching this schema (via the StructuredOutput tool) instead of free text; the validated object is returned in <actor_result>.",
+          .meta(
+            field(
+              "(optional) A JSON Schema. When set, the subagent is forced to return a single structured object matching this schema (via the StructuredOutput tool) instead of free text; the validated object is returned in <actor_result>.",
+            ),
           ),
       })
 
       const spawnSchema = z.strictObject({
         action: z
           .literal("spawn")
-          .describe(
-            "THE DEFAULT — launches a subagent in the BACKGROUND and returns its actor_id immediately, so subagents run in PARALLEL and you keep responding to the user. The result arrives as a notification, or collect it with `wait`/`status`.",
+          .meta(
+            field(
+              "THE DEFAULT — launches a subagent in the BACKGROUND and returns its actor_id immediately, so subagents run in PARALLEL and you keep responding to the user. The result arrives as a notification, or collect it with `wait`/`status`.",
+              "Default. Start in background and return actor_id.",
+            ),
           ),
-        description: z.string().min(1).describe("A short (3-5 words) description of the task."),
-        prompt: z.string().min(1).describe("The task for the agent to perform."),
-        subagent_type: subagentTypeEnum.describe("The type of specialized agent to use for this task."),
-        model: z
-          .string()
-          .min(1)
-          .optional()
-          .describe(MODEL_PARAM_DESCRIPTION),
+        description: z.string().min(1).meta(field("A short (3-5 words) description of the task.")),
+        prompt: z.string().min(1).meta(field("The task for the agent to perform.")),
+        subagent_type: subagentTypeEnum.meta(field("The type of specialized agent to use for this task.")),
+        model: z.string().min(1).optional().meta(field(MODEL_PARAM_DESCRIPTION)),
         variant: z
           .string()
           .min(1)
           .optional()
-          .describe(VARIANT_PARAM_DESCRIPTION),
-        command: z.string().min(1).optional().describe("(optional) The command that triggered this task."),
+          .meta(field(VARIANT_PARAM_DESCRIPTION)),
+        command: z
+          .string()
+          .min(1)
+          .optional()
+          .meta(field("(optional) The command that triggered this task.")),
         context: contextField,
         lifecycle: z
           .literal("persistent")
           .optional()
-          .describe(
-            'Only when interrupted-work recovery is needed: requires context="full" and retains frozen context until cancelled. Omit for the normal ephemeral lifecycle.',
+          .meta(
+            field(
+              'Only when interrupted-work recovery is needed: requires context="full" and retains frozen context until cancelled. Omit for the normal ephemeral lifecycle.',
+              "Retain full context for interrupted-turn recovery.",
+            ),
           ),
         task_id: z
           .string()
           .min(1)
           .optional()
-          .describe(
-            "(optional) If this subagent is doing work for a specific task in the `task` tool, pass that task's ID (e.g. T4, T2.1) here — only an ID the `task` tool returned this session. After completion, the actor.postStop hook validates that tasks/<task_id>/progress.md exists with the required sections. If the ID is malformed or names no existing task, the binding is silently dropped and the subagent's findings are NOT captured to that task. Leave omitted only for work that isn't tied to a task.",
+          .meta(
+            field(
+              "(optional) If this subagent is doing work for a specific task in the `task` tool, pass that task's ID (e.g. T4, T2.1) here — only an ID the `task` tool returned this session. After completion, the actor.postStop hook validates that tasks/<task_id>/progress.md exists with the required sections. If the ID is malformed or names no existing task, the binding is silently dropped and the subagent's findings are NOT captured to that task. Leave omitted only for work that isn't tied to a task.",
+            ),
           ),
         output_schema: z
           .record(z.string(), z.any())
           .optional()
-          .describe(
-            "(optional) A JSON Schema. When set, the subagent is forced to return a single structured object matching this schema (via the StructuredOutput tool) instead of free text.",
+          .meta(
+            field(
+              "(optional) A JSON Schema. When set, the subagent is forced to return a single structured object matching this schema (via the StructuredOutput tool) instead of free text.",
+            ),
           ),
       })
 
@@ -319,8 +366,11 @@ export const ActorTool = Tool.define(
       const resumeSchema = z.strictObject({
         action: z.literal("resume"),
         actor_id: actorIdRequiredField,
-        task_id: TaskID.optional().describe(
-          "(optional) Validate the original task, or bind an unbound interrupted user to an eligible task in the actor's original task session. An existing task binding cannot be replaced.",
+        task_id: TaskID.optional().meta(
+          field(
+            "(optional) Validate the original task, or bind an unbound interrupted user to an eligible task in the actor's original task session. An existing task binding cannot be replaced.",
+            "Validate original task or bind an unbound turn to an eligible task.",
+          ),
         ),
       })
 
@@ -331,8 +381,21 @@ export const ActorTool = Tool.define(
 
       const modelsSchema = z.strictObject({
         action: z.literal("models").describe("List configured models."),
-        vision: z.boolean().optional().describe("(optional) If true, list only vision-capable models (models that accept image input)."),
-        limit: z.number().int().positive().optional().describe("(optional) Max number of models to return. Default 50."),
+        vision: z
+          .boolean()
+          .optional()
+          .meta(
+            field(
+              "(optional) If true, list only vision-capable models (models that accept image input).",
+              "Only list models that accept images.",
+            ),
+          ),
+        limit: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .meta(field("(optional) Max number of models to return. Default 50.", "Maximum results. Default 50.")),
       })
 
       const parameters = z.strictObject({
@@ -356,6 +419,7 @@ export const ActorTool = Tool.define(
             sendSchema,
             receiptSchema,
             modelsSchema,
+            ...(compact ? [z.strictObject({ action: z.literal("help") })] : []),
           ])
           .meta({ type: "object" }),
       })
@@ -688,6 +752,14 @@ export const ActorTool = Tool.define(
           }
         }
 
+        if (op.action === "help") {
+          return {
+            title: "Actor guide",
+            output: withCheckpointDescription(GUIDE, DESCRIPTION_CHECKPOINT),
+            metadata: {},
+          }
+        }
+
         if (op.action === "models") {
           const providers = yield* provider.list()
           const allModels = Object.values(providers).flatMap((info) => Object.values(info.models))
@@ -876,6 +948,7 @@ export const ActorTool = Tool.define(
                 )
               }
               return {
+                ...(prefix.compactContext && { compactContext: true }),
                 modelIdentity: prefix.modelIdentity,
                 system: prefix.system,
                 turnContext: prefix.turnContext,
@@ -1048,9 +1121,11 @@ export const ActorTool = Tool.define(
         )
       })
 
+      const guide = withCheckpointDescription(GUIDE, DESCRIPTION_CHECKPOINT)
       return {
         control: Tool.ActorControl,
-        description: withCheckpointDescription(DESCRIPTION, DESCRIPTION_CHECKPOINT),
+        description: compact ? withCheckpointClause(DESCRIPTION.trimEnd(), 'With context="state" the child gets a checkpoint summary. Progress recorded for task_id feeds the next checkpoint.') : guide,
+        deferredGuide: compact ? guide : undefined,
         parameters,
         execute: (input: z.infer<typeof parameters>, ctx: Tool.Context) => run(input, ctx).pipe(Effect.scoped, Effect.orDie),
       }

@@ -16,6 +16,12 @@ const Parameters = z.object({
       "Rewritten skill query containing the action, input, desired output, and audience when those details are available.",
     ),
 })
+const PreviewParameters = z.object({
+  query: z.string().describe("Exact name or task with available action, input, output and audience."),
+  preview: z.boolean().optional(),
+})
+
+export const BuiltinSkillSearch = Symbol("BuiltinSkillSearch")
 
 export const SkillSearchTool = Tool.define(
   "skill_search",
@@ -24,14 +30,17 @@ export const SkillSearchTool = Tool.define(
     const agents = yield* Agent.Service
     const rg = yield* Ripgrep.Service
 
-    return {
-      description: [
-        "Search the available skills using exact ID/name/alias matching and BM25 relevance.",
-        "Include: action, input, desired output, and audience. Omit dimensions the user did not provide.",
-        "An exact high-confidence match is loaded automatically; uncertain matches are returned for you to assess.",
-      ].join("\n"),
-      parameters: Parameters,
-      execute: (params: z.infer<typeof Parameters>, ctx: Tool.Context) =>
+    return (compact) => Effect.succeed({
+      control: BuiltinSkillSearch,
+      description: compact
+        ? "Search full skill descriptions by task or exact name. Use preview: true to check triggers and exclusions without loading. Otherwise strong matches auto-load."
+        : [
+            "Search the available skills using exact ID/name/alias matching and BM25 relevance.",
+            "Include: action, input, desired output, and audience. Omit dimensions the user did not provide.",
+            "An exact high-confidence match is loaded automatically; uncertain matches are returned for you to assess.",
+          ].join("\n"),
+      parameters: compact ? PreviewParameters : Parameters,
+      execute: (params: z.infer<typeof PreviewParameters>, ctx: Tool.Context) =>
         Effect.gen(function* () {
           const agent = yield* agents.get(ctx.agent)
           const permission = Agent.runtimePermission(agent, ctx.permission)
@@ -47,7 +56,10 @@ export const SkillSearchTool = Tool.define(
           // A miss may come from a skill created since this turn's rescan: rescan
           // once before reporting no match. The set stays permission-filtered.
           const search = Effect.fnUntraced(function* () {
-            return searchSkills(params.query, yield* skill.modelInvocable({ ...agent, permission }))
+            const available = yield* skill.modelInvocable({ ...agent, permission })
+            // An exact catalog name identifies one manifest even if another skill claims the same alias.
+            const named = compact && params.preview ? available.find((item) => item.name === params.query.trim()) : undefined
+            return searchSkills(params.query, named ? [named] : available)
           })
           let results = yield* search()
           if (results.length === 0) {
@@ -63,12 +75,17 @@ export const SkillSearchTool = Tool.define(
             }
           }
           const loaded =
-            results[0].score >= Flag.MIMOCODE_SKILL_SEARCH_AUTO_LOAD_THRESHOLD
+            !(compact && params.preview) && results[0].score >= Flag.MIMOCODE_SKILL_SEARCH_AUTO_LOAD_THRESHOLD
               ? available.find((item) => item.name === results[0].skill_id)
               : undefined
           const payload = {
             status: "matched",
-            results,
+            results: loaded || !compact
+              ? results
+              : results.map((hit) => ({
+                  ...hit,
+                  description: available.find((item) => item.name === hit.skill_id)?.description,
+                })),
             loaded_skill_id: loaded?.name ?? null,
           }
           if (!loaded) {
@@ -84,7 +101,7 @@ export const SkillSearchTool = Tool.define(
             always: [loaded.name],
             metadata: {},
           })
-          const rendered = yield* renderSkillContent(loaded, rg, ctx.abort)
+          const rendered = yield* renderSkillContent(loaded, rg, ctx.abort, compact)
 
           return {
             title: `Loaded skill: ${loaded.name}`,
@@ -92,6 +109,6 @@ export const SkillSearchTool = Tool.define(
             metadata: { status: "matched", loadedSkillID: loaded.name },
           }
         }).pipe(Effect.orDie),
-    }
+    })
   }),
 )

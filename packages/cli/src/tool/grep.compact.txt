@@ -1,0 +1,1 @@
+Search file contents by regex. Use include to filter paths (e.g. "*.{ts,tsx}"). Results show matching paths and lines sorted by modification time. Use rg via Bash for counts and Actor for open-ended multi-step searches when available.

@@ -1,5 +1,5 @@
 import * as Tool from "./tool"
-import DESCRIPTION from "./workflow.txt"
+import GUIDE from "./workflow.txt"
 import z from "zod"
 import { Effect, Fiber } from "effect"
 import { Config } from "../config"
@@ -11,6 +11,25 @@ import type { SessionID } from "../session/schema"
 
 const id = "workflow"
 
+export function renderWorkflowCatalog(): string {
+  const list = BuiltinWorkflow.list()
+  if (list.length === 0) return ""
+  const entries = list.map((w) => {
+    const phases = w.phases?.length ? "\n  Phases: " + w.phases.map((p) => p.title).join(" → ") : ""
+    const when = w.whenToUse ? `\n  When to use: ${w.whenToUse}` : ""
+    return `- ${w.name}: ${w.description}${when}${phases}`
+  })
+  return [
+    "",
+    "## Built-in workflows",
+    'These named workflows are available via operation "run" with `name`. When a request matches one, invoke it instead of writing a script from scratch:',
+    "",
+    ...entries,
+    "",
+    'Invoke a built-in: workflow({ operation: "run", name: "deep-research", args: "<the refined request>" })',
+  ].join("\n")
+}
+
 // Normalize a bare string arg into an args object with a `question` field.
 function parseArgsAsQuestion(raw: string): Record<string, unknown> {
   try {
@@ -20,57 +39,88 @@ function parseArgsAsQuestion(raw: string): Record<string, unknown> {
   return { question: raw }
 }
 
-const runSchema = z.strictObject({
-  operation: z.literal("run"),
-  name: z
-    .string()
-    .min(1)
-    .optional()
-    .describe(
-      '(optional) Name of a built-in workflow to run (e.g. "deep-research"). Provide EITHER name OR script, not both.',
-    ),
-  script: z
-    .string()
-    .min(1)
-    .optional()
-    .describe(
-      "(optional) Inline JS workflow script; must begin with `export const meta = {...}`. Provide EITHER name OR script, not both.",
-    ),
-  args: z
-    .any()
-    .optional()
-    .describe(
-      "(optional) Input value exposed to the script as the global `args`, verbatim. Pass objects/arrays as ACTUAL JSON values — NOT as a JSON string. e.g. args: { theme: \"...\", signals: { trademark: \"required\" } }, never args: \"{ \\\"theme\\\": ... }\".",
-    ),
-  workspace: z
-    .string()
-    .optional()
-    .describe(
-      "(optional) Absolute dir the script's file primitives (readFile/writeFile/glob/exists) are jailed to. Defaults to the project worktree.",
-    ),
-  async: z
-    .boolean()
-    .optional()
-    .describe(
-      "(optional) When true, return a run_id immediately and let the workflow run in the background; the result arrives later as an inbox notification. Default false: block until terminal and return the transcript inline (skill-like semantics, recommended for short workflows).",
-    ),
-})
-const statusSchema = z.strictObject({ operation: z.literal("status"), run_id: z.string().min(1) })
-const waitSchema = z.strictObject({
-  operation: z.literal("wait"),
-  run_id: z.string().min(1),
-  timeout_ms: z.number().int().positive().optional(),
-})
-const cancelSchema = z.strictObject({ operation: z.literal("cancel"), run_id: z.string().min(1) })
-const resumeSchema = z.strictObject({ operation: z.literal("resume"), run_id: z.string().min(1) })
+function makeParameters(compact: boolean) {
+  const field = Tool.fieldDescriptions(compact)
+  const runSchema = z.strictObject({
+    operation: z.literal("run"),
+    name: z
+      .string()
+      .min(1)
+      .optional()
+      .meta(
+        field(
+          '(optional) Name of a built-in workflow to run (e.g. "deep-research"). Provide EITHER name OR script, not both.',
+          "Built-in name. Use exactly one of name or script.",
+        ),
+      ),
+    script: z
+      .string()
+      .min(1)
+      .optional()
+      .meta(
+        field(
+          "(optional) Inline JS workflow script; must begin with `export const meta = {...}`. Provide EITHER name OR script, not both.",
+          "Inline JS beginning with export const meta = { name, description }.",
+        ),
+      ),
+    args: z
+      .any()
+      .optional()
+      .meta(
+        field(
+          '(optional) Input value exposed to the script as the global `args`, verbatim. Pass objects/arrays as ACTUAL JSON values — NOT as a JSON string. e.g. args: { theme: "...", signals: { trademark: "required" } }, never args: "{ \\"theme\\": ... }".',
+          "Pass objects and arrays directly, without stringifying. deep-research also accepts a question string.",
+        ),
+      ),
+    workspace: z
+      .string()
+      .optional()
+      .meta(
+        field(
+          "(optional) Absolute dir the script's file primitives (readFile/writeFile/glob/exists) are jailed to. Defaults to the project worktree.",
+          "Absolute directory for script file primitives. Defaults to worktree.",
+        ),
+      ),
+    async: z
+      .boolean()
+      .optional()
+      .meta(
+        field(
+          "(optional) When true, return a run_id immediately and let the workflow run in the background; the result arrives later as an inbox notification. Default false: block until terminal and return the transcript inline (skill-like semantics, recommended for short workflows).",
+          "Default blocks for transcript and result. True returns run_id and notifies on completion.",
+        ),
+      ),
+  })
+  const statusSchema = z.strictObject({
+    operation: z.literal("status"),
+    run_id: z.string().min(1),
+  })
+  const waitSchema = z.strictObject({
+    operation: z.literal("wait"),
+    run_id: z.string().min(1),
+    timeout_ms: z.number().int().positive().optional(),
+  })
+  const cancelSchema = z.strictObject({
+    operation: z.literal("cancel"),
+    run_id: z.string().min(1),
+  })
+  const resumeSchema = z.strictObject({
+    operation: z.literal("resume"),
+    run_id: z.string().min(1),
+  })
 
-export const parameters = z.discriminatedUnion("operation", [
-  runSchema,
-  statusSchema,
-  waitSchema,
-  cancelSchema,
-  resumeSchema,
-])
+  return z.discriminatedUnion("operation", [
+    runSchema,
+    statusSchema,
+    waitSchema,
+    cancelSchema,
+    resumeSchema,
+    ...(compact ? [z.strictObject({ operation: z.literal("help") })] : []),
+  ])
+}
+
+export const parameters = makeParameters(false)
+const compactParameters = makeParameters(true)
 
 type TranscriptEntry = { kind: "phase" | "log"; text: string }
 // `counters` and `currentPhase` are streamed in each flush so the inline
@@ -158,6 +208,9 @@ export const WorkflowTool = Tool.define<typeof parameters, Metadata, Config.Serv
       input: z.infer<typeof parameters>,
       ctx: Tool.Context<Metadata>,
     ) {
+      if (input.operation === "help") {
+        return { title: "Workflow guide", output: [GUIDE, renderWorkflowCatalog()].join("\n"), metadata: {} }
+      }
       const runtime = yield* requireRuntime()
 
       if (input.operation === "run") {
@@ -373,11 +426,15 @@ export const WorkflowTool = Tool.define<typeof parameters, Metadata, Config.Serv
       throw new Error(`unhandled workflow operation: ${(input as { operation: string }).operation}`)
     })
 
-    return {
-      description: DESCRIPTION,
-      parameters,
+    return (compact: boolean) => Effect.succeed({
+      description: compact ? [
+        'Run a named workflow or an inline JS script. Before choosing a built-in, check {"operation":"help"} for its prerequisites, exclusions and arguments. Use the matching built-in when available.',
+        ...BuiltinWorkflow.list().map((workflow) => `- ${workflow.name}: ${workflow.description}`),
+      ].join("\n") : GUIDE,
+      deferredGuide: compact ? GUIDE : undefined,
+      parameters: compact ? compactParameters : parameters,
       execute: (input: z.infer<typeof parameters>, ctx: Tool.Context<Metadata>) =>
         run(input, ctx).pipe(Effect.scoped, Effect.orDie),
-    } satisfies Tool.DefWithoutID<typeof parameters, Metadata>
+    } satisfies Tool.DefWithoutID<typeof parameters, Metadata>)
   }),
 )
