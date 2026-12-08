@@ -23,6 +23,23 @@ const it = testEffect(
   Layer.mergeAll(ToolRegistry.defaultLayer, Agent.defaultLayer, Skill.defaultLayer, CrossSpawnSpawner.defaultLayer),
 )
 
+function isolateHome(dir: string) {
+  return Effect.acquireRelease(
+    Effect.sync(() => {
+      const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
+      process.env.HOME = dir
+      process.env.USERPROFILE = dir
+      return previous
+    }),
+    (previous) => Effect.sync(() => {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value == null) delete process.env[key]
+        else process.env[key] = value
+      }
+    }),
+  )
+}
+
 function messages(tools: Record<string, boolean>): MessageV2.WithParts[] {
   return [
     {
@@ -41,7 +58,7 @@ function messages(tools: Record<string, boolean>): MessageV2.WithParts[] {
 }
 
 describe("tool.skill_search", () => {
-  it.live("loads the highest-confidence exact match", () =>
+  it.live("loads the previewed skill by exact name when only skill_search is available", () =>
     provideTmpdirInstance(
       (dir) =>
         Effect.gen(function* () {
@@ -64,28 +81,22 @@ Build the management presentation.
           )
           yield* Effect.promise(() => Bun.write(path.join(skill, "scripts", "build.ts"), "export {}"))
           yield* Effect.promise(() => Bun.write(
-            path.join(dir, ".mimocode", "skill", "internal-report", "SKILL.md"),
-            "---\nname: internal-report\ndescription: Review internal records. Only when explicitly authorized. Do not use for public filings.\naliases: [business-review]\n---\nPrivate report workflow.",
+            path.join(dir, ".mimocode", "skill", "archive-report", "SKILL.md"),
+            "---\nname: archive-report\ndescription: Review internal records. Only when explicitly authorized. Do not use for public filings.\naliases: [business-review]\n---\nPrivate report workflow.",
           ))
 
-          const home = process.env.HOME
-          const userProfile = process.env.USERPROFILE
-          process.env.HOME = dir
-          process.env.USERPROFILE = dir
-          yield* Effect.addFinalizer(() =>
-            Effect.sync(() => {
-              process.env.HOME = home
-              process.env.USERPROFILE = userProfile
-            }),
-          )
+          yield* isolateHome(dir)
 
           const registry = yield* ToolRegistry.Service
-          const agent = { name: "build", mode: "primary" as const, permission: [], options: {} }
-          const tool = (yield* registry.registered({
+          const agent = yield* (yield* Agent.Service).get("build")
+          const tools = yield* registry.tools({
             providerID: ProviderID.make("opencode"),
             modelID: ModelID.make("gpt-5"),
             agent,
-          })).find((item) => item.id === SkillSearchTool.id)
+            harness: "default",
+          })
+          expect(tools.map((item) => item.id)).not.toContain("skill")
+          const tool = tools.find((item) => item.id === SkillSearchTool.id)
           if (!tool) throw new Error("Skill search tool not found")
 
           const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
@@ -106,6 +117,7 @@ Build the management presentation.
             status: "matched",
             loaded_skill_id: "business-review",
           })
+          expect(parsed.next_action).toBeUndefined()
           expect(parsed.results[0]).toMatchObject({ skill_id: "business-review", name: "business-review", score: 1 })
           expect(result.output).toContain('<skill_content name="business-review">')
           expect(result.output).toContain("Build the management presentation.")
@@ -117,6 +129,7 @@ Build the management presentation.
           const preview = yield* tool.execute({ query: "quarterly-review", preview: true }, ctx)
           const previewResult = JSON.parse(preview.output)
           expect(previewResult.loaded_skill_id).toBeNull()
+          expect(previewResult.next_action).toContain("search its exact skill_id without preview")
           expect(previewResult.results[0]).toMatchObject({
             skill_id: "business-review",
             description: "Generate executive business review presentations from sales spreadsheets.",
@@ -124,12 +137,25 @@ Build the management presentation.
           expect(preview.output).not.toContain("<skill_content")
           const named = yield* tool.execute({ query: "business-review", preview: true }, ctx)
           expect(JSON.parse(named.output).results.map((hit: { skill_id: string }) => hit.skill_id)).toEqual(["business-review"])
-          const restricted = yield* tool.execute({ query: "internal-report", preview: true }, ctx)
+          const restricted = yield* tool.execute({ query: "archive-report", preview: true }, ctx)
           expect(restricted.output).toContain("Only when explicitly authorized. Do not use for public filings.")
           expect(restricted.output).not.toContain("<skill_content")
+          const miss = yield* tool.execute({ query: "zyxwvutsrqponmlkjihgfedcba", preview: true }, ctx)
+          expect(JSON.parse(miss.output)).toEqual({ status: "no_match", results: [], loaded_skill_id: null })
           expect(requests).toHaveLength(1)
+
+          // archive-report sorts before business-review and claims its name as an alias.
+          const selected = yield* tool.execute({ query: previewResult.results[0].skill_id }, ctx)
+          const [header] = selected.output.split("\n\n<skill_content")
+          const selectedPayload = JSON.parse(header)
+          expect(selectedPayload).toMatchObject({ status: "matched", loaded_skill_id: "business-review" })
+          expect(selectedPayload.next_action).toBeUndefined()
+          expect(selected.output).toContain("Build the management presentation.")
+          expect(selected.output).not.toContain("Private report workflow.")
+          expect(requests).toHaveLength(2)
+          expect(requests[1]).toMatchObject({ permission: "skill", patterns: ["business-review"] })
         }),
-      { git: true, config: { compact_context: true } },
+      { git: true, config: { compact_context: true, agent: { build: { tool_allowlist: ["skill_search"] } } } },
     ),
   )
 
@@ -172,69 +198,68 @@ Build the management presentation.
     ),
   )
 
-  it.live("returns uncertain BM25 matches without loading a skill", () =>
-    provideTmpdirInstance(
-      (dir) =>
-        Effect.gen(function* () {
-          const description =
-            "Prepare a report for external reviewers using the supplied records. Analyze quasar telemetry and operational metrics."
-          yield* Effect.promise(() =>
-            Bun.write(
-              path.join(dir, ".mimocode", "skill", "quasar-analysis", "SKILL.md"),
-              `---
+  for (const compact of [true, false]) {
+    it.live(`returns uncertain BM25 matches without loading a skill in ${compact ? "compact" : "default"} mode`, () =>
+      provideTmpdirInstance(
+        (dir) =>
+          Effect.gen(function* () {
+            const description =
+              "Prepare a report for external reviewers using the supplied records. Analyze quasar telemetry and operational metrics."
+            yield* Effect.promise(() =>
+              Bun.write(
+                path.join(dir, ".mimocode", "skill", "quasar-analysis", "SKILL.md"),
+                `---
 name: quasar-analysis
 description: ${description}
 ---
 
 # Quasar Analysis
 `,
-            ),
-          )
-          const home = process.env.HOME
-          const userProfile = process.env.USERPROFILE
-          process.env.HOME = dir
-          process.env.USERPROFILE = dir
-          yield* Effect.addFinalizer(() =>
-            Effect.sync(() => {
-              process.env.HOME = home
-              process.env.USERPROFILE = userProfile
-            }),
-          )
+              ),
+            )
+            yield* isolateHome(dir)
 
-          const registry = yield* ToolRegistry.Service
-          const agent = { name: "build", mode: "primary" as const, permission: [], options: {} }
-          const tool = (yield* registry.registered({
-            providerID: ProviderID.make("opencode"),
-            modelID: ModelID.make("gpt-5"),
-            agent,
-          })).find((item) => item.id === SkillSearchTool.id)
-          if (!tool) throw new Error("Skill search tool not found")
+            const registry = yield* ToolRegistry.Service
+            const agent = { name: "build", mode: "primary" as const, permission: [], options: {} }
+            const tool = (yield* registry.registered({
+              providerID: ProviderID.make("opencode"),
+              modelID: ModelID.make("gpt-5"),
+              agent,
+            })).find((item) => item.id === SkillSearchTool.id)
+            if (!tool) throw new Error("Skill search tool not found")
 
-          const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
-          const result = yield* tool.execute(
-            { query: "analyze quasar operational telemetry into executive deck for management" },
-            {
-              sessionID: SessionID.make("ses_test"),
-              messageID: MessageID.make("msg_test"),
-              agent: "build",
-              abort: AbortSignal.any([]),
-              messages: [],
-              metadata: () => Effect.void,
-              ask: (request) => Effect.sync(() => requests.push(request)),
-            },
-          )
-          const payload = JSON.parse(result.output)
+            const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
+            const result = yield* tool.execute(
+              { query: "analyze quasar operational telemetry into executive deck for management" },
+              {
+                sessionID: SessionID.make("ses_test"),
+                messageID: MessageID.make("msg_test"),
+                agent: "build",
+                abort: AbortSignal.any([]),
+                messages: [],
+                metadata: () => Effect.void,
+                ask: (request) => Effect.sync(() => requests.push(request)),
+              },
+            )
+            const payload = JSON.parse(result.output)
 
-          expect(payload).toMatchObject({ status: "matched", loaded_skill_id: null })
-          expect(payload.results[0].skill_id).toBe("quasar-analysis")
-          expect(payload.results[0].description).toBe(description)
-          expect(payload.results[0].reason).toContain("telemetry")
-          expect(payload.results.length).toBeLessThanOrEqual(3)
-          expect(requests).toEqual([])
-        }),
-      { git: true, config: { compact_context: true } },
-    ),
-  )
+            expect(payload).toMatchObject({ status: "matched", loaded_skill_id: null })
+            expect(payload.results[0].skill_id).toBe("quasar-analysis")
+            if (compact) {
+              expect(payload.results[0].description).toBe(description)
+              expect(payload.next_action).toContain("search its exact skill_id without preview")
+            } else {
+              expect(payload.results[0]).not.toHaveProperty("description")
+              expect(payload).not.toHaveProperty("next_action")
+            }
+            expect(payload.results[0].reason).toContain("telemetry")
+            expect(payload.results.length).toBeLessThanOrEqual(3)
+            expect(requests).toEqual([])
+          }),
+        { git: true, config: compact ? { compact_context: true } : undefined },
+      ),
+    )
+  }
 
   it.live("excludes skills denied by the effective session permission", () =>
     provideTmpdirInstance(
