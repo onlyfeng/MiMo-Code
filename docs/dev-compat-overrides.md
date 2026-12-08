@@ -10,15 +10,15 @@ registry/history commit does not advance either behavior reference below.
 
 ## Current review record
 
-- Last reviewed on 2026-12-04. Audited `a2ad358ac6612a567240e143124b32978f31ebd6..08a2313edb71171d2a3c2aba4ecd3286b1ebb372`, upstream pull request #2895.
+- Last reviewed on 2026-12-08. Audited `08a2313edb71171d2a3c2aba4ecd3286b1ebb372..f53b01fd5761cc6ea2e03efad9145e324e398c9f`, upstream pull request #2902.
 
-- Scope covers C01–C04 (N=4). See [the synchronization record](upstream-sync-2026-12-04-08a2313e.md).
+- Scope covers C01–C04 (N=4). [Synchronization record](upstream-sync-2026-12-08-f53b01fd.md).
 
-- Starting main was `4a92a3b8bc224a0fa7c3359e7a78d492859c6b76`. Starting compat was `66e603cb2e36fb09ec7bf79c8720403f2d4c7954`. The main runtime snapshot is `ff1c28938e563d29e0cd24caf4d4abf5f5aa447c` and the compat runtime snapshot is `d93507d878502035ef572da549762fcb442095fb`.
+- Starting main was `2218ad7e087d8d4455d1667f824743c1024b3308`. Starting compat was `754effbe9a2ebaf949be08512a3c4d4758ddd518`. The main runtime snapshot is `16024b041b65050e9534f4739d767e584a179f7b` and the compat runtime snapshot is `5cf13b487259696025060388c3310a41991aa544`.
 
-- Compat inherits Actor model selection, filtered vision guidance and SQLite launch receipt coverage. Discovery distinguishes list membership from provider access and includes the DC-ACTOR-002 variant list and JSON selector hint. The explicit model and variant example applies when the user requests those selections.
+- Compat inherits Git-generated snapshot and VCS patches, the FC-048 budget and summary scheduling, FC-007 working-tree path resolution and the File.read structured-patch threshold. It also inherits the cache encoding for literal outer quotes and the read-only decoding of historical diffs. All four capabilities use the shared implementation.
 
-- Local and CI validation are recorded with the audited SHAs in [the synchronization record](upstream-sync-2026-12-04-08a2313e.md).
+- The local and CI evidence is recorded against the runtime snapshots. [Synchronization record](upstream-sync-2026-12-08-f53b01fd.md).
 
 Earlier review records and dated propagation notes (75 sections, dated 2026-09-09 to 2026-11-06) moved verbatim to [the compat history](dev-compat-registry-history.md#2026-11-07-registry-normalization). They record past decisions; the DC entries below and the current review record above are the live contract.
 

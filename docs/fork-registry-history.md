@@ -4953,3 +4953,7 @@ The one-commit review advances from `832941ef7125bd9ca3351cde0db00a531148429d` t
 ## 2026-12-04 Actor model selection
 
 Main `ff1c28938e563d29e0cd24caf4d4abf5f5aa447c` adopts upstream #2895 at `08a2313edb71171d2a3c2aba4ecd3286b1ebb372` from prior baseline `a2ad358ac6612a567240e143124b32978f31ebd6`. The four capabilities cover launch guidance, discovery output, vision hints and persisted model metadata tests. Compat `d93507d878502035ef572da549762fcb442095fb` inherits them with its variant guidance. See [the synchronization record](upstream-sync-2026-12-04-08a2313e.md).
+
+## 2026-12-08 native Git patches
+
+Main `16024b041b65050e9534f4739d767e584a179f7b` integrates upstream #2902 at `f53b01fd5761cc6ea2e03efad9145e324e398c9f` from `08a2313edb71171d2a3c2aba4ecd3286b1ebb372`. Native snapshot and VCS patches, large text reads and unified Git-path decoding propagate to compat `5cf13b487259696025060388c3310a41991aa544`. FC-048 governs pre-diff blob budgets and summary scheduling. FC-007 distinguishes the query directory from repository-relative filenames. [Synchronization record](upstream-sync-2026-12-08-f53b01fd.md).

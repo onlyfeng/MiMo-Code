@@ -6450,3 +6450,7 @@ Compat runtime/test snapshot `8b75e4ef229bd0a60c0062666a6ee31d364f596e` inherits
 ## 2026-12-04 Actor model selection propagation
 
 Compat runtime/test snapshot `d93507d878502035ef572da549762fcb442095fb` inherits upstream #2895 through main `ff1c28938e563d29e0cd24caf4d4abf5f5aa447c`. The merge applies the upstream candidate and vision wording, tests the persisted launch route and preserves the DC-ACTOR-002 variants and JSON hint. See [the synchronization record](upstream-sync-2026-12-04-08a2313e.md).
+
+## 2026-12-08 native Git patch propagation
+
+Compat `5cf13b487259696025060388c3310a41991aa544` inherits upstream #2902 through main `16024b041b65050e9534f4739d767e584a179f7b`. Snapshot budget checks bound Git's inputs. VCS resolves changed paths in the active worktree. Large-file reads and historical path decoding use the shared implementation. [Synchronization record](upstream-sync-2026-12-08-f53b01fd.md).

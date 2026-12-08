@@ -15,14 +15,14 @@ authority.
 
 - Status: active
 - Canonical owner: fork `main`; inherited unchanged by `dev/compat`
-- Last reviewed: 2026-12-04
-- Upstream: `08a2313edb71171d2a3c2aba4ecd3286b1ebb372`
-- Prior reviewed upstream: `a2ad358ac6612a567240e143124b32978f31ebd6` (2026-12-01)
-- Review completion: C01–C04 adopt upstream #2895: Actor model choice guidance, a caveat for configured candidates, filtered vision hints and persisted launch-route coverage. FC-011 records the shared guidance. Compat adapts the discovery and launch examples for DC-ACTOR-002 variants. See [the synchronization record](upstream-sync-2026-12-04-08a2313e.md).
-- Main behavior (runtime/tests): `ff1c28938e563d29e0cd24caf4d4abf5f5aa447c` (synchronization merge)
-- Inherited compat behavior: `d93507d878502035ef572da549762fcb442095fb` (propagation merge)
+- Last reviewed: 2026-12-08
+- Upstream: `f53b01fd5761cc6ea2e03efad9145e324e398c9f`
+- Prior reviewed upstream: `08a2313edb71171d2a3c2aba4ecd3286b1ebb372` (2026-12-04)
+- Review completion: C01–C04 adopt upstream #2902 across snapshot, VCS, file reads and historical diff paths. FC-048 keeps snapshot budgets, anchors and queuing. FC-007 records worktree-relative reads for VCS subdirectory queries. [Synchronization record](upstream-sync-2026-12-08-f53b01fd.md).
+- Main behavior (runtime/tests): `16024b041b65050e9534f4739d767e584a179f7b` (synchronization merge)
+- Inherited compat behavior: `5cf13b487259696025060388c3310a41991aa544` (propagation merge)
 - Bundled guidance content: `4bde16cd18bff0ddb5ac35cf2531e6459461e6e2` (dream and distill auto-runs documented as off by default; fork guidance retained).
-- Prior fork `main` tip is `4a92a3b8bc224a0fa7c3359e7a78d492859c6b76`. Prior fork `dev/compat` tip is `66e603cb2e36fb09ec7bf79c8720403f2d4c7954`.
+- Prior fork `main` tip is `2218ad7e087d8d4455d1667f824743c1024b3308`. Prior fork `dev/compat` tip is `754effbe9a2ebaf949be08512a3c4d4758ddd518`.
 - Complete code-difference audit: [2026-09-15 implementation closure](fork-difference-closure-2026-09-15.md), with fixed Git trees, per-file ownership, completed F01–F11 decisions and retained boundaries.
 - Original audit baseline: [2026-09-15 findings](fork-difference-audit-2026-09-15.md); its 529 file pairs, source snapshots and pre-implementation findings remain historical.
 - History: [fork-registry-history.md](fork-registry-history.md)
@@ -36,7 +36,7 @@ entry names its own evidence, and the next synchronization reviews it. The
 selected released capability audit is recorded in
 [the model API review](released-model-api-review-2026-09-08.md).
 
-Latest reviewed synchronization is the [2026-12-04 Actor model selection review](upstream-sync-2026-12-04-08a2313e.md), C01–C04 (N=4).
+Latest reviewed synchronization covers Git patch generation and paths (C01–C04, N=4). [Synchronization record](upstream-sync-2026-12-08-f53b01fd.md).
 
 Path note: living registry entries use the `packages/cli/` and `packages/sdk/` layout from the 2026-10-02 synchronization, including inside older dated bullets; dated synchronization records keep the paths of their time.
 
@@ -1411,6 +1411,7 @@ own source list remains the complete watch surface.
 
 - Status: active
 - Canonical owner: fork `main` instance and Bash path-safety boundary
+- 2026-12-08: VCS queries from a subdirectory filter Git output to that directory. `Vcs.diff` reads file bodies using the repository-relative Git path from the active worktree root. `test/project/vcs.test.ts` covers tracked and untracked text with `diff.relative=true`.
 - Observable contract: session cwd is the fixed `Instance.directory`;
   `SessionCwd.get()` has no mutable store, setter, or cleanup. The
   `SessionCwd.Event.Changed` declaration and generated `EventSessionCwd` schema
@@ -3073,11 +3074,10 @@ own source list remains the complete watch surface.
 - Known limits: rows past the budgets show counts without patch text in the
   session and message diff views. Revert does not read patch text; it uses patch
   parts and snapshots.
-- Upstream relationship: upstream hydrates the slice and patches every row on
-  every step finish. Fork fix of shared code; `dev/compat` inherits it.
+- Upstream relationship: upstream #2902 generates patch text with Git. Fork `main` applies its existing blob budgets before requesting native patches, queries anchors from the part table and serializes summary work per session. `dev/compat` inherits this adaptation.
 - Watch surfaces: `summarize`, `computeDiff` and `diff` in `summary.ts`; the
   `summarize` callers in `processor.ts` (step finish) and `prompt.ts` (turn
-  start); `diffFull` and `load` in `snapshot/index.ts`; the order
+  start); `diffFull` in `snapshot/index.ts` (raw blob IDs, size accounting and literal pathspecs grouped by change kind) and `splitDiffSections` in `snapshot/patch-text.ts`; the order
   `Session.messages`/`MessageV2.page` use, which `anchor` mirrors; the
   `message_session_time_created_id_idx` and `part_message_id_id_idx` indexes
   the anchor queries walk.
@@ -3091,7 +3091,7 @@ own source list remains the complete watch surface.
   budget is spent and every row is kept" and "a modified file whose blobs fit
   the budget is still patched", on real git. Taking the last
   step-start, dropping the turn or main-slice filter, removing the queue, or
-  removing either budget each fails a case.
+  removing either budget each fails a case. Additional real-Git cases keep pathspec metacharacters literal and ensure a file/directory replacement cannot pull an oversized child into a patch batch.
 - Retirement condition: upstream stops hydrating the session per step and bounds
   its summary diffs.
 
