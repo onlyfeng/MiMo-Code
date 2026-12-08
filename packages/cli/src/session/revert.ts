@@ -7,6 +7,7 @@ import { SyncEvent } from "../sync"
 import { Log } from "../util"
 import * as Session from "./session"
 import { MessageV2 } from "./message-v2"
+import { encodeStoredDiff } from "./diff-path"
 import { SessionID, MessageID, PartID } from "./schema"
 import { SessionRunState } from "./run-state"
 import { SessionSummary } from "./summary"
@@ -117,7 +118,7 @@ export const layer = Layer.effect(
       const rangeStart = all.findIndex((msg) => msg.info.id === rev!.messageID)
       const range = rangeStart < 0 ? [] : all.slice(rangeStart)
       const diffs = yield* summary.computeDiff({ messages: range })
-      yield* storage.write(["session_diff", input.sessionID], diffs).pipe(Effect.ignore)
+      yield* storage.write(["session_diff", input.sessionID], diffs.map(encodeStoredDiff)).pipe(Effect.ignore)
       yield* bus.publish(Session.Event.Diff, { sessionID: input.sessionID, diff: diffs })
       yield* sessions.setRevert({
         sessionID: input.sessionID,

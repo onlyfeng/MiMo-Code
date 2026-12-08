@@ -4,7 +4,8 @@ import path from "path"
 import { Effect, Layer } from "effect"
 import { Snapshot } from "../../src/snapshot"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
-import { provideTmpdirInstance } from "../fixture/fixture"
+import { Instance } from "../../src/project/instance"
+import { provideInstance, provideTmpdirInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 
 const it = testEffect(Layer.mergeAll(Snapshot.defaultLayer, CrossSpawnSpawner.defaultLayer))
@@ -44,6 +45,64 @@ describe("Snapshot.diffFull patch budgets", () => {
             status: "added",
           })
           expect(diffs.find((item) => item.file === "small.txt")?.patch).toContain("+small content")
+        }),
+      { git: true },
+    ),
+  )
+
+  it.live(
+    "a literal path selected from a subdirectory never patches an oversized glob match",
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const folder = path.join(dir, "nested")
+          yield* Effect.promise(() => fs.mkdir(folder))
+          yield* Effect.addFinalizer(() => Effect.promise(() => Instance.disposeDirectory(folder)))
+          const suffix = process.platform === "win32" ? " name.txt" : "\nname.txt"
+          const small = "[a]" + suffix
+          const big = "a" + suffix
+          const snapshot = yield* Snapshot.Service
+          const before = yield* snapshot.track()
+          yield* write(folder, small, "small content")
+          yield* write(folder, big, "x".repeat(Snapshot.PATCH_FILE_BYTES + 1))
+          yield* write(dir, "outside.txt", "outside")
+          const after = yield* snapshot.track()
+          expect(before).toBeTruthy()
+          expect(after).toBeTruthy()
+
+          const diffs = yield* snapshot.diffFull(before!, after!).pipe(provideInstance(folder))
+          expect(diffs).toHaveLength(2)
+          expect(diffs.find((row) => row.file === "nested/" + small)?.patch).toContain("+small content")
+          expect(diffs.find((row) => row.file === "nested/" + big)).toMatchObject({
+            status: "added",
+            additions: 1,
+            patch: "",
+          })
+        }),
+      { git: true },
+    ),
+  )
+
+  it.live(
+    "replacing a file with a directory patches the deletion without diffing its oversized child",
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          yield* write(dir, "entry", "old content")
+          const diffs = yield* diffAround(
+            Effect.promise(async () => {
+              const entry = path.join(dir, "entry")
+              await fs.unlink(entry)
+              await fs.mkdir(entry)
+              await fs.writeFile(path.join(entry, "large.txt"), "x".repeat(Snapshot.PATCH_FILE_BYTES + 1))
+            }),
+          )
+          expect(diffs.find((row) => row.file === "entry")?.patch).toContain("-old content")
+          expect(diffs.find((row) => row.file === "entry/large.txt")).toMatchObject({
+            status: "added",
+            additions: 1,
+            patch: "",
+          })
         }),
       { git: true },
     ),
