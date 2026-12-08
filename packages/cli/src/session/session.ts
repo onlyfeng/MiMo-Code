@@ -25,6 +25,7 @@ import { Storage } from "@/storage"
 import { Log } from "../util"
 import { updateSchema } from "../util/update-schema"
 import { MessageV2 } from "./message-v2"
+import { decodeStoredDiff } from "./diff-path"
 import { SessionRunState } from "./run-state"
 import { Instance } from "../project/instance"
 import { EffectBridge, InstanceState } from "@/effect"
@@ -1533,7 +1534,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
     const diff = Effect.fn("Session.diff")(function* (sessionID: SessionID) {
       return yield* storage
         .read<Snapshot.FileDiff[]>(["session_diff", sessionID])
-        .pipe(Effect.orElseSucceed((): Snapshot.FileDiff[] => []))
+        .pipe(Effect.map((diffs) => diffs.map(decodeStoredDiff)), Effect.orElseSucceed((): Snapshot.FileDiff[] => []))
     })
 
     const messages = Effect.fn("Session.messages")(function* (input: {

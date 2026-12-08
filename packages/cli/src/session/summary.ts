@@ -7,62 +7,7 @@ import * as Session from "./session"
 import { MessageV2 } from "./message-v2"
 import { MessageTable, PartTable } from "./session.sql"
 import { SessionID, MessageID } from "./schema"
-
-function unquoteGitPath(input: string) {
-  if (!input.startsWith('"')) return input
-  if (!input.endsWith('"')) return input
-  const body = input.slice(1, -1)
-  const bytes: number[] = []
-
-  for (let i = 0; i < body.length; i++) {
-    const char = body[i]!
-    if (char !== "\\") {
-      bytes.push(char.charCodeAt(0))
-      continue
-    }
-
-    const next = body[i + 1]
-    if (!next) {
-      bytes.push("\\".charCodeAt(0))
-      continue
-    }
-
-    if (next >= "0" && next <= "7") {
-      const chunk = body.slice(i + 1, i + 4)
-      const match = chunk.match(/^[0-7]{1,3}/)
-      if (!match) {
-        bytes.push(next.charCodeAt(0))
-        i++
-        continue
-      }
-      bytes.push(parseInt(match[0], 8))
-      i += match[0].length
-      continue
-    }
-
-    const escaped =
-      next === "n"
-        ? "\n"
-        : next === "r"
-          ? "\r"
-          : next === "t"
-            ? "\t"
-            : next === "b"
-              ? "\b"
-              : next === "f"
-                ? "\f"
-                : next === "v"
-                  ? "\v"
-                  : next === "\\" || next === '"'
-                    ? next
-                    : undefined
-
-    bytes.push((escaped ?? next).charCodeAt(0))
-    i++
-  }
-
-  return Buffer.from(bytes).toString()
-}
+import { decodeStoredDiff, encodeStoredDiff } from "./diff-path"
 
 export interface Interface {
   readonly summarize: (input: { sessionID: SessionID; messageID: MessageID }) => Effect.Effect<void>
@@ -171,7 +116,7 @@ export const layer = Layer.effect(
           files: diffs.length,
         },
       })
-      yield* storage.write(["session_diff", sessionID], diffs).pipe(Effect.ignore)
+      yield* storage.write(["session_diff", sessionID], diffs.map(encodeStoredDiff)).pipe(Effect.ignore)
       yield* bus.publish(Session.Event.Diff, { sessionID, diff: diffs })
       return true
     })
@@ -204,7 +149,7 @@ export const layer = Layer.effect(
       yield* sessions.patchMessageMetadata({
         sessionID,
         messageID,
-        summaryDiffs: msgDiffs,
+        summaryDiffs: msgDiffs.map(encodeStoredDiff),
       })
     })
 
@@ -240,28 +185,16 @@ export const layer = Layer.effect(
         const all = yield* sessions.messages({ sessionID: input.sessionID, agentID: "*" })
         const target = all.find((item) => item.info.id === input.messageID)
         if (!target || target.info.role !== "user") return []
-        const diffs =
-          target.info.summary?.diffs ??
-          (yield* computeDiff({
-            messages: all.filter(
-              (item) =>
-                item.info.id === input.messageID ||
-                (item.info.role === "assistant" && item.info.parentID === input.messageID),
-            ),
-          }))
-        return diffs.map((item) => ({ ...item, file: unquoteGitPath(item.file) }))
+        if (target.info.summary?.diffs) return target.info.summary.diffs.map(decodeStoredDiff)
+        return yield* computeDiff({
+          messages: all.filter(
+            (item) =>
+              item.info.id === input.messageID ||
+              (item.info.role === "assistant" && item.info.parentID === input.messageID),
+          ),
+        })
       }
-      const diffs = yield* storage
-        .read<Snapshot.FileDiff[]>(["session_diff", input.sessionID])
-        .pipe(Effect.catch(() => Effect.succeed([] as Snapshot.FileDiff[])))
-      const next = diffs.map((item) => {
-        const file = unquoteGitPath(item.file)
-        if (file === item.file) return item
-        return { ...item, file }
-      })
-      const changed = next.some((item, i) => item.file !== diffs[i]?.file)
-      if (changed) yield* storage.write(["session_diff", input.sessionID], next).pipe(Effect.ignore)
-      return next
+      return yield* sessions.diff(input.sessionID)
     })
 
     return Service.of({ summarize, diff, computeDiff })

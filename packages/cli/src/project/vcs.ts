@@ -1,5 +1,4 @@
 import { Effect, Layer, Context, Stream, Scope } from "effect"
-import { formatPatch, structuredPatch } from "diff"
 import path from "path"
 import { Bus } from "@/bus"
 import { BusEvent } from "@/bus/bus-event"
@@ -7,6 +6,7 @@ import { InstanceState } from "@/effect"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
 import { FileWatcher } from "@/file/watcher"
 import { Git } from "@/git"
+import { PATCH_DIFF_FLAGS, insertionPatch, splitDiffSections } from "@/snapshot/patch-text"
 import { Log } from "@/util"
 import z from "zod"
 
@@ -45,19 +45,30 @@ const files = Effect.fnUntraced(function* (
   list: Git.Item[],
   map: Map<string, { additions: number; deletions: number }>,
 ) {
-  const base = ref ? yield* git.prefix(cwd) : ""
-  const patch = (file: string, before: string, after: string) =>
-    formatPatch(structuredPatch(file, file, before, after, "", "", { context: Number.MAX_SAFE_INTEGER }))
+  const { worktree } = yield* InstanceState.context
+  // Working-tree patches come from git itself: computing them in JS is
+  // quadratic on large near-total rewrites (see snapshot/patch-text.ts).
+  const patchDiff =
+    ref && list.length ? yield* git.run(["diff", ...PATCH_DIFF_FLAGS, ref, "--", "."], { cwd }) : undefined
+  if (patchDiff && patchDiff.exitCode !== 0) {
+    log.warn("failed to generate working-tree patches", { cwd, ref, exitCode: patchDiff.exitCode })
+  }
+  const patches = patchDiff ? splitDiffSections(patchDiff.text()) : new Map<string, string>()
   const next = yield* Effect.forEach(
     list,
     (item) =>
       Effect.gen(function* () {
-        const before = item.status === "added" || !ref ? "" : yield* git.show(cwd, ref, item.file, base)
-        const after = item.status === "deleted" ? "" : yield* work(fs, cwd, item.file)
         const stat = map.get(item.file)
+        // The working-tree copy is only read for files that need a whole-file
+        // insertion patch or a line count from it; a modified file with a git
+        // patch and numstat never uses it.
+        const needsBody = item.status === "added" && (!stat || !patches.has(item.file))
+        // Git reports repository-relative paths even when cwd is a subdirectory.
+        const after = needsBody ? yield* work(fs, worktree, item.file) : ""
+        const before = item.status === "deleted" && !stat && ref ? yield* git.show(worktree, ref, item.file) : ""
         return {
           file: item.file,
-          patch: patch(item.file, before, after),
+          patch: patches.get(item.file) ?? (item.status === "added" ? insertionPatch(item.file, after) : ""),
           additions: stat?.additions ?? (item.status === "added" ? count(after) : 0),
           deletions: stat?.deletions ?? (item.status === "deleted" ? count(before) : 0),
           status: item.status,

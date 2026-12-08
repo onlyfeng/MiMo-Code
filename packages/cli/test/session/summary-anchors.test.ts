@@ -51,6 +51,7 @@ const snapshotStub = Layer.succeed(
 
 const env = Layer.mergeAll(
   SessionNs.defaultLayer,
+  Storage.defaultLayer,
   CrossSpawnSpawner.defaultLayer,
   SessionSummary.layer.pipe(
     Layer.provide(SessionNs.defaultLayer),
@@ -133,6 +134,37 @@ const turnDiffs = Effect.fnUntraced(function* (sessionID: SessionID, userID: Mes
 })
 
 describe("SessionSummary.summarize anchors and overlap", () => {
+  it.live(
+    "diff reads literal quotes in fresh paths and C-quoted paths in stored summaries exactly once",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        reset()
+        const sessions = yield* SessionNs.Service
+        const summary = yield* SessionSummary.Service
+        const storage = yield* Storage.Service
+        const session = yield* sessions.create({})
+        const sessionID = session.id
+        // The snapshot stub joins its anchors with ".." to make the file name.
+        const messageID = yield* seedTurn(sessionID, { now: Date.now() }, [[{ start: '"日\\t', finish: '本"' }]])
+        const file = '"日\\t..本"'
+        const row = { file, patch: "", additions: 1, deletions: 0 }
+        expect(yield* summary.diff({ sessionID, messageID })).toEqual([row])
+        yield* summary.summarize({ sessionID, messageID })
+        expect(yield* summary.diff({ sessionID, messageID })).toEqual([row])
+        expect(yield* summary.diff({ sessionID })).toEqual([row])
+        expect(yield* sessions.diff(sessionID)).toEqual([row])
+
+        const legacy = [{ ...row, file: String.raw`"\042name\042"` }]
+        yield* storage.write(["session_diff", sessionID], legacy)
+        yield* sessions.patchMessageMetadata({ sessionID, messageID, summaryDiffs: legacy })
+        expect(yield* summary.diff({ sessionID, messageID })).toEqual([{ ...row, file: '"name"' }])
+        expect(yield* summary.diff({ sessionID })).toEqual([{ ...row, file: '"name"' }])
+        expect(yield* summary.diff({ sessionID })).toEqual([{ ...row, file: '"name"' }])
+        expect(yield* storage.read(["session_diff", sessionID])).toEqual(legacy)
+      }),
+    ),
+  )
+
   it.live(
     "the session diff spans the main slice and the turn diff spans that turn's answers",
     provideTmpdirInstance(() =>

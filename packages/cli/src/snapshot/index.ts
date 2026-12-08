@@ -1,6 +1,5 @@
 import { Cause, Duration, Effect, Layer, Schedule, Semaphore, Context, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
-import { formatPatch, structuredPatch } from "diff"
 import path from "path"
 import z from "zod"
 import * as CrossSpawnSpawner from "@/effect/cross-spawn-spawner"
@@ -10,6 +9,7 @@ import { Hash } from "@mimo-ai/shared/util/hash"
 import { Config } from "../config"
 import { Global } from "../global"
 import { Log } from "../util"
+import { PATCH_DIFF_FLAGS, splitDiffSections } from "./patch-text"
 
 export const Patch = z.object({
   hash: z.string(),
@@ -44,7 +44,9 @@ const limit = 2 * 1024 * 1024
 export const PATCH_FILE_BYTES = 1024 * 1024
 export const PATCH_TOTAL_BYTES = 8 * 1024 * 1024
 const core = ["-c", "core.longpaths=true", "-c", "core.symlinks=true"]
-const cfg = ["-c", "core.autocrlf=false", ...core]
+// diff.relative=false rather than --no-relative: that flag needs git >= 2.28
+// and the host git is whatever the user has installed.
+const cfg = ["-c", "core.autocrlf=false", "-c", "diff.relative=false", ...core]
 const quote = [...cfg, "-c", "core.quotepath=false"]
 interface GitResult {
   readonly code: ChildProcessSpawner.ExitCode
@@ -131,7 +133,7 @@ export const layer: Layer.Layer<
           ),
         )
 
-        const ignore = Effect.fnUntraced(function* (files: string[]) {
+        const ignore = Effect.fnUntraced(function* (files: string[], cwd = state.directory) {
           if (!files.length) return new Set<string>()
           const check = yield* git(
             [
@@ -146,12 +148,17 @@ export const layer: Layer.Layer<
               "-z",
             ],
             {
-              cwd: state.directory,
-              stdin: feed(files),
+              cwd,
+              stdin: feed(files.map((file) => "./" + file)),
             },
           )
           if (check.code !== 0 && check.code !== 1) return new Set<string>()
-          return new Set(check.text.split("\0").filter(Boolean))
+          return new Set(
+            check.text
+              .split("\0")
+              .filter(Boolean)
+              .map((file) => file.slice(2)),
+          )
         })
 
         const drop = Effect.fnUntraced(function* (files: string[]) {
@@ -530,190 +537,57 @@ export const layer: Layer.Layer<
                 deletions: number
               }
 
-              type Ref = {
-                file: string
-                side: "before" | "after"
-                ref: string
-              }
-
-              const show = Effect.fnUntraced(function* (row: Row) {
-                if (row.binary) return ["", ""]
-                if (row.status === "added") {
-                  return [
-                    "",
-                    yield* git([...cfg, ...args(["show", `${to}:${row.file}`])]).pipe(Effect.map((item) => item.text)),
-                  ]
-                }
-                if (row.status === "deleted") {
-                  return [
-                    yield* git([...cfg, ...args(["show", `${from}:${row.file}`])]).pipe(
-                      Effect.map((item) => item.text),
-                    ),
-                    "",
-                  ]
-                }
-                return yield* Effect.all(
-                  [
-                    git([...cfg, ...args(["show", `${from}:${row.file}`])]).pipe(Effect.map((item) => item.text)),
-                    git([...cfg, ...args(["show", `${to}:${row.file}`])]).pipe(Effect.map((item) => item.text)),
-                  ],
-                  { concurrency: 2 },
-                )
-              })
-
-              const load = Effect.fnUntraced(
-                function* (rows: Row[]) {
-                  const refs = rows.flatMap((row) => {
-                    if (row.binary) return []
-                    if (row.status === "added")
-                      return [{ file: row.file, side: "after", ref: `${to}:${row.file}` } satisfies Ref]
-                    if (row.status === "deleted") {
-                      return [{ file: row.file, side: "before", ref: `${from}:${row.file}` } satisfies Ref]
-                    }
-                    return [
-                      { file: row.file, side: "before", ref: `${from}:${row.file}` } satisfies Ref,
-                      { file: row.file, side: "after", ref: `${to}:${row.file}` } satisfies Ref,
-                    ]
-                  })
-                  if (!refs.length) return new Map<string, { before: string; after: string }>()
-
-                  const proc = ChildProcess.make("git", [...cfg, ...args(["cat-file", "--batch"])], {
-                    cwd: state.directory,
-                    extendEnv: true,
-                    stdin: Stream.make(new TextEncoder().encode(refs.map((item) => item.ref).join("\n") + "\n")),
-                  })
-                  const handle = yield* spawner.spawn(proc)
-                  const [out, err] = yield* Effect.all(
-                    [Stream.mkUint8Array(handle.stdout), Stream.mkString(Stream.decodeText(handle.stderr))],
-                    { concurrency: 2 },
-                  )
-                  const code = yield* handle.exitCode
-                  if (code !== 0) {
-                    log.info("git cat-file --batch failed during snapshot diff, falling back to per-file git show", {
-                      stderr: err,
-                      refs: refs.length,
-                    })
-                    return
-                  }
-
-                  const fail = (msg: string, extra?: Record<string, string>) => {
-                    log.info(msg, { ...extra, refs: refs.length })
-                    return undefined
-                  }
-
-                  const map = new Map<string, { before: string; after: string }>()
-                  const dec = new TextDecoder()
-                  let i = 0
-                  for (const ref of refs) {
-                    let end = i
-                    while (end < out.length && out[end] !== 10) end += 1
-                    if (end >= out.length) {
-                      return fail(
-                        "git cat-file --batch returned a truncated header during snapshot diff, falling back to per-file git show",
-                      )
-                    }
-
-                    const head = dec.decode(out.slice(i, end))
-                    i = end + 1
-                    const hit = map.get(ref.file) ?? { before: "", after: "" }
-                    if (head.endsWith(" missing")) {
-                      map.set(ref.file, hit)
-                      continue
-                    }
-
-                    const match = head.match(/^[0-9a-f]+ blob (\d+)$/)
-                    if (!match) {
-                      return fail(
-                        "git cat-file --batch returned an unexpected header during snapshot diff, falling back to per-file git show",
-                        { head },
-                      )
-                    }
-
-                    const size = Number(match[1])
-                    if (!Number.isInteger(size) || size < 0 || i + size >= out.length || out[i + size] !== 10) {
-                      return fail(
-                        "git cat-file --batch returned truncated content during snapshot diff, falling back to per-file git show",
-                        { head },
-                      )
-                    }
-
-                    const text = dec.decode(out.slice(i, i + size))
-                    if (ref.side === "before") hit.before = text
-                    if (ref.side === "after") hit.after = text
-                    map.set(ref.file, hit)
-                    i += size + 1
-                  }
-
-                  if (i !== out.length) {
-                    return fail(
-                      "git cat-file --batch returned trailing data during snapshot diff, falling back to per-file git show",
-                    )
-                  }
-
-                  return map
-                },
-                Effect.scoped,
-                Effect.catch(() =>
-                  Effect.succeed<Map<string, { before: string; after: string }> | undefined>(undefined),
-                ),
-              )
-
-              // `git cat-file --batch-check` sizes for `<tree>:<path>` refs; undefined
-              // when the batch fails, which leaves every row patched as before.
-              const blobSizes = Effect.fnUntraced(
-                function* (refs: string[]) {
-                  const sizes = new Map<string, number>()
-                  if (!refs.length) return sizes
-                  const proc = ChildProcess.make("git", [...cfg, ...args(["cat-file", "--batch-check"])], {
-                    cwd: state.directory,
-                    extendEnv: true,
-                    stdin: Stream.make(new TextEncoder().encode(refs.join("\n") + "\n")),
-                  })
-                  const handle = yield* spawner.spawn(proc)
-                  const [out] = yield* Effect.all(
-                    [Stream.mkString(Stream.decodeText(handle.stdout)), Stream.mkString(Stream.decodeText(handle.stderr))],
-                    { concurrency: 2 },
-                  )
-                  if ((yield* handle.exitCode) !== 0) return undefined
-                  const lines = out.split("\n")
-                  for (const [index, ref] of refs.entries()) {
-                    const match = lines[index]?.match(/^[0-9a-f]+ blob (\d+)$/)
-                    if (match) sizes.set(ref, Number(match[1]))
-                  }
-                  return sizes
-                },
-                Effect.scoped,
-                Effect.catch(() => Effect.succeed<Map<string, number> | undefined>(undefined)),
-              )
-
-              const result: FileDiff[] = []
-              const status = new Map<string, "added" | "deleted" | "modified">()
-
-              const statuses = yield* git(
-                [...quote, ...args(["diff", "--no-ext-diff", "--name-status", "--no-renames", from, to, "--", "."])],
+              // Raw records carry status and both object IDs. Looking up sizes by ID
+              // keeps the cat-file protocol independent of tabs and newlines in paths.
+              const raw = yield* git(
+                [
+                  ...quote,
+                  ...args(["diff", "--no-ext-diff", "--no-renames", "--raw", "--no-abbrev", "-z", from, to, "--", "."]),
+                ],
                 { cwd: state.directory },
               )
-
-              for (const line of statuses.text.trim().split("\n")) {
-                if (!line) continue
-                const [code, file] = line.split("\t")
-                if (!code || !file) continue
-                status.set(file, code.startsWith("A") ? "added" : code.startsWith("D") ? "deleted" : "modified")
+              const entries = new Map<string, { status: Row["status"]; blobs: string[] }>()
+              const records = raw.text.split("\0")
+              for (let i = 0; i + 1 < records.length; i += 2) {
+                const [, , before, after, code] = records[i]!.split(" ")
+                if (!before || !after || !code) continue
+                entries.set(records[i + 1]!, {
+                  status: code === "A" ? "added" : code === "D" ? "deleted" : "modified",
+                  blobs: [before, after].filter((id) => !/^0+$/.test(id)),
+                })
               }
 
               const numstat = yield* git(
-                [...quote, ...args(["diff", "--no-ext-diff", "--no-renames", "--numstat", from, to, "--", "."])],
+                [
+                  ...quote,
+                  ...args([
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-renames",
+                    "--no-textconv",
+                    "--numstat",
+                    "-z",
+                    from,
+                    to,
+                    "--",
+                    ".",
+                  ]),
+                ],
                 {
                   cwd: state.directory,
                 },
               )
 
               const rows = numstat.text
-                .trim()
-                .split("\n")
+                .split("\0")
                 .filter(Boolean)
                 .flatMap((line) => {
-                  const [adds, dels, file] = line.split("\t")
+                  const a = line.indexOf("\t")
+                  const b = line.indexOf("\t", a + 1)
+                  if (a === -1 || b === -1) return []
+                  const adds = line.slice(0, a)
+                  const dels = line.slice(a + 1, b)
+                  const file = line.slice(b + 1)
                   if (!file) return []
                   const binary = adds === "-" && dels === "-"
                   const additions = binary ? 0 : parseInt(adds)
@@ -721,7 +595,7 @@ export const layer: Layer.Layer<
                   return [
                     {
                       file,
-                      status: status.get(file) ?? "modified",
+                      status: entries.get(file)?.status ?? "modified",
                       binary,
                       additions: Number.isFinite(additions) ? additions : 0,
                       deletions: Number.isFinite(deletions) ? deletions : 0,
@@ -730,68 +604,99 @@ export const layer: Layer.Layer<
                 })
 
               // Hide ignored-file removals from the user-facing diff output.
-              const ignored = yield* ignore(rows.map((r) => r.file))
+              const ignored = yield* ignore(
+                rows.map((r) => r.file),
+                state.worktree,
+              )
               if (ignored.size > 0) {
                 const filtered = rows.filter((r) => !ignored.has(r.file))
                 rows.length = 0
                 rows.push(...filtered)
               }
 
-              // Blob sizes decide which rows get a patch before any content is read.
-              const sized = rows.filter((row) => !row.binary)
-              const sizes = yield* blobSizes(
-                sized.flatMap((row) => [
-                  ...(row.status === "added" ? [] : [`${from}:${row.file}`]),
-                  ...(row.status === "deleted" ? [] : [`${to}:${row.file}`]),
-                ]),
-              )
-              const patched = new Set<string>()
-              let budget = PATCH_TOTAL_BYTES
-              for (const row of sized) {
-                const bytes = (sizes?.get(`${from}:${row.file}`) ?? 0) + (sizes?.get(`${to}:${row.file}`) ?? 0)
-                if (sizes && (bytes > PATCH_FILE_BYTES || bytes > budget)) continue
-                budget -= bytes
-                patched.add(row.file)
-              }
-              if (patched.size < sized.length) {
-                log.info("snapshot diff past its patch budget; rows without patches keep their counts", {
-                  rows: rows.length,
-                  patched: patched.size,
+              const candidates = rows.filter((row) => !row.binary)
+              const ids = new Set(candidates.flatMap((row) => entries.get(row.file)?.blobs ?? []))
+              const sizes = new Map<string, number>()
+              if (ids.size) {
+                const checked = yield* git([...cfg, ...args(["cat-file", "--batch-check"])], {
+                  cwd: state.worktree,
+                  stdin: Stream.make(enc.encode([...ids].join("\n") + "\n")),
                 })
-              }
-
-              const step = 100
-              const patch = (file: string, before: string, after: string) =>
-                formatPatch(structuredPatch(file, file, before, after, "", "", { context: Number.MAX_SAFE_INTEGER }))
-
-              for (let i = 0; i < rows.length; i += step) {
-                const run = rows.slice(i, i + step)
-                const text = yield* load(run.filter((row) => patched.has(row.file)))
-
-                for (const row of run) {
-                  if (!row.binary && !patched.has(row.file)) {
-                    result.push({
-                      file: row.file,
-                      patch: "",
-                      additions: row.additions,
-                      deletions: row.deletions,
-                      status: row.status,
-                    })
-                    continue
+                if (checked.code === 0) {
+                  for (const line of checked.text.split("\n")) {
+                    const match = line.match(/^([0-9a-f]+) blob (\d+)$/)
+                    if (match) sizes.set(match[1]!, Number(match[2]))
                   }
-                  const hit = text?.get(row.file) ?? { before: "", after: "" }
-                  const [before, after] = row.binary ? ["", ""] : text ? [hit.before, hit.after] : yield* show(row)
-                  result.push({
-                    file: row.file,
-                    patch: row.binary ? "" : patch(row.file, before, after),
-                    additions: row.additions,
-                    deletions: row.deletions,
-                    status: row.status,
-                  })
                 }
               }
 
-              return result
+              // Size lookup failure leaves the affected rows eligible, as before.
+              let budget = PATCH_TOTAL_BYTES
+              const eligible = candidates.filter((row) => {
+                const bytes = entries.get(row.file)?.blobs.reduce((sum, id) => sum + (sizes.get(id) ?? 0), 0) ?? 0
+                if (bytes > PATCH_FILE_BYTES || bytes > budget) return false
+                budget -= bytes
+                return true
+              })
+              if (eligible.length < candidates.length) {
+                log.info("snapshot diff past its patch budget; rows without patches keep their counts", {
+                  rows: rows.length,
+                  patched: eligible.length,
+                })
+              }
+
+              const patches = new Map<string, string>()
+              const patchBatch = Effect.fnUntraced(function* (files: string[], filter: string) {
+                const diff = yield* git(
+                  [
+                    ...quote,
+                    "--literal-pathspecs",
+                    ...args(["diff", ...PATCH_DIFF_FLAGS, `--diff-filter=${filter}`, from, to, "--", ...files]),
+                  ],
+                  { cwd: state.worktree },
+                )
+                if (diff.code !== 0)
+                  log.warn("failed to generate snapshot patches", {
+                    from,
+                    to,
+                    exitCode: diff.code,
+                    stderr: diff.stderr,
+                  })
+                for (const [file, patch] of splitDiffSections(diff.text)) patches.set(file, patch)
+              })
+
+              // A literal path can still select a whole directory on the opposite
+              // side of a file/directory replacement. Filtering by change kind
+              // keeps its children outside the patch workload for that file.
+              for (const [status, filter] of [
+                ["added", "A"],
+                ["deleted", "D"],
+                ["modified", "MT"],
+              ] as const) {
+                let batch: string[] = []
+                let argBytes = 0
+                for (const row of eligible) {
+                  if (row.status !== status) continue
+                  const bytes = Buffer.byteLength(row.file) + 3
+                  // Leave room for git's flags and quoting on Windows.
+                  if (batch.length && argBytes + bytes > 16_384) {
+                    yield* patchBatch(batch, filter)
+                    batch = []
+                    argBytes = 0
+                  }
+                  batch.push(row.file)
+                  argBytes += bytes
+                }
+                if (batch.length) yield* patchBatch(batch, filter)
+              }
+
+              return rows.map(({ file, status, additions, deletions }) => ({
+                file,
+                status,
+                additions,
+                deletions,
+                patch: patches.get(file) ?? "",
+              }))
             }),
           )
         })

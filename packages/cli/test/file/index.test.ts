@@ -861,6 +861,32 @@ describe("file/index Filesystem patterns", () => {
       })
     })
 
+    test.each([
+      { name: "current content", beforeSize: 8, afterSize: 200_001 },
+      { name: "combined content", beforeSize: 100_001, afterSize: 100_000 },
+    ])("returns the git diff without a structured patch for oversized $name", async ({ beforeSize, afterSize }) => {
+      await using tmp = await tmpdir({ git: true })
+      const file = path.join(tmp.path, "large.txt")
+      const before = "a".repeat(beforeSize)
+      const after = "b".repeat(afterSize)
+      await fs.writeFile(file, before)
+      await $`git add large.txt`.cwd(tmp.path).quiet()
+      await $`git commit -m "add tracked file"`.cwd(tmp.path).quiet()
+      await fs.writeFile(file, after)
+
+      await Instance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          const result = await read("large.txt")
+          expect(result.content).toBe(after)
+          expect(result.diff).toContain("diff --git a/large.txt b/large.txt")
+          expect(result.diff).toContain(`-${before}`)
+          expect(result.diff).toContain(`+${after}`)
+          expect(result.patch).toBeUndefined()
+        },
+      })
+    })
+
     test("returns diff for staged changes", async () => {
       await using tmp = await tmpdir({ git: true })
       const filepath = path.join(tmp.path, "staged.txt")
