@@ -33,7 +33,7 @@ export const SkillSearchTool = Tool.define(
     return (compact) => Effect.succeed({
       control: BuiltinSkillSearch,
       description: compact
-        ? "Search full skill descriptions by task or exact name. Use preview: true to check triggers and exclusions without loading. Otherwise strong matches auto-load."
+        ? "Search by task or name. Use preview: true to check triggers and exclusions without loading. To load a match, search its exact skill_id without preview. Strong matches auto-load."
         : [
             "Search the available skills using exact ID/name/alias matching and BM25 relevance.",
             "Include: action, input, desired output, and audience. Omit dimensions the user did not provide.",
@@ -58,7 +58,7 @@ export const SkillSearchTool = Tool.define(
           const search = Effect.fnUntraced(function* () {
             const available = yield* skill.modelInvocable({ ...agent, permission })
             // An exact catalog name identifies one manifest even if another skill claims the same alias.
-            const named = compact && params.preview ? available.find((item) => item.name === params.query.trim()) : undefined
+            const named = compact ? available.find((item) => item.name === params.query.trim()) : undefined
             return searchSkills(params.query, named ? [named] : available)
           })
           let results = yield* search()
@@ -80,6 +80,10 @@ export const SkillSearchTool = Tool.define(
               : undefined
           const payload = {
             status: "matched",
+            ...(compact && !loaded && {
+              next_action:
+                "If a candidate fits the task and its invocation requirements, search its exact skill_id without preview to load its full instructions before following its workflow.",
+            }),
             results: loaded || !compact
               ? results
               : results.map((hit) => ({

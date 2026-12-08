@@ -388,6 +388,7 @@ describe("skill command with additional mentions", () => {
           if (mode === "codex") {
             expect(tools).toContain("skill_search(input:")
             expect(tools).toContain("Use preview: true to check triggers and exclusions without loading")
+            expect(tools).toContain("To load a match, search its exact skill_id without preview. Strong matches auto-load.")
             expect(usersOf(request)).toContain("- report-example — ")
             expect(usersOf(request)).toContain(prefix + "ambercheck")
           } else {

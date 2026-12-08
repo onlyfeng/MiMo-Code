@@ -385,4 +385,11 @@ description: ${description}
     }
   })
 
+  test.each(["default", "codex"] as const)("explains skill preview and loading in compact %s mode", (harness) => {
+    const model = ProviderTest.model()
+    const compact = SystemPrompt.provider(model, harness, true)[0]
+    expect(compact).toContain("Preview returns descriptions only.")
+    expect(compact).toContain("load its full instructions before following its workflow")
+    expect(SystemPrompt.provider(model, harness)[0]).not.toContain("Preview returns descriptions only.")
+  })
 })
