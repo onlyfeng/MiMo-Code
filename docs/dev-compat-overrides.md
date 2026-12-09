@@ -653,6 +653,8 @@ unchanged until a user sets them.
 
 ## DC-ACTOR-002 — explicit subagent model variant
 
+- 2026-12-09 update. Spawn variant precedence runs through `SessionModelSelection.spawnVariant`. Prompt `resolve` stays context-free and still stores an unknown explicit variant as given. The actor tool resolves the child model, then asks `spawnVariant` for the explicit, agent, and parent order.
+
 - 2026-12-04 update. The Actor model-selection policy lives in the shared launch guidance. The compat discovery result keeps each model's variant list and names the JSON `variant` selector alongside the upstream caveat about configured candidates. The launch example uses an explicit user request.
 
 - Status: active
@@ -695,13 +697,15 @@ unchanged until a user sets them.
 - Boundaries: no variant inside `model`, no
   workflow `agent()` or session-tool peer selector, and no resume override. The
   prompt-side fallback is unchanged and still resolves the agent's group without
-  provider context for every other caller; the actor path no longer depends on
-  it, because it adopts the agent's configured variant itself after resolving
-  that group provider-aware.
-- Source surfaces: `packages/cli/src/tool/actor.ts`,
+  provider context for every other caller. The actor path no longer depends on
+  it: `spawnVariant` resolves that group with the caller's provider and adopts
+  the configured variant when the child lands on that model.
+- Source surfaces: `packages/cli/src/session/model-selection.ts` (`spawnVariant`),
+  `packages/cli/src/tool/actor.ts`,
   `packages/cli/src/tool/actor.txt`, and
   `packages/cli/src/actor/spawn.ts`.
-- Test surfaces: `packages/cli/test/tool/actor.test.ts`,
+- Test surfaces: `packages/cli/test/session/spawn-variant.test.ts`,
+  `packages/cli/test/tool/actor.test.ts`,
   `packages/cli/test/tool/actor-models.test.ts`,
   `packages/cli/test/tool/actor-variant-guidance.test.ts`,
   `packages/cli/test/actor/spawn.test.ts`, and
@@ -837,9 +841,11 @@ route eligibility, permissions, result validation and retry behavior.
     blocks and pre-output timeouts mark `search`; 4xx naming
     `encrypted_content`/`search_result` mark `replay`; in-band
     `web_search_tool_result_error`/`tool-error` mark `search`. 401/402/429,
-    quota and auth errors never mark. A pre-output failure is resent once at
-    once (outside the retry budget, ahead of MaxMode's early return); later
-    failures reach the processor's existing retry with native already off.
+    quota and auth errors never mark. A pre-output failure is resent once,
+    on the same one-shot gate as assistant-prefill repair and outside the
+    retry budget, ahead of MaxMode's early return. A later failure stays an
+    in-band event, so it does not enter that budget, and reaches the
+    processor's existing retry with native already off.
   - Replay: provider-executed `web_search` call/result pairs are rewritten as
     assistant text (query, titles, URLs, no encrypted content) unless the
     request carries native search, the route replays natively and is not
