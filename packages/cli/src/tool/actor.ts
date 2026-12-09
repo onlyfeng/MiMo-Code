@@ -14,6 +14,7 @@ import { Agent } from "../agent/agent"
 import { Provider } from "../provider"
 import { sortVisionModels } from "../provider/provider"
 import type { SessionPrompt } from "../session/prompt"
+import { SessionModelSelection } from "../session/model-selection"
 import { Config } from "../config"
 import { ActorRegistry } from "@/actor/registry"
 import { ActorRecoveryTarget } from "@/actor/recovery-target"
@@ -868,57 +869,19 @@ export const ActorTool = Tool.define(
               modelID: msg.info.modelID,
               providerID: msg.info.providerID,
             })
-        // The agent's configured variant applies when the child ends up on the agent's own
-        // configured model. `createUserMessage` decides that by resolving the agent's model
-        // ref WITHOUT provider context, so a group member picked for the caller's provider
-        // looks like a different model there and silently loses the variant. Decide it here
-        // by comparing provider-aware resolved identities, which also holds when the call
-        // names that same model itself — as the agent's own group ref, or as a literal.
-        const agentModel =
-          op.variant || !next.variant
-            ? undefined
-            : next.modelRef
-              ? yield* provider
-                  .resolveModelRef(next.modelRef, msg.info.providerID)
-                  .pipe(Effect.map((m) => ({ modelID: m.id, providerID: m.providerID })))
-              : next.model
-        const inherited =
-          agentModel && agentModel.providerID === model.providerID && agentModel.modelID === model.modelID
-            ? next.variant
-            : undefined
-        // Validate before admission so a wrong variant never starts a child at a
-        // different cost or quality than the caller asked for. Own keys only: the
-        // provider has already merged configured variants and removed disabled ones.
-        const variants =
-          op.variant || inherited
-            ? Object.keys((resolved ?? (yield* provider.getModel(model.providerID, model.modelID))).variants ?? {})
-            : []
-        if (op.variant && !variants.includes(op.variant))
-          return yield* Effect.fail(
-            new RecoverableError(
-              variants.length > 0
-                ? `Model "${model.providerID}/${model.modelID}" has no variant "${op.variant}". Valid variants: ${variants.join(", ")}. Pass one of these, or omit variant to use the default.`
-                : `Model "${model.providerID}/${model.modelID}" defines no variants, so variant "${op.variant}" cannot apply. Omit variant, or choose a model that lists variants in \`actor models\`.`,
-            ),
-          )
-        // An unsupported configured variant is dropped rather than failing the call: the
-        // agent's config is not this call's request, and the prompt-side fallback ignores
-        // an undefined variant the same way.
-        let variant = op.variant ?? (inherited && variants.includes(inherited) ? inherited : undefined)
-        // DC-ACTOR-002 keeps explicit and agent-owned choices ahead of the shared
-        // parent fallback, including when a model selector resolves to the agent's model.
-        // An unsupported agent choice stays unset, as before.
-        const parentVariant = !op.variant && !inherited ? msg.info.variant : undefined
-        if (parentVariant) {
-          const sameModel = model.providerID === msg.info.providerID && model.modelID === msg.info.modelID
-          if (sameModel) variant = parentVariant
-          else {
-            const target = resolved ?? (yield* provider
-              .getModel(model.providerID, model.modelID)
-              .pipe(Effect.catchDefect(() => Effect.succeed(undefined))))
-            if (target?.variants && Object.hasOwn(target.variants, parentVariant)) variant = parentVariant
-          }
-        }
+        // DC-ACTOR-002. Prompt resolution stays context-free. The spawn decision,
+        // including the provider-aware agent model, lives in spawnVariant.
+        const variant = yield* SessionModelSelection.spawnVariant(provider, {
+          model,
+          resolved,
+          explicit: op.variant,
+          agent: next,
+          contextProviderID: msg.info.providerID,
+          parentVariant: msg.info.variant,
+          parentModel: { providerID: msg.info.providerID, modelID: msg.info.modelID },
+        }).pipe(
+          Effect.mapError((error) => new RecoverableError(SessionModelSelection.unknownVariantMessage(error))),
+        )
         const selection = variant ? { model, variant } : { model }
 
         const forkContext: ForkContext | undefined = yield* (op.context === "full"

@@ -959,14 +959,16 @@ const live: Layer.Layer<
     })
 
     const stream: Interface["stream"] = (input) => {
-      // DC-WEBSEARCH-001: whether the latest attempt carried native search, whether
-      // it produced output, and whether this call already spent its one-shot
-      // native fallback resend.
-      const nativeState = { active: false, output: false, retried: false }
+      // DC-WEBSEARCH-001: whether the latest attempt carried native search and
+      // whether it produced output. The one-shot resend is `once.native`, threaded
+      // with the assistant-prefill repair so a second failure stays outside
+      // SessionRetry and MaxMode.
+      const nativeState = { active: false, output: false }
+      type Once = { prefill: boolean; native: boolean }
       // Build the scoped stream for one attempt. `dropAssistantPrefill` forces
       // run() to hard-prune the trailing assistant prefill before send — used only
       // by the reactive one-shot retry below.
-      const attempt = (dropAssistantPrefill: boolean, allowRequestRetry: boolean) =>
+      const attempt = (dropAssistantPrefill: boolean, allowRequestRetry: boolean, once: Once) =>
         Stream.scoped(
           Stream.unwrap(
             Effect.gen(function* () {
@@ -1003,7 +1005,7 @@ const live: Layer.Layer<
                           if (failure) {
                             NativeWebSearch.mark(input.sessionID, input.model, failure.kind, failure.reason)
                             // Before output the request is resent at once without the failed part.
-                            if (!hasProviderOutput && !nativeState.retried) return yield* Effect.fail(event.error)
+                            if (!hasProviderOutput && !once.native) return yield* Effect.fail(event.error)
                           }
                         }
                       }
@@ -1044,26 +1046,29 @@ const live: Layer.Layer<
           const retryRequest = (
             source: Stream.Stream<Event, unknown, never>,
             retryCount: number,
-            startedAt?: number,
-            prefillRepaired = false,
+            startedAt: number | undefined,
+            once: Once,
           ): Stream.Stream<Event, unknown, never> =>
             source.pipe(
               Stream.catchCause((primaryCause) => {
                 const primaryError = inheritHostError(Cause.squash(primaryCause), { providerID: input.model.providerID })
                 const normalized = MessageV2.fromLiveError(primaryError, { providerID: input.model.providerID, allow404Retry: ProviderError.allowsModelNotFoundRetry(input.model) })
                 if (!normalized.data.hostCode && ProviderTransform.isAssistantPrefillRejection(primaryError)) {
-                  if (prefillRepaired) return Stream.failCause(primaryCause)
-                  return retryRequest(attempt(true, true), retryCount, startedAt, true)
+                  if (once.prefill) return Stream.failCause(primaryCause)
+                  const repaired = { ...once, prefill: true }
+                  return retryRequest(attempt(true, true, repaired), retryCount, startedAt, repaired)
                 }
                 // DC-WEBSEARCH-001: a native-search failure before any output is
-                // resent once at once; the recorded failure removes native search or
-                // replays earlier searches as text. Outside the retry budget, and
-                // ahead of MaxMode's own ladder, like the prefill backstop above.
-                if (nativeState.active && !nativeState.output && !nativeState.retried) {
+                // resent once, on the same one-shot gate as the prefill repair.
+                // The recorded failure removes native search or replays earlier
+                // searches as text. Outside the retry budget, and ahead of
+                // MaxMode's own ladder. A second failure is not failed out of the
+                // stream, so it does not enter this budget.
+                if (!once.native && nativeState.active && !nativeState.output) {
                   const failure = NativeWebSearch.classifyError(primaryError, { beforeOutput: true, nativeActive: true })
                   if (failure) {
-                    nativeState.retried = true
                     NativeWebSearch.mark(input.sessionID, input.model, failure.kind, failure.reason)
+                    const repaired = { ...once, native: true }
                     return Stream.unwrap(
                       Effect.gen(function* () {
                         if (!input.ephemeral && (!input.agentID || input.agentID === "main") && input.onRetryStatus)
@@ -1077,7 +1082,7 @@ const live: Layer.Layer<
                               scope: "request",
                             })
                             .pipe(Effect.ignore)
-                        return retryRequest(attempt(false, true), retryCount, startedAt, prefillRepaired)
+                        return retryRequest(attempt(false, true, repaired), retryCount, startedAt, repaired)
                       }),
                     )
                   }
@@ -1146,12 +1151,15 @@ const live: Layer.Layer<
                           hostCode: decision.hostCode,
                         })
                     yield* Effect.sleep(Duration.millis(wait))
-                    return retryRequest(attempt(false, true), nextAttempt, deadlineStart)
+                    // A budget retry may repair prefill again. A spent native shot stays spent.
+                    const nextOnce = { prefill: false, native: once.native }
+                    return retryRequest(attempt(false, true, nextOnce), nextAttempt, deadlineStart, nextOnce)
                   }),
                 )
               }),
             )
-          return retryRequest(attempt(false, true), 0)
+          const once = { prefill: false, native: false }
+          return retryRequest(attempt(false, true, once), 0, undefined, once)
         }),
       )
     }
