@@ -34,4 +34,84 @@ export const resolve = Effect.fn("SessionModelSelection.resolve")(function* (
   return { providerID, modelID, variant: candidate && full?.variants?.[candidate] ? candidate : undefined }
 })
 
+// Subagent launch uses this instead of `resolve`. Prompt selection stays
+// context-free: a group ref there is not resolved with the caller's provider,
+// and an unknown explicit variant is stored as given. Spawn selection resolves
+// the agent's model with that provider, rejects an explicit variant that is not
+// an own key, keeps a configured variant only on that resolved model, and then
+// takes the parent variant as-is on the same model or only when another model
+// lists it. A configured variant the model does not list blocks the parent.
+export class UnknownVariantError {
+  readonly _tag = "UnknownVariantError"
+  constructor(
+    readonly providerID: ProviderID,
+    readonly modelID: ModelID,
+    readonly variant: string,
+    readonly variants: readonly string[],
+  ) {}
+}
+
+export function unknownVariantMessage(error: UnknownVariantError) {
+  const name = `${error.providerID}/${error.modelID}`
+  return error.variants.length > 0
+    ? `Model "${name}" has no variant "${error.variant}". Valid variants: ${error.variants.join(", ")}. Pass one of these, or omit variant to use the default.`
+    : `Model "${name}" defines no variants, so variant "${error.variant}" cannot apply. Omit variant, or choose a model that lists variants in \`actor models\`.`
+}
+
+const variantKeys = (model: { variants?: Readonly<Record<string, unknown>> } | undefined) =>
+  Object.keys(model?.variants ?? {})
+
+export const spawnVariant = Effect.fn("SessionModelSelection.spawnVariant")(function* (
+  provider: Pick<Provider.Interface, "getModel" | "resolveModelRef">,
+  input: {
+    model: { providerID: ProviderID; modelID: ModelID }
+    resolved?: Provider.Model
+    explicit?: string
+    agent: Pick<Agent.Info, "model" | "modelRef" | "variant">
+    contextProviderID: ProviderID
+    parentVariant?: string
+    parentModel: { providerID: ProviderID; modelID: ModelID }
+  },
+) {
+  const listed = () =>
+    input.resolved
+      ? Effect.succeed(input.resolved)
+      : provider.getModel(input.model.providerID, input.model.modelID).pipe(Effect.catchDefect(() => Effect.succeed(undefined)))
+
+  if (input.explicit) {
+    const keys = variantKeys(yield* listed())
+    if (!keys.includes(input.explicit)) {
+      return yield* Effect.fail(
+        new UnknownVariantError(input.model.providerID, input.model.modelID, input.explicit, keys),
+      )
+    }
+    return input.explicit
+  }
+
+  if (input.agent.variant) {
+    const agentVariant = input.agent.variant
+    const agentModel = input.agent.modelRef
+      ? yield* provider.resolveModelRef(input.agent.modelRef, input.contextProviderID).pipe(
+          Effect.map((model) => ({ providerID: model.providerID, modelID: model.id })),
+        )
+      : input.agent.model
+    if (agentModel?.providerID === input.model.providerID && agentModel.modelID === input.model.modelID) {
+      const keys = variantKeys(yield* listed())
+      return keys.includes(agentVariant) ? agentVariant : undefined
+    }
+  }
+
+  if (!input.parentVariant) return undefined
+  if (
+    input.parentModel.providerID === input.model.providerID &&
+    input.parentModel.modelID === input.model.modelID
+  ) {
+    return input.parentVariant
+  }
+  const parentModel = yield* listed()
+  return parentModel?.variants && Object.hasOwn(parentModel.variants, input.parentVariant)
+    ? input.parentVariant
+    : undefined
+})
+
 export * as SessionModelSelection from "./model-selection"
