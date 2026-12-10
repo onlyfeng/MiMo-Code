@@ -17,14 +17,14 @@ This record covers both this registry and
 
 - Status: active
 - Canonical owner: fork `main`; inherited unchanged by `dev/compat`
-- Last reviewed: 2026-12-08
-- Upstream: `f53b01fd5761cc6ea2e03efad9145e324e398c9f`
-- Prior reviewed upstream: `08a2313edb71171d2a3c2aba4ecd3286b1ebb372` (2026-12-04)
-- Review completion: C01–C04 adopt upstream #2902 across snapshot, VCS, file reads and historical diff paths. FC-048 keeps snapshot budgets, anchors and queuing. FC-007 records worktree-relative reads for VCS subdirectory queries. [Synchronization record](upstream-sync-2026-12-08-f53b01fd.md).
-- Main behavior (runtime/tests): `16024b041b65050e9534f4739d767e584a179f7b` (synchronization merge)
-- Inherited compat behavior: `5cf13b487259696025060388c3310a41991aa544` (propagation merge)
-- Bundled guidance content: `4bde16cd18bff0ddb5ac35cf2531e6459461e6e2` (dream and distill auto-runs documented as off by default; fork guidance retained).
-- Prior fork `main` tip is `2218ad7e087d8d4455d1667f824743c1024b3308`. Prior fork `dev/compat` tip is `754effbe9a2ebaf949be08512a3c4d4758ddd518`.
+- Last reviewed: 2026-12-10
+- Upstream: `044040f973cdcfbc0dc56ca89e68e1930e305ddc`
+- Prior reviewed upstream: `f53b01fd5761cc6ea2e03efad9145e324e398c9f` ([2026-12-08 record](upstream-sync-2026-12-08-f53b01fd.md))
+- Review completion: C01–C03 cover the Python toolchain, localized discovery and Office workspace setup in upstream #2907. FC-011 adapts the DOCX project-lock example. [Synchronization record](upstream-sync-2026-12-10-044040f9.md).
+- Main behavior (runtime/tests): `771f8f56993e47a822b7498a002723231a9f4994`
+- Inherited compat behavior: `34cc762b01991b7596cf45381ea4ac2954d87075`
+- Bundled guidance content: `771f8f56993e47a822b7498a002723231a9f4994` (Python, DOCX and PPTX skills).
+- Prior fork `main` tip is `e7562e55492b963ca0b03ad3ec26570dc69a3733`. Prior fork `dev/compat` tip is `59354a24325209a6e693bac79c7d06fef3ab2b6a`.
 - Complete code-difference audit: [2026-09-15 implementation closure](fork-difference-closure-2026-09-15.md), with fixed Git trees, per-file ownership, completed F01–F11 decisions and retained boundaries.
 - Original audit baseline: [2026-09-15 findings](fork-difference-audit-2026-09-15.md); its 529 file pairs, source snapshots and pre-implementation findings remain historical.
 - History: [fork-registry-history.md](fork-registry-history.md)
@@ -38,7 +38,7 @@ entry names its own evidence, and the next synchronization reviews it. The
 selected released capability audit is recorded in
 [the model API review](released-model-api-review-2026-09-08.md).
 
-Latest reviewed synchronization covers Git patch generation and paths (C01–C04, N=4). [Synchronization record](upstream-sync-2026-12-08-f53b01fd.md).
+Latest reviewed synchronization covers three Python and Office skill changes. [Synchronization record](upstream-sync-2026-12-10-044040f9.md).
 
 Path note: living registry entries use the `packages/cli/` and `packages/sdk/` layout from the 2026-10-02 synchronization, including inside older dated bullets; dated synchronization records keep the paths of their time.
 
