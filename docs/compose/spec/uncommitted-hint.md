@@ -46,13 +46,13 @@ identity, or anti-loop rules — those belong in the engine.
 
 ### Contracts
 
-1. **Config gate (engine schema)**
-   `experimental.uncommitted_hint.enabled`
-   - Effective on only when `enabled === true`.
-   - Missing key / non-true / **malformed live JSON** → off (no git probe required; malformed live must not revive cached on).
-   - Live `MIMOCODE_CONFIG_CONTENT` with an explicit key (including `false`) wins for `enabled`.
-   - Live env present, JSON valid, key absent → cached/file config still applies.
-   - Hosts (Desktop Lab) always write explicit `true`/`false`, never delete the key.
+1. **Config gate (engine schema)**  
+   `experimental.uncommitted_hint.enabled`  
+   - Effective on only when `enabled === true`.  
+   - Missing key / non-true / **malformed live JSON** → off (no git probe required; malformed live must not revive cached on).  
+   - Live `MIMOCODE_CONFIG_CONTENT` with an explicit key (including `false`) wins for `enabled`.  
+   - Live env present, JSON valid, key absent → cached/file config still applies.  
+   - Hosts (Desktop Lab) always write explicit `true`/`false`, never delete the key.  
    - **No** `max_consecutive`. **No** session-once hard cap.
 
 2. **When inject is allowed** (every completed **main** turn, `firePostSession`):
@@ -73,38 +73,38 @@ identity, or anti-loop rules — those belong in the engine.
    dirty user turn may inject again. Hook/spawn/undefined never inject, even if
    dirty — that is the only hard anti-loop rule.
 
-3. **Inject identity**
-   - Synthetic user message on the same session.
-   - Follow-up reminder turn runs `runLoop(..., "hook")`.
-   - Body = `UNCOMMITTED_HINT_PROMPT` + `git status --porcelain` (keep leading XY).
+3. **Inject identity**  
+   - Synthetic user message on the same session.  
+   - Follow-up reminder turn runs `runLoop(..., "hook")`.  
+   - Body = `UNCOMMITTED_HINT_PROMPT` + `git status --porcelain` (keep leading XY).  
    - Prompt guides **.gitignore first**, then stage + descriptive commit; does
-     **not** force commit; forbids committing secrets / ignored paths.
-   - Inherit triggering turn `agent` / `model` / `model.variant` (not a top-level `variant`).
+     **not** force commit; forbids committing secrets / ignored paths.  
+   - Inherit triggering turn `agent` / `model` / `model.variant` (not a top-level `variant`).  
    - Missing `finalAsst.agent` → do not inject (no defaultAgent fallback).
 
-4. **Git probe**
+4. **Git probe**  
    `git status --porcelain` in the session directory, **2s** timeout
    (`UNCOMMITTED_HINT_GIT_TIMEOUT_MS`). Hung/failed probe → fail-closed (no inject).
    Post-delay reprobe clean → skip · `cleaned` + diagnostic counter reset.
 
-5. **Lifecycle / cancel**
-   - Delayed follow-up (~400ms) + claim via `state.start`.
-   - Diagnostic `recordHintOutcome` books at inject fact; does **not** gate re-hint.
-   - `openMainHintToken` cancels any prior main token before replace; records session workspace directory.
-   - `cancelPendingHints` is session-wide (current token + all pending handles).
-   - Late aborts log `cancelled` / `disabled_after_delay` / `cleaned`.
+5. **Lifecycle / cancel**  
+   - Delayed follow-up (~400ms) + claim via `state.start`.  
+   - Diagnostic `recordHintOutcome` books at inject fact; does **not** gate re-hint.  
+   - `openMainHintToken` cancels any prior main token before replace; records session workspace directory.  
+   - `cancelPendingHints` is session-wide (current token + all pending handles).  
+   - Late aborts log `cancelled` / `disabled_after_delay` / `cleaned`.  
    - Session delete: `clearAllHintStateForSession` — cancel token, clear pending
-     handles, reset count, **and drop the directory-index row**.
+     handles, reset count, **and drop the directory-index row**.  
    - Instance dispose: `beginHintStateDisposeForDirectory` + finisher — cancel
      only tokens captured at begin; orphan directory-index rows are removed only
-     when no replacement main token exists for that session.
+     when no replacement main token exists for that session.  
    - Only main user-turn runLoop opens the main hint token.
 
-6. **Decision logs**
+6. **Decision logs**  
    WARN-level structured fields: `decision`, `reason`, `enabled`, `turnSource`,
    `dirty` under service `session.prompt` + marker `uncommitted-hint`.
 
-7. **Host surface (out of engine policy)**
+7. **Host surface (out of engine policy)**  
    Desktop Lab / TUI / any host: toggle only maps to engine config key.
    Synthetic parts do not enter host chat bubbles (host-side parse concern).
    **Internal automation** calling `prompt()` must pass explicit `source:"hook"`
