@@ -1,4 +1,3 @@
-import { normalizeRetryPart } from "./retry-record"
 import { fileURLToPath } from "node:url"
 import { BusEvent } from "@/bus/bus-event"
 import { SessionID, MessageID, PartID } from "./schema"
@@ -457,8 +456,6 @@ export const RetryPart = PartBase.extend({
   ref: "RetryPart",
 })
 export type RetryPart = z.infer<typeof RetryPart>
-
-export { normalizeRetryPart } from "./retry-record"
 
 export const StepStartPart = PartBase.extend({
   type: z.literal("step-start"),
@@ -942,7 +939,7 @@ const info = (row: typeof MessageTable.$inferSelect) =>
   }) as Info
 
 const part = (row: typeof PartTable.$inferSelect) =>
-  normalizeRetryPart({
+  ({
     ...row.data,
     id: row.id,
     sessionID: row.session_id,
@@ -983,34 +980,6 @@ export function promoteComposeProtocolFirst(parts: Part[]): Part[] {
   return parts
 }
 
-// Image attachment envelopes persisted before upstream #2867 end with a
-// "## My request:" divider and were spliced ahead of the user body under a
-// larger part ID. Part identities stay unchanged; after DB ordering, restore
-// only that legacy envelope before the genuine user body, including
-// caller-supplied non-monotonic IDs. The current closed <system-reminder> form
-// is appended and keeps its persisted order.
-const LEGACY_IMAGE_ENVELOPE_TAIL = "## My request:"
-
-function orderUserParts(parts: Part[]) {
-  const envelope = parts.findIndex(
-    (part) =>
-      part.type === "text" &&
-      part.synthetic === true &&
-      !part.ignored &&
-      part.metadata?.userImageAttachment === true &&
-      part.text.endsWith(LEGACY_IMAGE_ENVELOPE_TAIL),
-  )
-  const anchor = parts.findIndex(
-    (part) =>
-      !("synthetic" in part && part.synthetic) && (part.type === "file" || (part.type === "text" && !part.ignored)),
-  )
-  if (envelope >= 0 && anchor >= 0 && envelope > anchor) {
-    const [part] = parts.splice(envelope, 1)
-    parts.splice(anchor, 0, part!)
-  }
-  return promoteComposeProtocolFirst(parts)
-}
-
 const older = (row: Cursor) =>
   or(lt(MessageTable.time_created, row.time), and(eq(MessageTable.time_created, row.time), lt(MessageTable.id, row.id)))
 
@@ -1036,7 +1005,7 @@ function hydrate(rows: (typeof MessageTable.$inferSelect)[]) {
 
   return rows.map((row) => ({
     info: info(row),
-    parts: orderUserParts(partByMessage.get(row.id) ?? []),
+    parts: promoteComposeProtocolFirst(partByMessage.get(row.id) ?? []),
   }))
 }
 
@@ -1749,7 +1718,17 @@ export function parts(message_id: MessageID) {
   const rows = Database.use((db) =>
     db.select().from(PartTable).where(eq(PartTable.message_id, message_id)).orderBy(PartTable.id).all(),
   )
-  return orderUserParts(rows.map(part))
+  return promoteComposeProtocolFirst(
+    rows.map(
+      (row) =>
+        ({
+          ...row.data,
+          id: row.id,
+          sessionID: row.session_id,
+          messageID: row.message_id,
+        }) as Part,
+    ),
+  )
 }
 
 export function get(input: { sessionID: SessionID; messageID: MessageID }): WithParts {

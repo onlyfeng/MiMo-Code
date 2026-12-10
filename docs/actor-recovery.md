@@ -46,7 +46,7 @@ main、已明确取消的 actor，以及已经释放上下文的 ephemeral actor
 公开 session recovery/resume HTTP 接口默认面向 main，也可通过 `agentID` 选择仍符合
 上述约束的 actor；调用方式见 [actor 恢复 API](actor-recovery-api.md)。接口不允许
 `task_id` 替换持久化任务，也不增加 `resumeBackground`。这项融合不表示整个
-[实例代迁移计划](superpowers/plans/2026-08-19-instance-generation-retirement.md)已经完成。
+实例代迁移计划已经完成；该计划的设计文档已从文档树移除，可在 git 历史中查阅。
 
 约束登记见 [FC-001](fork-capabilities.md#fc-001--linearized-actor-generations-and-persistent-peer-lifecycle)
 和 [FD-009](upstream-deviations.md#fd-009--frozen-context-capture-fails-closed-before-actor-execution)。

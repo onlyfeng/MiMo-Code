@@ -1,14 +1,12 @@
 import { Effect } from "effect"
 import * as path from "path"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
-import { resolveCurrentSessionPath } from "@/session/memory-path-template"
 import { SessionCwd } from "./session-cwd"
 import type * as Tool from "./tool"
 
 /** Resolves a tool's `file_path` against the session cwd, as every read-family tool does. */
 export function resolveFilePath(filePath: string, ctx: Tool.Context) {
-  const resolved = resolveCurrentSessionPath(filePath, ctx.sessionID)
-  const filepath = path.isAbsolute(resolved) ? resolved : path.resolve(SessionCwd.get(ctx.sessionID), resolved)
+  const filepath = path.isAbsolute(filePath) ? filePath : path.resolve(SessionCwd.get(ctx.sessionID), filePath)
   return process.platform === "win32" ? AppFileSystem.normalizePath(filepath) : filepath
 }
 

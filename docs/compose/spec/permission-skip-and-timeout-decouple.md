@@ -11,7 +11,7 @@ source: https://github.com/XiaomiMiMo/MiMo-Code/pull/2151
 
 **What was built** — Split the monolithic `skipAll` boolean into two orthogonal runtime flags: `skipAll` (auto-allow normal permission asks) and `permissionAskTimeoutMs` (timeout for all human-confirmation asks). Added `/permission-timeout` TUI slash command with a modal selector (Never/30s/1min/2min/5min/10min), server API endpoints, and full i18n coverage across 7 languages.
 
-**Verification** — All 150 permission tests pass (`bun test test/permission/` from `packages/cli`). 10 new tests cover: positive-integer env var validation, independent timeout (skip-all off), timeout on normal asks, null timeout (no timeout), and the skip-all+timeout combination.
+**Verification** — All 147 permission tests pass (`bun test test/permission/` from `packages/cli`). 5 new tests cover: env var compat, independent timeout (skip-all off), timeout on normal asks, null timeout (no timeout), skip-all+timeout combination.
 
 **Journey log** — SDK regeneration (`./packages/sdk/js/script/build.ts`) is required when adding new server API endpoints; stale toast messages referencing old coupled behavior were found during review and fixed.
 
@@ -92,8 +92,8 @@ Selection calls `setPermissionAskTimeout` and shows a toast. The existing `/skip
 ### 2.7 Server API change
 
 New HTTP endpoints:
-- `GET /permission/ask-timeout` — returns current `permissionAskTimeoutMs`
-- `POST /permission/ask-timeout` — body: `{ "ms": number | null }`, sets `permissionAskTimeoutMs`
+- `GET /instance/permission/ask-timeout` — returns current `permissionAskTimeoutMs`
+- `POST /instance/permission/ask-timeout` — body: `{ "ms": number | null }`, sets `permissionAskTimeoutMs`
 
 Existing `setSkipAll` / `skipAll` endpoints unchanged.
 
@@ -115,7 +115,7 @@ New keys across all 7 languages (en/zh/zht/ru/ja/fr/es):
 
 - [x] T1: Service layer split — add `permissionAskTimeout` / `setPermissionAskTimeout` to Interface and State; generalize `ask()` timeout from `skipAll && forced` to `permissionAskTimeoutMs != null`. acceptance: unit tests cover 4 combinations (skipAll on/off × timeout on/off) (covers: S2.1, S2.2, S2.4, S2.5)
 - [x] T2: Env var compat — `MIMOCODE_SKIP_ALL_FORCED_ASK_TIMEOUT_MS` maps to `permissionAskTimeoutMs` initial value. acceptance: new Instance's `permissionAskTimeout()` returns the env-derived value (covers: S2.3)
-- [x] T3: Server API — add GET/POST `/permission/ask-timeout` endpoints. acceptance: HTTP calls can read and write the timeout setting (covers: S2.7)
+- [x] T3: Server API — add GET/POST `/instance/permission/ask-timeout` endpoints. acceptance: HTTP calls can read and write the timeout setting (covers: S2.7)
 - [x] T4: TUI command — add `/permission-timeout` slash command with modal selector (Never/30s/1min/2min/5min/10min). acceptance: executing the command toggles the timeout and shows a toast (covers: S2.6)
 - [x] T5: i18n — add translations for all 7 languages (en/zh/zht/ru/ja/fr/es). acceptance: labels display correctly when switching language (covers: S2.8)
 - [x] T6: Test updates — update `skip-all-timeout.test.ts` for new behavior; add independent timeout tests (timeout works with skip-all off). acceptance: all permission tests pass (covers: S2.1, S2.2)

@@ -12,6 +12,9 @@ renumbered to close gaps.
 
 ## Review record
 
+This record covers both this registry and
+[fork-capabilities.md](fork-capabilities.md); FC entries keep no separate copy.
+
 - Status: active
 - Canonical owner: fork `main`; inherited unchanged by `dev/compat`
 - Last reviewed: 2026-12-08

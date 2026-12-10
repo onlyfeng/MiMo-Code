@@ -106,6 +106,10 @@ them for the audit.
    consolidation findings as recommendations unless separately authorized.
    Update only review records this operation advances, before the final push;
    pure registry/history commits do not advance source/test behavior SHAs.
+   FD and FC share the review record in `docs/upstream-deviations.md`. Publish
+   each synchronization's documentation as one commit per branch: its record,
+   review-record and registry updates, and the exact-SHA CI evidence of the
+   code it documents. Do not add separate commits that only record CI or publication.
 7. After publishing the final commits, refresh mode-permitted refs and prove
    remote-tip equality, live-workflow CI success for each exact final SHA, and
    mode-specific ancestry or exclusions. Full sync requires the selected

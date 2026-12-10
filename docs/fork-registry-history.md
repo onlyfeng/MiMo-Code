@@ -4957,3 +4957,38 @@ Main `ff1c28938e563d29e0cd24caf4d4abf5f5aa447c` adopts upstream #2895 at `08a231
 ## 2026-12-08 native Git patches
 
 Main `16024b041b65050e9534f4739d767e584a179f7b` integrates upstream #2902 at `f53b01fd5761cc6ea2e03efad9145e324e398c9f` from `08a2313edb71171d2a3c2aba4ecd3286b1ebb372`. Native snapshot and VCS patches, large text reads and unified Git-path decoding propagate to compat `5cf13b487259696025060388c3310a41991aa544`. FC-048 governs pre-diff blob budgets and summary scheduling. FC-007 distinguishes the query directory from repository-relative filenames. [Synchronization record](upstream-sync-2026-12-08-f53b01fd.md).
+
+## 2026-12-10 legacy session records migration
+
+Migration `20261210000000_migrate_legacy_session_records` rewrites, once, the records older fork engines persisted, and their read-time shims are removed: error-based retry parts in `part` rows and stored sync events take the strict `RetryPart` form (FC-017); image attachment envelopes ending in `## My request:` close into the current reminder (FC-009); and frozen prefixes carrying a schema-3 record, an engine skill-catalog block, an unbacked structured-output instruction (FC-005), the `{current_session_id}` placeholder (FC-002) or an environment status section over 10,000 characters are dropped and re-pinned on the next turn. `GitStatusPrompt.oversized` goes with the last, so FC-050 retires; its entry follows verbatim.
+
+### FC-050 — old oversized environment prefixes are rebuilt
+
+- Status: active
+- Canonical owner: fork `main` — historical environment recognition in
+  `packages/cli/src/session/git-status.ts` and its use in
+  `SessionPrefixSnapshot.get` (`packages/cli/src/session/prefix-snapshot.ts`)
+- Observable contract:
+  - `SessionPrefixSnapshot.get` drops a frozen prefix whose environment status
+    section exceeds the historical 10,000-character limit and returns
+    nothing, so the caller pins a freshly rendered prefix. The log line is
+    `dropped a frozen prefix with an oversized git status`. Prefixes without an
+    environment block are untouched.
+- Motivation: the environment listed every untracked file. One worktree put
+  86,424 lines (9.7M characters, a scratch `.tmp/`) into the fixed prefix, and
+  another 7,222 lines (1.0M characters, generated lab trees). The prefix is never
+  compacted, so every Claude request failed the local preflight with "the fixed
+  request prefix and active turn still do not fit"; three Opus subagents in one
+  afternoon failed on their first step. Retrying or a new session re-rendered the
+  same list, and a frozen prefix kept it after the worktree was cleaned.
+- Upstream relationship: adopts unified environment generation; retains
+  historical frozen-prefix recovery. `dev/compat` inherits it.
+- Watch surfaces: `SystemPrompt.environment`;
+  `SessionPrefixSnapshot.get`/`pin`/`rotate` and their callers
+  in `prompt.ts` and `compaction.ts`; the `Status:`/`Recent commits:` labels
+  `oversized` locates.
+- Tests/evidence: `packages/cli/test/session/git-status-prompt.test.ts` reads persisted
+  rows with oversized, capped, and exactly-at-limit status sections and with a plain
+  prompt. It verifies that a fresh prefix can be pinned after the old one is dropped.
+- Retirement condition: the fork no longer reads frozen prefixes rendered
+  before the bounded/unified environment policy.

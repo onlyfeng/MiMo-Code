@@ -13,36 +13,12 @@ authority.
 
 ## Review record
 
-- Status: active
-- Canonical owner: fork `main`; inherited unchanged by `dev/compat`
-- Last reviewed: 2026-12-08
-- Upstream: `f53b01fd5761cc6ea2e03efad9145e324e398c9f`
-- Prior reviewed upstream: `08a2313edb71171d2a3c2aba4ecd3286b1ebb372` (2026-12-04)
-- Review completion: C01–C04 adopt upstream #2902 across snapshot, VCS, file reads and historical diff paths. FC-048 keeps snapshot budgets, anchors and queuing. FC-007 records worktree-relative reads for VCS subdirectory queries. [Synchronization record](upstream-sync-2026-12-08-f53b01fd.md).
-- Main behavior (runtime/tests): `16024b041b65050e9534f4739d767e584a179f7b` (synchronization merge)
-- Inherited compat behavior: `5cf13b487259696025060388c3310a41991aa544` (propagation merge)
-- Bundled guidance content: `4bde16cd18bff0ddb5ac35cf2531e6459461e6e2` (dream and distill auto-runs documented as off by default; fork guidance retained).
-- Prior fork `main` tip is `2218ad7e087d8d4455d1667f824743c1024b3308`. Prior fork `dev/compat` tip is `754effbe9a2ebaf949be08512a3c4d4758ddd518`.
-- Complete code-difference audit: [2026-09-15 implementation closure](fork-difference-closure-2026-09-15.md), with fixed Git trees, per-file ownership, completed F01–F11 decisions and retained boundaries.
-- Original audit baseline: [2026-09-15 findings](fork-difference-audit-2026-09-15.md); its 529 file pairs, source snapshots and pre-implementation findings remain historical.
-- History: [fork-registry-history.md](fork-registry-history.md)
-
-`Upstream` remains the overall upstream review baseline. `Main behavior` names
-the runtime/test tree the last upstream review covered; bundled guidance has a
-separate content snapshot. Pure registry/history commits advance neither
-reference, and neither do fork pull requests merged between synchronizations
-(FC-044 through FC-056 and later corrections to existing entries): each such
-entry names its own evidence, and the next synchronization reviews it. The
-selected released capability audit is recorded in
-[the model API review](released-model-api-review-2026-09-08.md).
-
-Latest reviewed synchronization covers Git patch generation and paths (C01–C04, N=4). [Synchronization record](upstream-sync-2026-12-08-f53b01fd.md).
-
-Path note: living registry entries use the `packages/cli/` and `packages/sdk/` layout from the 2026-10-02 synchronization, including inside older dated bullets; dated synchronization records keep the paths of their time.
-
-Earlier synchronization summaries (35, from the 2026-09-15 specified range through the 2026-11-04 `10b03cf0` sync) moved verbatim to [the shared history](fork-registry-history.md#2026-11-07-registry-normalization); the linked synchronization records remain authoritative.
+FD and FC entries share one review record:
+[upstream-deviations.md § Review record](upstream-deviations.md#review-record).
+A synchronization advances that record only.
 
 The dated notes that entries carried through 2026-11-26 (178 notes and one superseded FC-007 paragraph) moved verbatim to [the shared history](fork-registry-history.md#2026-11-26-registry-consolidation-fc-dated-notes). Rules from them that are still in force were folded into each entry's fields. Later reviews add new dated notes at the top of an entry; a later consolidation folds them the same way.
+
 
 ## Sync index
 
@@ -63,7 +39,7 @@ The dated notes that entries carried through 2026-11-26 (178 notes and one super
 | FC-014 | `.cursor/environment.json` Cloud Agent dev environment                                                    | Fork-only infra absent from upstream                             | Preserve Bun bootstrap and read-only `upstream` remote; never send to upstream           |
 | FC-015 | compaction context budget, projection, frozen prefix, and trigger ratio                                   | Upstream trigger plus bounded fork projection                    | Preserve ratio parity, no-tool summaries, and config precedence                          |
 | FC-016 | TUI voice Prompt ownership and grapheme-safe editor offsets                                               | Upstream voice protocol plus fork lifecycle/editor hardening     | Preserve owner identity, drain-before-idle, and grapheme boundaries                      |
-| FC-017 | History SQLite projection, attachment preview formatting and legacy retry-part reads                      | Upstream history with fork fidelity/budget corrections           | Preserve NUL data, SQL metadata bounds, attachment locators and legacy retry reads       |
+| FC-017 | History SQLite projection and attachment preview formatting                                               | Upstream history with fork fidelity/budget corrections           | Preserve NUL data, SQL metadata bounds and attachment locators                           |
 | FC-019 | `quickjs-emscripten-core` dependency patch, `patchedDependencies`, sandbox runtime disposal               | Fork patch of the dependency upstream ships unpatched            | Keep the patch until a release refreshes heap views; re-verify it on any version bump    |
 | FC-020 | Stringified object/array tool arguments: AI SDK tool-call parse and `Tool.define` validation              | Fork hardening of upstream's raw tool-call input                 | Decode only container-typed string failures; persist and execute one input               |
 | FC-021 | Checkpoint writer: bounded-agent overflow, writer view sizing, writer step budget                         | Fork hardening of upstream writer loop and fork view             | Stop on overflow; fit the view to the window; keep a finite budget                       |
@@ -95,7 +71,6 @@ The dated notes that entries carried through 2026-11-26 (178 notes and one super
 | FC-047 | Checkpoint writer model under `checkpoint.fork: false`: `agent."checkpoint-writer".model`               | Fork addition to upstream writer spawn                           | Let a no-fork writer run on a configured model; a parent-view fork keeps the parent's   |
 | FC-048 | Step-finish summaries: snapshot anchors from the part table, one summary per session, patch budgets      | Fork fix of upstream session summary                             | Keep a step's summary cost flat on long sessions and large worktrees                     |
 | FC-049 | Provider `eventTimeout`: SSE comments do not count as stream progress                                     | Fork addition to upstream SSE chunk timeout                      | End a stalled upstream that a gateway holds open with keep-alive comments                |
-| FC-050 | Legacy Claude environment snapshots and oversized frozen-prefix recovery | Legacy recovery after unified environment adoption | Rebuild oversized historical prefixes; the unified environment no longer injects git status |
 | FC-051 | Revert and prompt admission exclude each other per session; TUI undo awaits its revert              | Fork fix of upstream revert/prompt ordering                      | A turn admitted during a revert is never hidden and later deleted                        |
 | FC-052 | Build provenance: `MIMOCODE_BUILD` define from the build scripts, `build=` on the startup log line       | Fork addition to upstream build defines and startup log          | Tie a running process to the commit it was built from after the binary is rebuilt        |
 | FC-053 | Config providers on `@ai-sdk/xai` (`Provider.getLanguage` fallback, `sdkKey`) and `@ai-sdk/openai` reasoning options | Fork fix of upstream config-provider routing | Route `@ai-sdk/xai` config providers to Responses under the `xai` key; force reasoning only for declared reasoning models |
@@ -103,7 +78,25 @@ The dated notes that entries carried through 2026-11-26 (178 notes and one super
 | FC-055 | `@ai-sdk/google` 3.0.73 `thinkingLevel` patch and `GOOGLE_SDK_EFFORTS` in `provider/transform.ts` | Fork patch of the dependency upstream pins unpatched | Send a declared Gemini `xhigh` through the direct Google SDKs; gateways fronting Gemini keep four levels; retire when upstream pins `@ai-sdk/google` >= 3.0.146 and allows `xhigh` |
 | FC-056 | file-hook artifact import in `plugin/index.ts` (`importFromDisk`) | Fork fix for compiled Windows binaries; upstream imports the artifact directly | Keep hook artifacts next to their hook and import them from on-disk code until Bun's embedded resolver sees new files |
 
-Grouped sections: [Actor and inbox](#actor-and-inbox) holds FC-001, FC-024, FC-031, FC-037, FC-038 and FC-043; [Checkpoint writer and ladder](#checkpoint-writer-and-ladder) holds FC-002, FC-021, FC-027, FC-028, FC-029, FC-036, FC-044, FC-045, FC-046 and FC-047. Every other entry keeps its own section in numeric order. Retired identifiers FC-003 (2026-09-15) and FC-018 (2026-09-24) are not reused; their entries moved verbatim to [the shared history](fork-registry-history.md#2026-11-07-registry-normalization).
+Grouped sections: [Actor and inbox](#actor-and-inbox) holds FC-001, FC-024, FC-031, FC-037, FC-038 and FC-043; [Checkpoint writer and ladder](#checkpoint-writer-and-ladder) holds FC-002, FC-021, FC-027, FC-028, FC-029, FC-036, FC-044, FC-045, FC-046 and FC-047. Every other entry keeps its own section in numeric order. Retired identifiers FC-003 (2026-09-15) and FC-018 (2026-09-24) are not reused; their entries moved verbatim to [the shared history](fork-registry-history.md#2026-11-07-registry-normalization). Retired identifier FC-050 (2026-12-10) is not reused; its entry moved verbatim to [the shared history](fork-registry-history.md#2026-12-10-legacy-session-records-migration).
+
+### Upstream design records
+
+`docs/compose/spec/` files that upstream ships stay byte-identical to upstream;
+they describe upstream's implementation. Where fork behavior differs, the owning
+entry below is authoritative:
+
+| Upstream record | Owner | Fork difference |
+| --- | --- | --- |
+| `checkpoint-capture-defect.md` | [FD-009](upstream-deviations.md#fd-009--frozen-context-capture-fails-closed-before-actor-execution) | An empty capture is skipped by checkpoint writers and fork-query reports it unavailable, so the empty-prefix follow-up does not apply |
+| `context-budget-control.md` | [FC-015](#fc-015--bounded-compaction-context-and-upstream-ratio-trigger) | Ratio trigger and budget validation as implemented; the Codex 372K clamp is retired |
+| `empty-output-persistent-retry.md` | [FC-013](#fc-013--retry-budget-resolution-and-maxmode-final-step-enforcement) | Persistent server retry only for genuinely empty, replay-safe, tool-free steps; reasoning-only output keeps actor-scoped continuation |
+| `empty-turn-part-reset.md` | [FC-009](#fc-009--synthetic-message-provenance-and-text-part-adaptation) | Only a pure-empty step reaches the drop path |
+| `lossless-session-db.md` | [FC-015](#fc-015--bounded-compaction-context-and-upstream-ratio-trigger) | `observedToolParts` protection is removed with `SessionCompaction.prune` |
+| `retry-record-part.md` | [FC-001](#fc-001--linearized-actor-generations-and-persistent-peer-lifecycle), [FC-017](#fc-017--faithful-and-bounded-history-previews) | Completed turns are selected by parent chronology; cleanup keeps receipt-referenced assistants |
+| `session-memory-dir-reminder.md` | [FC-002](#fc-002--canonical-checkpoint-writer-and-mode-specific-frozen-context) | Frozen prefixes with the retired `{current_session_id}` placeholder are dropped once by migration; file tools take paths verbatim, as upstream's do |
+| `unify-default-harness.md` | [FD-005](upstream-deviations.md#fd-005--one-resolved-harness-selects-prompt-discovery-and-tools) | An explicit session harness wins over `MIMOCODE_CODEX_MODE` |
+| `voice-control-tool-protocol.md` | [FC-016](#fc-016--owned-voice-results-and-grapheme-safe-prompt-editing) | Voice results bind to their Prompt owner and offsets convert on grapheme boundaries |
 
 ## Actor and inbox
 
@@ -631,8 +624,10 @@ own source list remains the complete watch surface.
   the literals `<project_id>`/`<session_id>`, so the system prompt is identical
   across projects and sessions; the first unsent own user message of each
   context window persists one memory paths reminder with both real paths.
-  File tools still resolve the legacy `{current_session_id}` placeholder that
-  system prompts frozen before this contract carry. Disabling checkpoint generation removes
+  Frozen prefixes that still carried the retired `{current_session_id}`
+  placeholder were dropped once by migration `20261210000000_migrate_legacy_session_records`
+  and re-pin with the literal form; file tools take paths verbatim, as
+  upstream's do. Disabling checkpoint generation removes
   checkpoint-only clauses while retaining durable project/global memory and
   notes guidance. FD-009 exclusively owns the fail-closed capture admission
   decision. Complete authorized definitions and advertised names are captured
@@ -652,7 +647,7 @@ own source list remains the complete watch surface.
   not serve checkpoints but not native hidden bounded agents. Strict
   `MessageV2.usageRecovered`, receipt-aware window ordering and FC-042's
   `compactsOnUsage` gate apply. An old untagged memory paths reminder may repeat
-  once on the next eligible user; legacy file-tool placeholders stay supported.
+  once on the next eligible user.
   Writer context and tasks: the writer's context uses `MessageV2.renderedOrder`
   with consumed receipts, so unclaimed input never enters a writer snapshot and
   first-delivery order survives queue reconstruction; the same queue-aware view
@@ -673,20 +668,16 @@ own source list remains the complete watch surface.
   beside the process-wide AppRuntime cannot strand it without a captor.
 - Upstream relationship: fork extension plus adapted request construction.
   Upstream `9780b2e5` adopted the fork's disabled-checkpoint memory clause;
-  the writer modes, frozen prefix authority and file-tool placeholders stay
-  fork-owned.
+  the writer modes and frozen prefix authority stay fork-owned.
 - Watch surfaces: `packages/cli/src/session/checkpoint.ts`,
   `packages/cli/src/session/checkpoint-paths.ts`,
   `packages/cli/src/session/llm-request-prefix.ts`,
-  `packages/cli/src/session/memory-path-template.ts`,
   `packages/cli/src/session/prefix-capture-ref.ts`,
   `packages/cli/src/session/llm.ts`, and
-  `packages/cli/src/session/prompt.ts`; Read/Write/Edit/Glob/Grep and
-  `apply_patch` filesystem boundaries.
+  `packages/cli/src/session/prompt.ts`.
 - Tests/evidence: checkpoint child-session, fork-mode, main-slice,
   prefix-capture, rebuild, watermark, writer-timeout, memory-write, and
-  system-prompt suites plus `memory-path-template.test.ts`,
-  `synthetic-reminder.test.ts` and `session-memory-dir-reminder-persist.test.ts`
+  system-prompt suites plus `synthetic-reminder.test.ts` and `session-memory-dir-reminder-persist.test.ts`
   at the reviewed main behavior. The system-prompt stability case runs in a git
   fixture, because the fork's non-git fixture resolves the project ID to
   `global`, a word the global memory path also contains. Fork
@@ -704,9 +695,7 @@ own source list remains the complete watch surface.
   main behavior `0b665c7e681e44cac6f1a6acf18732015fb2bf86`.
 - Retirement condition: upstream exposes the same canonical writer, isolated
   child, mode-specific prefix ownership, aligned delta, and disabled-checkpoint
-  guidance behavior; FD-009 remains separately satisfied or retired. The legacy
-  `{current_session_id}` resolution retires only when frozen system prompts that
-  carry it are rewritten or invalidated, or upstream resolves it.
+  guidance behavior; FD-009 remains separately satisfied or retired.
 
 ### FC-021 — the checkpoint writer stops, fits the window, and has a step budget
 
@@ -1297,14 +1286,14 @@ own source list remains the complete watch surface.
   a frozen system together with its tool. A cold pin that loses a race keeps
   the winner's system only when the winner froze the same tools, and otherwise
   rotates to its own.
-  Rows written by older engines are cleaned once on read
-  (`SessionPrefixSnapshot.getFrozen`): upstream's generated block pattern
-  removes a system-tail catalog with host-owned copies kept; the engine's
-  structured-output instruction is removed, again with host copies kept, when
-  the row's own tools lack StructuredOutput (an older JSON-mode cold capture,
-  or a schema-3 range carried across tools-only rotations); a system message
-  left blank by either removal is dropped; and any schema-3 record is cleared,
-  including one whose catalog text was empty. Every other frozen byte stays.
+  Upstream's `SessionPrefixSnapshot.getFrozen` removes a system-tail catalog
+  block once on read, keeping host-owned copies. Migration
+  `20261210000000_migrate_legacy_session_records` dropped every fork-written row
+  that needed more: one carrying a schema-3 record or an engine catalog block,
+  or the engine's structured-output instruction while its own tools lack
+  StructuredOutput (an older JSON-mode cold capture, or a schema-3 range
+  carried across tools-only rotations). The next turn pins such a session
+  fresh, costing one prompt-cache miss.
   Historical v2 and recognized generated
   user catalogs are suppressed in projection; stored history is never
   rewritten, quotations and loaded `<skill_content>` survive. Legacy catalog
@@ -1319,7 +1308,7 @@ own source list remains the complete watch surface.
 - Upstream relationship: adopts live scan, reminder/delta placement, prefix
   rotation and structured-output placement; retains stronger shared
   authorization, producer lifetime and historical recognition, and adds the
-  read-time cleanup of fork-written rows. Deviates from upstream's replay rule,
+  one-time migration of fork-written rows. Deviates from upstream's replay rule,
   which accepts any reminder metadata as announced state, by requiring an
   entry in the window before a delta counts, from upstream's snapshot reuse
   by rebuilding on an explicit reload, and by announcing late MCP prompt
@@ -1335,6 +1324,7 @@ own source list remains the complete watch surface.
   `packages/cli/src/session/llm-request-prefix.ts`,
   `packages/cli/src/session/session.sql.ts`,
   `packages/cli/migration/20260908000000_session_prefix_skill_catalog/migration.sql`,
+  `packages/cli/migration/20261210000000_migrate_legacy_session_records/migration.sql`,
   `packages/cli/src/session/prompt.ts`, `packages/cli/src/session/system.ts`,
   `packages/cli/src/session/compaction.ts`, `packages/cli/src/session/tail-digest.ts`,
   `packages/cli/src/command/index.ts`,
@@ -1346,9 +1336,8 @@ own source list remains the complete watch surface.
   guard authorization parity; `prompt-skill-command-multi.test.ts` covers
   entry/delta, turn timing, legacy/schema-3 retirement and full-context writers.
   `skill-catalog.test.ts` and `message-v2.test.ts` cover historical
-  recognition; `prefix-snapshot.test.ts` ("retires legacy catalogs and unbacked
-  format instructions on read") covers the read-time cleanup of fork-written
-  layouts. `skill-catalog-frozen-refresh.test.ts` covers skill changes that
+  recognition; `test/storage/legacy-session-records-migration.test.ts` covers
+  the rows the migration drops and keeps. `skill-catalog-frozen-refresh.test.ts` covers skill changes that
   leave the prefix alone, a tools rotation that rebuilds it, and the
   structured-output instruction entering and leaving with its tool;
   `codex-compact.test.ts` "warm snapshots follow structured schema and text
@@ -1729,11 +1718,10 @@ own source list remains the complete watch surface.
 - User image attachments: a closed `<system-reminder>` appended after the user
   parts (upstream `6ad6bbb4`) lists each image with the local path from an
   absolute `source.path` or a `file:` URL, never a fabricated Read result, and
-  the fork tags it with `metadata.userImageAttachment`. On read, `orderUserParts`
-  (`session/message-v2.ts`) moves only a legacy envelope (tagged text ending in
-  `## My request:`, persisted 2026-09-17 to 2026-11-26) ahead of the user body;
-  moving the current reminder would make a reloaded prompt differ from the
-  first send. An attachment-only all-synthetic prompt keeps the caller `system`
+  the fork tags it with `metadata.userImageAttachment`. Legacy envelopes (tagged
+  text ending in `## My request:`, persisted 2026-09-17 to 2026-11-26 after the
+  user body) were closed once into that reminder form by migration
+  `20261210000000_migrate_legacy_session_records`; reads keep stored order. An attachment-only all-synthetic prompt keeps the caller `system`
   on the persisted user (`prompt.system ?? input.system`) while still skipping
   the `resolvePrompt` fallback. Provider-overflow compaction no longer clones
   the request (upstream #2888 removed the replay): the original message and its
@@ -1757,8 +1745,8 @@ own source list remains the complete watch surface.
   `packages/cli/src/session/processor.ts`,
   `packages/cli/src/session/compaction.ts`, and synthetic producers in
   prompt, checkpoint, plan, dream, and distill flows.
-- Tests/evidence: `test/session/image-envelope-read-order.test.ts` (fails if
-  the legacy guard or the reorder is removed), the persisted read-back,
+- Tests/evidence: `test/storage/legacy-session-records-migration.test.ts`
+  (legacy envelopes close, current reminders stay byte-identical), the persisted read-back,
   envelope and attachment-only-system cases of `test/session/prompt.test.ts`,
   the no-clone provider-overflow case of `test/session/prompt-effect.test.ts`,
   `test/session/tool-gate-cancel.test.ts`, `test/history/import.test.ts`,
@@ -2285,12 +2273,12 @@ own source list remains the complete watch surface.
 - Canonical owner: fork `main` history projection; inherited unchanged by `dev/compat`.
 - Observable contract: SQLite projection keeps JSON escapes until final parsing so NUL-containing strings survive old SQLite. Individual preview fields are selected by a 4,000-byte decoded-value check; the complete projected attachment metadata list is checked against 4,000 bytes of serialized JSON. Both decisions occur in SQLite before crossing the driver boundary. Escaping and multiple fields add JSON bytes: this is not a 4,000-byte bound on a field's serialized representation, the whole driver row, SQLite's internal materialization cost or complete `history get` results. Inline data URLs are omitted from previews, while original attachment positions/locators and raw stored data remain unchanged.
 - An oversized attachment list produces a structural omission notice, never a fabricated `tool:0` attachment. A real attachment whose MIME equals the notice text remains an attachment because its URL key distinguishes the shape, including a null URL after data removal.
-- Legacy retry rows: `normalizeRetryPart` (`session/retry-record.ts`) maps a historical error-based `retry` part without a string `message` to the strict public `RetryPart`: the joined error message and response body, `phase: "stream"`, `scope: "live-step"`, `kind: "unknown"`, attempt 0 when absent, and `next`/`time.updated` at the created time. It runs at every read boundary: part hydration (`message-v2.ts`, `session.ts`), sync replay before storage and publication (`projectors.ts`), session import and export, and history extraction. Current-shape and unrecognized values pass through unchanged; the public schema is not widened and shipped SQL is not edited. Export then redacts the normalized message like any other retry part.
-- Upstream relationship: adopts uniform indexing, transactional import and resumable one-time migration; retains NUL-fidelity and SQL-preview/locator corrections. Startup after completed migration does not promise repair of later missed asynchronous index writes. Upstream ships the strict durable `RetryPart` schema with no legacy-row normalization or migration.
-- Watch surfaces: `packages/cli/src/history/projection.ts`, `packages/cli/src/history/media.ts`, `packages/cli/src/history/service.ts`, `packages/cli/src/history/import.ts` and `packages/cli/src/history/extract.ts`; for legacy retry reads, `packages/cli/src/session/retry-record.ts`, `packages/cli/src/session/message-v2.ts`, `packages/cli/src/session/session.ts`, `packages/cli/src/session/projectors.ts`, `packages/cli/src/cli/cmd/import.ts` and `packages/cli/src/cli/cmd/export.ts`. Read actual producers/callers when upstream reorganizes these paths. The fork-different production files are `projection.ts`, `media.ts` and `extract.ts` under `history/`, plus every listed retry-read file; `retry-record.ts` exists only in the fork.
-- Tests/evidence: `packages/cli/test/history/` NUL/projection/media/attachment-around tests and the C05 record in [selected synchronization](upstream-sync-2026-09-15-5198ff54.md). The accepted final history run has 68 passes, five upstream benchmark skips, and 625 assertions; this audit does not rerun or relabel that evidence. Legacy retry reads: `packages/cli/test/session/retry-record-chronology.test.ts` covers the strict public schema, search/export/re-import of persisted legacy parts, and the normalized replay event/log shape.
+- Legacy retry rows: migration `20261210000000_migrate_legacy_session_records` rewrote, once, every historical error-based `retry` part without a string `message` (in `part` rows and stored `message.part.updated.1` sync events) to the strict public `RetryPart`: the joined error message and response body, `phase: "stream"`, `scope: "live-step"`, `kind: "unknown"`, attempt 0 when absent, and `next`/`time.updated` at the created time. The message is joined as JSON text, so an embedded NUL survives Bun's SQLite. Readers, sync replay, import and export use upstream's strict schema with no normalization; an export file written before 2026-10-22 that holds such a part no longer imports, as upstream.
+- Upstream relationship: adopts uniform indexing, transactional import and resumable one-time migration; retains NUL-fidelity and SQL-preview/locator corrections. Startup after completed migration does not promise repair of later missed asynchronous index writes. Upstream ships the strict durable `RetryPart` schema with no legacy-row normalization or migration; the fork migrates its stored rows instead.
+- Watch surfaces: `packages/cli/src/history/projection.ts`, `packages/cli/src/history/media.ts`, `packages/cli/src/history/service.ts`, `packages/cli/src/history/import.ts` and `packages/cli/src/history/extract.ts`; for the retry migration, `packages/cli/migration/20261210000000_migrate_legacy_session_records/migration.sql`. Read actual producers/callers when upstream reorganizes these paths. The fork-different production files are `projection.ts` and `media.ts` under `history/`.
+- Tests/evidence: `packages/cli/test/history/` NUL/projection/media/attachment-around tests and the C05 record in [selected synchronization](upstream-sync-2026-09-15-5198ff54.md). The accepted final history run has 68 passes, five upstream benchmark skips, and 625 assertions; this audit does not rerun or relabel that evidence. Legacy retry rows: `packages/cli/test/storage/legacy-session-records-migration.test.ts` covers the rewritten part and sync-event shapes against the strict schema, including an embedded NUL.
 - Review basis: upstream `5198ff540efb5ca9fff2baa64555324d43a721b9`, main runtime/test behavior `4eacc84dccf83c22f533c35bea282d4c5a38cacd` (history fixes already present at `64e47eb7695e3ce137ba95a6d1f5b4b381eed58d`).
-- Retirement condition: upstream supplies equivalent NUL fidelity, SQL-side field/list budgets and structural locator-safe omission behavior, proven against raw retrieval and real preview formatting. The legacy retry normalization retires separately, once upstream normalizes or migrates error-based retry rows at the same read boundaries.
+- Retirement condition: upstream supplies equivalent NUL fidelity, SQL-side field/list budgets and structural locator-safe omission behavior, proven against raw retrieval and real preview formatting.
 
 ## FC-019 — QuickJS heap views survive WASM memory growth
 
@@ -3153,37 +3141,6 @@ own source list remains the complete watch surface.
   comments.
 
 <a id="fc-050--the-claude-environments-git-status-stays-small-and-old-oversized-prefixes-are-rebuilt"></a>
-
-## FC-050 — old oversized environment prefixes are rebuilt
-
-- Status: active
-- Canonical owner: fork `main` — historical environment recognition in
-  `packages/cli/src/session/git-status.ts` and its use in
-  `SessionPrefixSnapshot.get` (`packages/cli/src/session/prefix-snapshot.ts`)
-- Observable contract:
-  - `SessionPrefixSnapshot.get` drops a frozen prefix whose environment status
-    section exceeds the historical 10,000-character limit and returns
-    nothing, so the caller pins a freshly rendered prefix. The log line is
-    `dropped a frozen prefix with an oversized git status`. Prefixes without an
-    environment block are untouched.
-- Motivation: the environment listed every untracked file. One worktree put
-  86,424 lines (9.7M characters, a scratch `.tmp/`) into the fixed prefix, and
-  another 7,222 lines (1.0M characters, generated lab trees). The prefix is never
-  compacted, so every Claude request failed the local preflight with "the fixed
-  request prefix and active turn still do not fit"; three Opus subagents in one
-  afternoon failed on their first step. Retrying or a new session re-rendered the
-  same list, and a frozen prefix kept it after the worktree was cleaned.
-- Upstream relationship: adopts unified environment generation; retains
-  historical frozen-prefix recovery. `dev/compat` inherits it.
-- Watch surfaces: `SystemPrompt.environment`;
-  `SessionPrefixSnapshot.get`/`pin`/`rotate` and their callers
-  in `prompt.ts` and `compaction.ts`; the `Status:`/`Recent commits:` labels
-  `oversized` locates.
-- Tests/evidence: `packages/cli/test/session/git-status-prompt.test.ts` reads persisted
-  rows with oversized, capped, and exactly-at-limit status sections and with a plain
-  prompt. It verifies that a fresh prefix can be pinned after the old one is dropped.
-- Retirement condition: the fork no longer reads frozen prefixes rendered
-  before the bounded/unified environment policy.
 
 ## FC-051 — a prompt admitted during a revert is not hidden and later deleted
 

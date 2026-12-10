@@ -7,17 +7,6 @@ source: https://github.com/XiaomiMiMo/MiMo-Code/pull/2690
 
 # Checkpoint prefix capture defect containment
 
-## Fork integration note
-
-The report and verification counts below describe the upstream implementation
-and its original validation. Fork validation is recorded separately in
-[the synchronization record](../../upstream-sync-2026-10-20-c1527b91.md).
-The fork retains FD-009: checkpoint writers skip an empty capture and fork-query
-returns an explicit unavailable result before creating a child session.
-Consequently, the upstream empty-prefix follow-up below does not apply here.
-The empty result also retains the fork's frozen tool-context fields; compat
-additionally retains its turn-context fields.
-
 ## Report
 
 **What was built** — The prefix-capture closure installed by `SessionPrompt.layer` is now total except for interruption: one `Effect.catchCause` around the whole effect logs `checkpoint prefix capture failed` and returns the empty prefix, so a `Provider.getModel` / `Session.get` defect no longer escapes `tryStartCheckpointWriter` (and through `fireCheckpoints` the foreground turn) or fork-query. `drainWriters` classifies its snapshot of writer Deferreds with `Deferred.isDone` instead of reading the live map. The F40 test now settles writer1 and asserts the newest pending fires as a second writer.
