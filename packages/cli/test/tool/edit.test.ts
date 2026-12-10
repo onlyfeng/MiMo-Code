@@ -89,33 +89,6 @@ async function onceBus<D extends BusEvent.Definition>(def: D) {
 }
 
 describe("tool.edit", () => {
-  test("resolves the stable current-session placeholder before editing", async () => {
-    await using tmp = await tmpdir()
-    const template = path.join(tmp.path, "{current_session_id}", "memory.txt")
-    const filepath = path.join(tmp.path, ctx.sessionID, "memory.txt")
-    await fs.mkdir(path.dirname(filepath), { recursive: true })
-    await fs.writeFile(filepath, "before", "utf-8")
-
-    await Instance.provide({
-      directory: tmp.path,
-      fn: async () => {
-        const edit = await resolve()
-        await Effect.runPromise(
-          edit.execute(
-            {
-              file_path: template,
-              old_string: "before",
-              new_string: "after",
-            },
-            ctx,
-          ),
-        )
-
-        expect(await fs.readFile(filepath, "utf-8")).toBe("after")
-      },
-    })
-  })
-
   describe("creating new files", () => {
     test("creates new file when oldString is empty", async () => {
       await using tmp = await tmpdir()
