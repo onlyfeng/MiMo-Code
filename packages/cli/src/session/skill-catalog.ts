@@ -174,11 +174,9 @@ export function stripLegacySkillCatalog(system: readonly string[], hostSystem = 
 
 /**
  * Internal metadata of a prefix frozen while the catalog lived in the system
- * tail. Nothing writes it any more; the type stays so the shipped column still
- * parses, and `SessionPrefixSnapshot.getFrozen` clears it on first read. The
- * recorded range is not needed for that: its catalog text is the generated
- * block above, and its format prefix is the engine's structured-output
- * instruction, which the frozen prefix's own tools decide.
+ * tail. Nothing writes it any more, and migration
+ * `20261210000000_migrate_legacy_session_records` deleted every prefix that
+ * carried it; the type stays so the shipped column still parses.
  */
 export type SkillCatalogSnapshot = {
   schema: 3

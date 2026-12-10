@@ -7,7 +7,6 @@ import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
 import { Permission } from "../../src/permission"
 import { Instance } from "../../src/project/instance"
-import { CURRENT_SESSION_ID_PLACEHOLDER } from "../../src/session/memory-path-template"
 import { SessionID, MessageID } from "../../src/session/schema"
 import { ModelID } from "../../src/provider/schema"
 import type { Provider } from "../../src/provider"
@@ -182,17 +181,6 @@ describe("tool.read_image", () => {
       const result = yield* exec(ReadImageTool, dir, path.join("nested", "image.png"), ctx(visionModel))
       expect(result.attachments?.length).toBe(1)
       expect(result.title).toEndWith(path.join("nested", "image.png"))
-    }),
-  )
-
-  it.live("resolves a legacy session path in the shared read resolver", () =>
-    Effect.gen(function* () {
-      const dir = yield* tmpdirScoped()
-      const context = ctx(visionModel)
-      yield* put(path.join(dir, context.sessionID, "image.png"), png)
-
-      const result = yield* exec(ReadImageTool, dir, path.join(CURRENT_SESSION_ID_PLACEHOLDER, "image.png"), context)
-      expect(result.attachments?.length).toBe(1)
     }),
   )
 

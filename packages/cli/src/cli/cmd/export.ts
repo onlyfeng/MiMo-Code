@@ -85,7 +85,6 @@ function filepart(part: MessageV2.FilePart): MessageV2.FilePart {
 }
 
 function part(part: MessageV2.Part): MessageV2.Part {
-  part = MessageV2.normalizeRetryPart(part) as MessageV2.Part
   switch (part.type) {
     case "text":
       return {

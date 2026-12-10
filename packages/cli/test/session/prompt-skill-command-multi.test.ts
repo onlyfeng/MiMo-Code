@@ -2,6 +2,7 @@ import { afterEach, describe, expect } from "bun:test"
 import { createHash } from "node:crypto"
 import { Effect } from "effect"
 import fs from "fs/promises"
+import { readFileSync } from "node:fs"
 import path from "path"
 import { ActorRegistry } from "../../src/actor/registry"
 import { Instance } from "../../src/project/instance"
@@ -464,10 +465,11 @@ describe("skill command with additional mentions", () => {
     30_000,
   )
 
-  // FC-005: a session pinned by the fork's schema-3 layout keeps its exact
-  // non-catalog bytes after upgrade. The managed range (a JSON-mode format
-  // instruction whose tool is not frozen, then the catalog) is cut, the old v2
-  // user-side snapshot is not replayed, and one entry reminder replaces both.
+  // FC-005: a session pinned by the fork's schema-3 layout gets its exact
+  // non-catalog bytes back after upgrade. The legacy-records migration drops
+  // that prefix (a JSON-mode format instruction whose tool is not frozen, then
+  // the catalog) and the next turn pins it fresh; the old v2 user-side
+  // snapshot is not replayed, and one entry reminder replaces both.
   it.live(
     "retires a schema-3 frozen catalog and its v2 history copy in favor of one entry reminder",
     () =>
@@ -530,12 +532,18 @@ describe("skill command with additional mentions", () => {
             metadata: { skillCatalog: { schema: 2, version: createHash("sha256").update(catalog).digest("hex") } },
           })
 
+          const migration = readFileSync(
+            new URL("../../migration/20261210000000_migrate_legacy_session_records/migration.sql", import.meta.url),
+            "utf8",
+          )
+          Database.Client().$client.run(migration.split("--> statement-breakpoint").at(-1)!)
+
           yield* llm.text("second")
           yield* turn("second request")
 
           const second = (yield* llm.inputs)[1]
           // The frozen tools hold no StructuredOutput, so the format
-          // instruction retires with the catalog; the original bytes stay.
+          // instruction goes with the catalog; the original bytes stay.
           expect(systemOf(second).startsWith(original)).toBe(true)
           expect(systemOf(second)).not.toContain(STRUCTURED_OUTPUT)
           expect(systemOf(second)).not.toContain("Skills available in this session:")
@@ -545,7 +553,7 @@ describe("skill command with additional mentions", () => {
             db.select().from(SessionPrefixSnapshotTable).where(eq(SessionPrefixSnapshotTable.session_id, session.id)).get(),
           )
           expect(stored?.skill_catalog).toBeNull()
-          // Retirement restores the exact pre-catalog bytes, format prefix gone.
+          // The fresh pin restores the exact pre-catalog bytes, format prefix gone.
           expect(stored?.system).toEqual(pinned[0].system)
           // History is not rewritten: the v2 part is still stored, only not sent.
           const parts = (yield* sessions.messages({ sessionID: session.id })).flatMap((message) => message.parts)
