@@ -24,6 +24,7 @@ import { SkillTool } from "./skill"
 import { BuiltinSkillSearch, SkillSearchTool } from "./skill-search"
 import { MCP_TOOL_SEARCH_ID, McpToolSearchTool } from "./mcp-tool-search"
 import * as Tool from "./tool"
+import * as CompactContext from "./compact-context"
 import * as ToolSettlement from "./settlement"
 import { Config } from "../config"
 import { type ToolContext as PluginToolContext, type ToolDefinition } from "@mimo-ai/plugin"
@@ -227,36 +228,38 @@ export const layer = Layer.effect(
         const customIds = new Set(enabledCustom.map((t) => t.id))
 
         const load = Effect.fn("ToolRegistry.profile")(function* (compact: boolean) {
+          const init = <P extends z.ZodType, M extends Tool.Metadata>(info: Tool.Info<P, M>) =>
+            Tool.init(info, compact).pipe(Effect.map((def) => (compact ? CompactContext.apply(def) : def)))
           const tool = yield* Effect.all({
-            invalid: Tool.init(invalid, compact),
-            bash: Tool.init(bash, compact),
-            read: Tool.init(read, compact),
-            readimage: Tool.init(readimage, compact),
-            readaudio: Tool.init(readaudio, compact),
-            readvideo: Tool.init(readvideo, compact),
-            viewimage: Tool.init(viewimage, compact),
-            glob: Tool.init(globtool, compact),
-            grep: Tool.init(greptool, compact),
-            edit: Tool.init(edit, compact),
-            write: Tool.init(writetool, compact),
-            notebookedit: Tool.init(notebookedit, compact),
-            actor: Tool.init(actor, compact),
-            fetch: Tool.init(webfetch, compact),
-            search: Tool.init(websearch, compact),
-            code: Tool.init(codesearch, compact),
-            skill: Tool.init(skilltool, compact),
-            skillsearch: Tool.init(skillsearch, compact),
-            mcptoolsearch: Tool.init(mcptoolsearch, compact),
-            patch: Tool.init(patchtool, compact),
-            question: Tool.init(question, compact),
-            lsp: Tool.init(lsptool, compact),
-            planexit: Tool.init(planexit, compact),
-            memory: Tool.init(memorytool, compact),
-            history: Tool.init(historytool, compact),
-            task: Tool.init(tasktool, compact),
-            cron: Tool.init(crontool, compact),
-            workflow: Tool.init(workflowtool, compact),
-            toolscript: Tool.init(toolscript, compact),
+            invalid: init(invalid),
+            bash: init(bash),
+            read: init(read),
+            readimage: init(readimage),
+            readaudio: init(readaudio),
+            readvideo: init(readvideo),
+            viewimage: init(viewimage),
+            glob: init(globtool),
+            grep: init(greptool),
+            edit: init(edit),
+            write: init(writetool),
+            notebookedit: init(notebookedit),
+            actor: init(actor),
+            fetch: init(webfetch),
+            search: init(websearch),
+            code: init(codesearch),
+            skill: init(skilltool),
+            skillsearch: init(skillsearch),
+            mcptoolsearch: init(mcptoolsearch),
+            patch: init(patchtool),
+            question: init(question),
+            lsp: init(lsptool),
+            planexit: init(planexit),
+            memory: init(memorytool),
+            history: init(historytool),
+            task: init(tasktool),
+            cron: init(crontool),
+            workflow: init(workflowtool),
+            toolscript: init(toolscript),
           })
           const builtin = [
             tool.invalid,
@@ -444,7 +447,7 @@ export const layer = Layer.effect(
           using _ = log.time(tool.id)
           const output = {
             description: tool.id === BashTool.id && availableTools.useGPTTools
-              ? bashDescription(true, availableTools.compact)
+              ? availableTools.compact ? CompactContext.bashDescription(true) : bashDescription(true)
               : (tool.deferredGuide ?? tool.description),
             parameters: tool.parameters,
           }

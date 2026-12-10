@@ -6,7 +6,6 @@ import * as HostedFetch from "./webfetch-hosted/hosted"
 import * as Destination from "./webfetch-hosted/destination"
 import TurndownService from "turndown"
 import DESCRIPTION from "./webfetch.txt"
-import COMPACT_DESCRIPTION from "./webfetch.compact.txt"
 import { Config } from "@/config"
 import { Permission } from "@/permission"
 import { Provider } from "@/provider"
@@ -25,18 +24,14 @@ const MAX_REDIRECTS = 10
 // any other HTTP status is the page's own answer and would only be paid for twice.
 const BLOCKED_STATUSES = new Set([403, 407, 429, 451, 502, 503, 504])
 
-function makeParameters(compact: boolean) {
-  const field = Tool.fieldDescriptions(compact)
-  return z.object({
-    url: z.string().meta(field("The URL to fetch content from")),
-    format: z.enum(["text", "markdown", "html"]).default("markdown")
-      .meta(field("The format to return the content in (text, markdown, or html). Defaults to markdown.")),
-    timeout: z.number().meta(field("Optional timeout in seconds (max 120)", "Seconds, max 120.")).optional(),
-  })
-}
-
-const parameters = makeParameters(false)
-const compactParameters = makeParameters(true)
+const parameters = z.object({
+  url: z.string().describe("The URL to fetch content from"),
+  format: z
+    .enum(["text", "markdown", "html"])
+    .default("markdown")
+    .describe("The format to return the content in (text, markdown, or html). Defaults to markdown."),
+  timeout: z.number().describe("Optional timeout in seconds (max 120)").optional(),
+})
 
 export const WebFetchTool = Tool.define(
   "webfetch",
@@ -78,9 +73,9 @@ export const WebFetchTool = Tool.define(
       return { ref, ...result }
     })
 
-    return (compact: boolean) => Effect.succeed({
-      description: compact ? COMPACT_DESCRIPTION : DESCRIPTION,
-      parameters: compact ? compactParameters : parameters,
+    return {
+      description: DESCRIPTION,
+      parameters,
       execute: (params: z.infer<typeof parameters>, ctx: Tool.Context) =>
         Effect.gen(function* () {
           assertHttpUrl(params.url)
@@ -156,7 +151,7 @@ export const WebFetchTool = Tool.define(
 
           return yield* directFetch(params, timeout, http, ask)
         }).pipe(Effect.orDie),
-    })
+    }
   }),
 )
 

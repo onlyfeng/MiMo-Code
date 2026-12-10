@@ -7,7 +7,6 @@ import * as Tool from "./tool"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
 import { LSP } from "../lsp"
 import DESCRIPTION from "./read.txt"
-import COMPACT_DESCRIPTION from "./read.compact.txt"
 import { Instance } from "../project/instance"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { Instruction } from "../session/instruction"
@@ -22,17 +21,11 @@ const MAX_BYTES = 50 * 1024
 const MAX_BYTES_LABEL = `${MAX_BYTES / 1024} KB`
 const SAMPLE_BYTES = 4096
 
-function makeParameters(compact: boolean) {
-  const field = Tool.fieldDescriptions(compact)
-  return z.object({
-    file_path: z.string().meta(field("Path to the file or directory")),
-    offset: z.coerce.number().meta(field("The line number to start reading from (1-indexed)")).optional(),
-    limit: z.coerce.number().meta(field("The maximum number of lines to read (defaults to 2000)")).optional(),
-  })
-}
-
-const parameters = makeParameters(false)
-const compactParameters = makeParameters(true)
+const parameters = z.object({
+  file_path: z.string().describe("Path to the file or directory"),
+  offset: z.coerce.number().describe("The line number to start reading from (1-indexed)").optional(),
+  limit: z.coerce.number().describe("The maximum number of lines to read (defaults to 2000)").optional(),
+})
 
 export const ReadTool = Tool.define(
   "read",
@@ -237,11 +230,11 @@ export const ReadTool = Tool.define(
       }
     })
 
-    return (compact: boolean) => Effect.succeed({
-      description: compact ? COMPACT_DESCRIPTION : DESCRIPTION,
-      parameters: compact ? compactParameters : parameters,
+    return {
+      description: DESCRIPTION,
+      parameters,
       execute: (params: z.infer<typeof parameters>, ctx: Tool.Context) => run(params, ctx).pipe(Effect.orDie),
-    })
+    }
   }),
 )
 

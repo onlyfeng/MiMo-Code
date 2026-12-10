@@ -5,7 +5,6 @@ import { Provider } from "@/provider"
 import { routeToolAttachment } from "@/session/tool-attachment"
 import { cleanDataUrls, page } from "@/history/media"
 import DESCRIPTION from "./history.txt"
-import COMPACT_DESCRIPTION from "./history.compact.txt"
 import * as Tool from "./tool"
 
 const parameters = z
@@ -121,8 +120,8 @@ export const HistoryTool = Tool.define(
   Effect.gen(function* () {
     const history = yield* History.Service
     const provider = yield* Provider.Service
-    return (compact: boolean) => Effect.succeed({
-      description: compact ? COMPACT_DESCRIPTION : DESCRIPTION,
+    return {
+      description: DESCRIPTION,
       parameters,
       execute: (args: z.infer<typeof parameters>, ctx) =>
         Effect.gen(function* () {
@@ -209,6 +208,6 @@ export const HistoryTool = Tool.define(
             truncated,
           )
         }),
-    })
+    }
   }),
 )

@@ -2,33 +2,26 @@ import { Effect } from "effect"
 import z from "zod"
 import { Memory } from "@/memory"
 import DESCRIPTION from "./memory.txt"
-import COMPACT_DESCRIPTION from "./memory.compact.txt"
 import DESCRIPTION_CHECKPOINT from "./memory.checkpoint.txt"
 import { withCheckpointDescription } from "./checkpoint-description"
 import * as Tool from "./tool"
 
-function makeParameters(compact: boolean) {
-  const field = Tool.fieldDescriptions(compact)
-  return z.object({
-    operation: z.enum(["search"]).default("search").meta(field("Memory operation to perform")),
-    query: z.string().meta(field("Search query (BM25 over markdown bodies)")),
-    scope: z.enum(["global", "projects", "sessions", "cc"]).optional().meta(field("Filter by memory scope")),
-    scope_id: z.string().optional().meta(field("Filter by scope id (e.g., session id, task id, project id hash)", "Session ID, task ID or project hash.")),
-    type: z.string().optional().meta(field("Filter by memory type (pinned, snapshot, learning, progress, free, ...)", "E.g. pinned, snapshot, learning, progress, free.")),
-    limit: z.number().optional().meta(field("Max results (default 10)", "Default 10.")),
-  })
-}
-
-const parameters = makeParameters(false)
-const compactParameters = makeParameters(true)
+const parameters = z.object({
+  operation: z.enum(["search"]).default("search").describe("Memory operation to perform"),
+  query: z.string().describe("Search query (BM25 over markdown bodies)"),
+  scope: z.enum(["global", "projects", "sessions", "cc"]).optional().describe("Filter by memory scope"),
+  scope_id: z.string().optional().describe("Filter by scope id (e.g., session id, task id, project id hash)"),
+  type: z.string().optional().describe("Filter by memory type (pinned, snapshot, learning, progress, free, ...)"),
+  limit: z.number().optional().describe("Max results (default 10)"),
+})
 
 export const MemoryTool = Tool.define(
   "memory",
   Effect.gen(function* () {
     const memory = yield* Memory.Service
-    return (compact: boolean) => Effect.succeed({
-      description: withCheckpointDescription(compact ? COMPACT_DESCRIPTION : DESCRIPTION, DESCRIPTION_CHECKPOINT),
-      parameters: compact ? compactParameters : parameters,
+    return {
+      description: withCheckpointDescription(DESCRIPTION, DESCRIPTION_CHECKPOINT),
+      parameters,
       execute: (args: z.infer<typeof parameters>) =>
         Effect.gen(function* () {
           const results = yield* memory.search({
@@ -79,6 +72,6 @@ export const MemoryTool = Tool.define(
             metadata: { count: results.length },
           }
         }),
-    })
+    }
   }),
 )

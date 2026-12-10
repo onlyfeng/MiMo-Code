@@ -5,7 +5,6 @@ import * as Tool from "./tool"
 import { LSP } from "../lsp"
 import { createTwoFilesPatch } from "diff"
 import DESCRIPTION from "./write.txt"
-import COMPACT_DESCRIPTION from "./write.compact.txt"
 import { Bus } from "../bus"
 import { File } from "../file"
 import { FileWatcher } from "../file/watcher"
@@ -18,14 +17,6 @@ import { resolveCurrentSessionPath } from "@/session/memory-path-template"
 
 const MAX_PROJECT_DIAGNOSTICS_FILES = 5
 
-function makeParameters(compact: boolean) {
-  const field = Tool.fieldDescriptions(compact)
-  return z.object({
-    content: z.string().meta(field("The content to write to the file")),
-    file_path: z.string().meta(field("Path to the file to write")),
-  })
-}
-
 export const WriteTool = Tool.define(
   "write",
   Effect.gen(function* () {
@@ -34,9 +25,12 @@ export const WriteTool = Tool.define(
     const bus = yield* Bus.Service
     const format = yield* Format.Service
 
-    return (compact: boolean) => Effect.succeed({
-      description: compact ? COMPACT_DESCRIPTION : DESCRIPTION,
-      parameters: makeParameters(compact),
+    return {
+      description: DESCRIPTION,
+      parameters: z.object({
+        content: z.string().describe("The content to write to the file"),
+        file_path: z.string().describe("Path to the file to write"),
+      }),
       execute: (params: { content: string; file_path: string }, ctx: Tool.Context) =>
         Effect.gen(function* () {
           const inputPath = resolveCurrentSessionPath(params.file_path, ctx.sessionID)
@@ -90,6 +84,6 @@ export const WriteTool = Tool.define(
             output,
           }
         }).pipe(Effect.orDie),
-    })
+    }
   }),
 )
