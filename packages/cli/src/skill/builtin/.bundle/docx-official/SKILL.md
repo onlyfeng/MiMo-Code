@@ -24,7 +24,7 @@ If the task mixes several of these, do them in this order: **read → plan → e
 
 > **Bundled runtime:** when the `MIMO_PYTHON` environment variable is set, skip `uv`/`python3` and pip installs entirely — run every command below with `uv run` replaced by `"$MIMO_PYTHON"` (e.g. `"$MIMO_PYTHON" scripts/extract_text.py input.docx`). This skill's Python dependencies are preinstalled in that interpreter; pip console scripts are unavailable, so always go through `"$MIMO_PYTHON" -m <module>`. A bundled LibreOffice is exposed as `MIMO_SOFFICE` and picked up automatically by the scripts here.
 
-All scripts include [PEP 723](https://peps.python.org/pep-0723/) inline metadata, so `uv run` resolves dependencies automatically — no manual install step needed. Just run:
+Scripts that use third-party Python packages declare them in [PEP 723](https://peps.python.org/pep-0723/) inline metadata, so `uv run` can resolve their dependencies automatically:
 
 ```bash
 uv run scripts/extract_text.py input.docx
@@ -40,7 +40,7 @@ python3 -m pip install --upgrade python-docx lxml
 #   Poppler   (for pdf → image, QA loop):   brew install poppler
 ```
 
-Alternatively, if this skill lives in a persistent workspace you can `uv init` a project, `uv add python-docx lxml`, and run scripts with `uv run scripts/...` from the project root — this gives you a lockfile and reproducible environment.
+For a persistent uv workspace without a bundled runtime, run `uv init --bare` if there is no project yet, then `uv add python-docx lxml`. From the project root, use `uv run --locked python scripts/extract_text.py input.docx` to run the script with the dependencies pinned in `uv.lock`.
 
 All scripts here use the standard library plus `python-docx`. No proprietary dependencies.
 
