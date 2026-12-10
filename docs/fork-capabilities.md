@@ -13,36 +13,12 @@ authority.
 
 ## Review record
 
-- Status: active
-- Canonical owner: fork `main`; inherited unchanged by `dev/compat`
-- Last reviewed: 2026-12-08
-- Upstream: `f53b01fd5761cc6ea2e03efad9145e324e398c9f`
-- Prior reviewed upstream: `08a2313edb71171d2a3c2aba4ecd3286b1ebb372` (2026-12-04)
-- Review completion: C01–C04 adopt upstream #2902 across snapshot, VCS, file reads and historical diff paths. FC-048 keeps snapshot budgets, anchors and queuing. FC-007 records worktree-relative reads for VCS subdirectory queries. [Synchronization record](upstream-sync-2026-12-08-f53b01fd.md).
-- Main behavior (runtime/tests): `16024b041b65050e9534f4739d767e584a179f7b` (synchronization merge)
-- Inherited compat behavior: `5cf13b487259696025060388c3310a41991aa544` (propagation merge)
-- Bundled guidance content: `4bde16cd18bff0ddb5ac35cf2531e6459461e6e2` (dream and distill auto-runs documented as off by default; fork guidance retained).
-- Prior fork `main` tip is `2218ad7e087d8d4455d1667f824743c1024b3308`. Prior fork `dev/compat` tip is `754effbe9a2ebaf949be08512a3c4d4758ddd518`.
-- Complete code-difference audit: [2026-09-15 implementation closure](fork-difference-closure-2026-09-15.md), with fixed Git trees, per-file ownership, completed F01–F11 decisions and retained boundaries.
-- Original audit baseline: [2026-09-15 findings](fork-difference-audit-2026-09-15.md); its 529 file pairs, source snapshots and pre-implementation findings remain historical.
-- History: [fork-registry-history.md](fork-registry-history.md)
-
-`Upstream` remains the overall upstream review baseline. `Main behavior` names
-the runtime/test tree the last upstream review covered; bundled guidance has a
-separate content snapshot. Pure registry/history commits advance neither
-reference, and neither do fork pull requests merged between synchronizations
-(FC-044 through FC-056 and later corrections to existing entries): each such
-entry names its own evidence, and the next synchronization reviews it. The
-selected released capability audit is recorded in
-[the model API review](released-model-api-review-2026-09-08.md).
-
-Latest reviewed synchronization covers Git patch generation and paths (C01–C04, N=4). [Synchronization record](upstream-sync-2026-12-08-f53b01fd.md).
-
-Path note: living registry entries use the `packages/cli/` and `packages/sdk/` layout from the 2026-10-02 synchronization, including inside older dated bullets; dated synchronization records keep the paths of their time.
-
-Earlier synchronization summaries (35, from the 2026-09-15 specified range through the 2026-11-04 `10b03cf0` sync) moved verbatim to [the shared history](fork-registry-history.md#2026-11-07-registry-normalization); the linked synchronization records remain authoritative.
+FD and FC entries share one review record:
+[upstream-deviations.md § Review record](upstream-deviations.md#review-record).
+A synchronization advances that record only.
 
 The dated notes that entries carried through 2026-11-26 (178 notes and one superseded FC-007 paragraph) moved verbatim to [the shared history](fork-registry-history.md#2026-11-26-registry-consolidation-fc-dated-notes). Rules from them that are still in force were folded into each entry's fields. Later reviews add new dated notes at the top of an entry; a later consolidation folds them the same way.
+
 
 ## Sync index
 
