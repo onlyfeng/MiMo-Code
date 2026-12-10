@@ -5463,7 +5463,10 @@ mcpIt.live(
         }
         expect(yield* llm.inputs).toHaveLength(1)
       }),
-      { git: true, config: providerCfg },
+      {
+        git: true,
+        config: providerCfg,
+      },
     ),
   30_000,
 )

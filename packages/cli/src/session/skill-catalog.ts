@@ -160,11 +160,8 @@ export function diffSkillCatalog(input: {
 // The legacy system tail held one block: the marker line, then either the
 // verbose catalog or the empty-catalog sentence. buildSystemArray joins parts
 // with a blank line, so the separator goes with the block.
-// DC-CONTEXT-001: compat capped that catalog at 50 KiB, so a large block ends
-// at the cap's truncation marker instead of its closing tag. The block stops at
-// whichever terminator comes first.
 const LEGACY_SYSTEM_CATALOG =
-  /(?:\n\n)?Skills available in this session:\n(?:<available_skills>[\s\S]*?(?:<\/available_skills>|\n\n\.\.\. \d+ bytes of available skills truncated before model injection \.\.\.)|No skills are currently available\.)/g
+  /(?:\n\n)?Skills available in this session:\n(?:<available_skills>[\s\S]*?<\/available_skills>|No skills are currently available\.)/g
 
 /**
  * Remove legacy catalog blocks from a frozen system prompt. Blocks that the

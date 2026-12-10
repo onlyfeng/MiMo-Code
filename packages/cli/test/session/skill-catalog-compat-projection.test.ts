@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { expect, test } from "bun:test"
 import { MessageV2 } from "../../src/session/message-v2"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
-import { diffSkillCatalog, isGeneratedSkillCatalog, stripLegacySkillCatalog } from "../../src/session/skill-catalog"
+import { diffSkillCatalog, isGeneratedSkillCatalog } from "../../src/session/skill-catalog"
 import { renderSkillCatalogReminder } from "../../src/session/skill-reminder"
 import { capUtf8TextByBytes, MODEL_VISIBLE_TEXT_CAP_BYTES } from "../../src/util/text-truncate"
 import { ProviderTest } from "../fake/provider"
@@ -63,25 +63,6 @@ test.each(["目录😀", "😀", "目录", "<skill_content>"])("compat recognize
   const capped = capUtf8TextByBytes(unicode, MODEL_VISIBLE_TEXT_CAP_BYTES, "available skills")
   expect(Buffer.byteLength(capped)).toBeLessThanOrEqual(MODEL_VISIBLE_TEXT_CAP_BYTES)
   expect(isGeneratedSkillCatalog(withCatalog(`Skills available in this session:\n${capped}`))).toBe(true)
-})
-
-// The pre-reminder compat producer froze `capAvailableSkills(Skill.fmt(list))`
-// in the system tail, so a large catalog ends at the truncation marker instead
-// of `</available_skills>`.
-const cappedSystemBlock = `Skills available in this session:\n${capUtf8TextByBytes(body, MODEL_VISIBLE_TEXT_CAP_BYTES, "available skills")}`
-
-test("compat strips its capped system-tail catalog from a frozen system", () => {
-  expect(cappedSystemBlock).not.toContain("</available_skills>")
-  expect(stripLegacySkillCatalog([`BASE\n\nENV\n\n${cappedSystemBlock}\n\nINSTRUCTIONS`])).toEqual([
-    "BASE\n\nENV\n\nINSTRUCTIONS",
-  ])
-  // The strip stops at the producer's own marker: later text that merely
-  // mentions the closing tag is instruction content and stays.
-  const later = "INSTRUCTIONS quoting </available_skills> verbatim"
-  expect(stripLegacySkillCatalog([`BASE\n\n${cappedSystemBlock}\n\n${later}`])).toEqual([`BASE\n\n${later}`])
-  // A host-supplied copy is host content and stays; the engine's tail copy goes.
-  const host = `HOST\n\n${cappedSystemBlock}`
-  expect(stripLegacySkillCatalog([`${host}\n\nMIDDLE\n\n${cappedSystemBlock}`], host)).toEqual([`${host}\n\nMIDDLE`])
 })
 
 const large = (name: string, words: number) => ({

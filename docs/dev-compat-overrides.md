@@ -352,9 +352,11 @@ unchanged until a user sets them.
   request-estimate serialization failure and terminates that request before
   dispatch/recovery; earlier replay helpers are not globally made non-throwing. HTTP title text, image, and part validation
   retains its existing limits; skill catalog reminders remain bounded at 50 KiB.
-  Historical capped v2 snapshots and capped system-tail catalogs are removed
-  only as recognized generated content, preserving loaded skill bodies and ordinary text. Stable `{current_session_id}` memory instructions
-  are counted without being rewritten before filesystem-tool execution.
+  Historical capped v2 snapshots are removed only as recognized generated
+  content, preserving loaded skill bodies and ordinary text. Frozen prefixes
+  with a capped system-tail catalog were dropped once by main's migration
+  `20261210000000_migrate_legacy_session_records`, so compat keeps main's
+  system-tail recognizer.
   Request preflight accounts for system/messages, treats current-turn context
   as unshrinkable, includes only active tool schemas, and uses the inherited
   effective window, including `MIMOCODE_COMPACTION_MAX_CONTEXT` and the
@@ -445,13 +447,10 @@ unchanged until a user sets them.
   (`session/skill-reminder.ts`). The `<available_skills>` body of an entry, and
   of an update's added or changed skills, is head-capped with the existing
   marker while the reminder wrapper and closing tag stay intact, and the
-  metadata records the whole announced state. Main's `getFrozen` cleanup removes
-  a system-tail catalog only when it ends at `</available_skills>`; a compat row
-  frozen with a capped catalog ends at the truncation marker, so compat's
-  `LEGACY_SYSTEM_CATALOG` (`skill-catalog.ts`) ends a block at whichever
-  terminator comes first. Main's v2 recognizer accepts every engine-generated v2
-  snapshot without a `<skill_content` body and checks the schema-2 hash only when
-  one is stored, which compat's hash of its capped output satisfies.
+  metadata records the whole announced state. Main's v2 recognizer accepts
+  every engine-generated v2 snapshot without a `<skill_content` body and checks
+  the schema-2 hash only when one is stored, which compat's hash of its capped
+  output satisfies.
 - Bounded agents and the writer: request preflight skips bounded computation
   agents (`!isBoundedComputation`), the checkpoint writer among them. Their
   provider-signalled overflow is terminal (FC-021), so compat's `runStep` writes
@@ -544,7 +543,7 @@ unchanged until a user sets them.
   `packages/cli/test/lib/llm-server.ts` supporting request-boundary
   assertions.
   `test/session/skill-catalog-compat-projection.test.ts` (capped historical v2,
-  marker-bounded system-tail strip, capped entry and update reminders) and
+  capped entry and update reminders) and
   `test/session/skill-catalog-compat-capture.test.ts` (a pin-winner capture
   projects the stored v2 snapshot into neither view) cover the skill catalog
   cap. The active and auto-disabled `request preflight handles a large ... MCP
