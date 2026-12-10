@@ -105,6 +105,24 @@ The dated notes that entries carried through 2026-11-26 (178 notes and one super
 
 Grouped sections: [Actor and inbox](#actor-and-inbox) holds FC-001, FC-024, FC-031, FC-037, FC-038 and FC-043; [Checkpoint writer and ladder](#checkpoint-writer-and-ladder) holds FC-002, FC-021, FC-027, FC-028, FC-029, FC-036, FC-044, FC-045, FC-046 and FC-047. Every other entry keeps its own section in numeric order. Retired identifiers FC-003 (2026-09-15) and FC-018 (2026-09-24) are not reused; their entries moved verbatim to [the shared history](fork-registry-history.md#2026-11-07-registry-normalization).
 
+### Upstream design records
+
+`docs/compose/spec/` files that upstream ships stay byte-identical to upstream;
+they describe upstream's implementation. Where fork behavior differs, the owning
+entry below is authoritative:
+
+| Upstream record | Owner | Fork difference |
+| --- | --- | --- |
+| `checkpoint-capture-defect.md` | [FD-009](upstream-deviations.md#fd-009--frozen-context-capture-fails-closed-before-actor-execution) | An empty capture is skipped by checkpoint writers and fork-query reports it unavailable, so the empty-prefix follow-up does not apply |
+| `context-budget-control.md` | [FC-015](#fc-015--bounded-compaction-context-and-upstream-ratio-trigger) | Ratio trigger and budget validation as implemented; the Codex 372K clamp is retired |
+| `empty-output-persistent-retry.md` | [FC-013](#fc-013--retry-budget-resolution-and-maxmode-final-step-enforcement) | Persistent server retry only for genuinely empty, replay-safe, tool-free steps; reasoning-only output keeps actor-scoped continuation |
+| `empty-turn-part-reset.md` | [FC-009](#fc-009--synthetic-message-provenance-and-text-part-adaptation) | Only a pure-empty step reaches the drop path |
+| `lossless-session-db.md` | [FC-015](#fc-015--bounded-compaction-context-and-upstream-ratio-trigger) | `observedToolParts` protection is removed with `SessionCompaction.prune` |
+| `retry-record-part.md` | [FC-001](#fc-001--linearized-actor-generations-and-persistent-peer-lifecycle), [FC-017](#fc-017--faithful-and-bounded-history-previews) | Completed turns are selected by parent chronology; cleanup keeps receipt-referenced assistants |
+| `session-memory-dir-reminder.md` | [FC-002](#fc-002--canonical-checkpoint-writer-and-mode-specific-frozen-context) | File tools still resolve `{current_session_id}` for frozen prompts |
+| `unify-default-harness.md` | [FD-005](upstream-deviations.md#fd-005--one-resolved-harness-selects-prompt-discovery-and-tools) | An explicit session harness wins over `MIMOCODE_CODEX_MODE` |
+| `voice-control-tool-protocol.md` | [FC-016](#fc-016--owned-voice-results-and-grapheme-safe-prompt-editing) | Voice results bind to their Prompt owner and offsets convert on grapheme boundaries |
+
 ## Actor and inbox
 
 FC-001 owns actor generations, admission, settlement and recovery. FC-024,

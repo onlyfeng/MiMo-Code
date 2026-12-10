@@ -7,13 +7,6 @@ source: https://github.com/XiaomiMiMo/MiMo-Code/pull/2795
 
 # Unify Default Harness
 
-Fork integration note (2026-11-13): the report below describes upstream's
-implementation. This fork retains explicit session precedence, so
-`harness: "codex"` wins over `MIMOCODE_CODEX_MODE=false`. Automatic mode
-uses the default harness when the process selector is absent. See
-[FD-005](../../upstream-deviations.md#fd-005--one-resolved-harness-selects-prompt-discovery-and-tools)
-for the active fork contract.
-
 ## Report
 
 **What was built** — Codex mode (Codex prompt + exec toolset) is selected only by
