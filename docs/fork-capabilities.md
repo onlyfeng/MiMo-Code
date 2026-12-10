@@ -1815,6 +1815,8 @@ own source list remains the complete watch surface.
 
 ## FC-011 — fork-facing model prompts and bundled skill guidance
 
+- 2026-12-10: The DOCX persistent-workspace example invokes Python through `uv run --locked` so scripts use the project's locked dependencies. Direct script invocation uses inline dependencies where declared. The PPTX workspace adopts bare initialization alongside its existing image guidance. [Synchronization record](upstream-sync-2026-12-10-044040f9.md).
+
 - 2026-12-04: Actor's detailed description explains when to omit a model override, how to clarify the provider, and why a configured candidate can fail. Model discovery and text-only vision hints use the same candidate terminology. Spawn-first and compact declaration guidance still apply. See C01–C03 in [the synchronization record](upstream-sync-2026-12-04-08a2313e.md).
 
 - 2026-11-26: the bundled `mimocode-docs/reference/config.md` row for `harness_model` still said the field drove "automatic harness inference", which the 2026-11-13 synchronization removed (FD-005). It now matches the config schema description: a legacy compatibility field that does not select the harness or change the API model or transport. `test/skill/mimocode-docs.test.ts` and `test/skill/builtin.test.ts` pass.

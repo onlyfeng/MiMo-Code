@@ -10,15 +10,15 @@ registry/history commit does not advance either behavior reference below.
 
 ## Current review record
 
-- Last reviewed on 2026-12-08. Audited `08a2313edb71171d2a3c2aba4ecd3286b1ebb372..f53b01fd5761cc6ea2e03efad9145e324e398c9f`, upstream pull request #2902.
+- Last reviewed on 2026-12-10. Audited `f53b01fd5761cc6ea2e03efad9145e324e398c9f..044040f973cdcfbc0dc56ca89e68e1930e305ddc`, upstream pull request #2907.
 
-- Scope covers C01–C04 (N=4). [Synchronization record](upstream-sync-2026-12-08-f53b01fd.md).
+- Scope covers C01–C03 (N=3). [Synchronization record](upstream-sync-2026-12-10-044040f9.md).
 
-- Starting main was `2218ad7e087d8d4455d1667f824743c1024b3308`. Starting compat was `754effbe9a2ebaf949be08512a3c4d4758ddd518`. The main runtime snapshot is `16024b041b65050e9534f4739d767e584a179f7b` and the compat runtime snapshot is `5cf13b487259696025060388c3310a41991aa544`.
+- Starting main was `e7562e55492b963ca0b03ad3ec26570dc69a3733`. Starting compat was `59354a24325209a6e693bac79c7d06fef3ab2b6a`. The tested source snapshots are `771f8f56993e47a822b7498a002723231a9f4994` on main and `34cc762b01991b7596cf45381ea4ac2954d87075` on compat.
 
-- Compat inherits Git-generated snapshot and VCS patches, the FC-048 budget and summary scheduling, FC-007 working-tree path resolution and the File.read structured-patch threshold. It also inherits the cache encoding for literal outer quotes and the read-only decoding of historical diffs. All four capabilities use the shared implementation.
+- Compat inherits the Python and Office skills and localized discovery text from main. The full and compact skill catalogs both fingerprint the manifest description, and the exact-name search can load the full skill in compact mode (DC-CONTEXT-001/002).
 
-- The local and CI evidence is recorded against the runtime snapshots. [Synchronization record](upstream-sync-2026-12-08-f53b01fd.md).
+- The source snapshots passed local validation. GitHub rejected the workflow dispatch because Actions was disabled. [Synchronization record](upstream-sync-2026-12-10-044040f9.md).
 
 Earlier review records and dated propagation notes (75 sections, dated 2026-09-09 to 2026-11-06) moved verbatim to [the compat history](dev-compat-registry-history.md#2026-11-07-registry-normalization). They record past decisions; the DC entries below and the current review record above are the live contract.
 
