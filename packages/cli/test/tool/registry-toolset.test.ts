@@ -6,6 +6,7 @@ import taskSummary from "../../src/tool/task.compact.txt"
 import path from "path"
 import { pathToFileURL } from "node:url"
 import { Effect, Layer } from "effect"
+import z from "zod"
 import { ToolRegistry } from "../../src/tool"
 import { Agent } from "../../src/agent/agent"
 import { Flag } from "../../src/flag/flag"
@@ -664,4 +665,51 @@ describe("ToolRegistry.tools: toolset selection", () => {
     )
   })
 
+})
+
+type JsonSchema = { description?: string; const?: string; properties?: Record<string, JsonSchema>; anyOf?: JsonSchema[] }
+
+describe("ToolRegistry compact profile", () => {
+  it.live("rewrites plain tool annotations centrally and validates like the full schema", () =>
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const reg = yield* ToolRegistry.Service
+        const agent = yield* (yield* Agent.Service).get("build")
+        const [full, compact] = yield* Effect.all(
+          [false, true].map((compactContext) =>
+            reg.registered({ providerID: ProviderID.opencode, modelID: ModelID.make("test-model"), agent, compactContext }),
+          ),
+        )
+        const pick = (tools: typeof full, id: string) => {
+          const tool = tools.find((item) => item.id === id)
+          if (!tool) throw new Error(`missing ${id}`)
+          const schema = z.toJSONSchema(tool.parameters) as JsonSchema
+          return { tool, properties: schema.properties ?? {} }
+        }
+
+        const bash = { full: pick(full, "bash"), compact: pick(compact, "bash") }
+        expect(bash.full.properties.command?.description).toBe("The command to execute")
+        expect(bash.compact.properties.command?.description).toBeUndefined()
+        expect(bash.compact.properties.timeout?.description).toBe("Timeout in milliseconds.")
+        for (const input of [{ command: "ls", description: "List files" }, { command: "ls" }, { command: 1 }])
+          expect(bash.compact.tool.parameters.safeParse(input).success).toBe(
+            bash.full.tool.parameters.safeParse(input).success,
+          )
+
+        const webfetch = pick(compact, "webfetch").properties
+        expect(webfetch.url?.description).toBeUndefined()
+        expect(webfetch.timeout?.description).toBe("Seconds, max 120.")
+
+        const cron = pick(compact, "cron").properties.operation?.anyOf ?? []
+        const loop = cron.find((option) => option.properties?.action?.const === "loop")
+        const schedule = cron.find((option) => option.properties?.action?.const === "schedule")
+        expect(loop?.properties?.prompt?.description).toBe("Keep the same prompt when rearming a loop.")
+        expect(schedule?.properties?.prompt?.description).toBeUndefined()
+
+        const history = { full: pick(full, "history"), compact: pick(compact, "history") }
+        expect(history.compact.tool.description).not.toBe(history.full.tool.description)
+        expect(history.compact.tool.parameters).toBe(history.full.tool.parameters)
+      }),
+    ),
+  )
 })

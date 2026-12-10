@@ -10,7 +10,6 @@ import * as Tool from "./tool"
 import { LSP } from "../lsp"
 import { createTwoFilesPatch, diffLines } from "diff"
 import DESCRIPTION from "./edit.txt"
-import COMPACT_DESCRIPTION from "./edit.compact.txt"
 import { File } from "../file"
 import { FileWatcher } from "../file/watcher"
 import { Bus } from "../bus"
@@ -48,18 +47,12 @@ function lock(filePath: string) {
   return next
 }
 
-function makeParameters(compact: boolean) {
-  const field = Tool.fieldDescriptions(compact)
-  return z.object({
-    file_path: z.string().meta(field("Path to the file to modify")),
-    old_string: z.string().meta(field("The text to replace")),
-    new_string: z.string().meta(field("The text to replace it with (must be different from old_string)", "Must differ from old_string.")),
-    replace_all: z.boolean().optional().meta(field("Replace all occurrences of old_string (default false)")),
-  })
-}
-
-const Parameters = makeParameters(false)
-const compactParameters = makeParameters(true)
+const Parameters = z.object({
+  file_path: z.string().describe("Path to the file to modify"),
+  old_string: z.string().describe("The text to replace"),
+  new_string: z.string().describe("The text to replace it with (must be different from old_string)"),
+  replace_all: z.boolean().optional().describe("Replace all occurrences of old_string (default false)"),
+})
 
 export const EditTool = Tool.define(
   "edit",
@@ -69,9 +62,9 @@ export const EditTool = Tool.define(
     const format = yield* Format.Service
     const bus = yield* Bus.Service
 
-    return (compact: boolean) => Effect.succeed({
-      description: compact ? COMPACT_DESCRIPTION : DESCRIPTION,
-      parameters: compact ? compactParameters : Parameters,
+    return {
+      description: DESCRIPTION,
+      parameters: Parameters,
       execute: (params: z.infer<typeof Parameters>, ctx: Tool.Context) =>
         Effect.gen(function* () {
           if (!params.file_path) {
@@ -191,7 +184,7 @@ export const EditTool = Tool.define(
             output,
           }
         }),
-    })
+    }
   }),
 )
 

@@ -8,20 +8,8 @@ import { Ripgrep } from "../file/ripgrep"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { SessionCwd } from "./session-cwd"
 import DESCRIPTION from "./glob.txt"
-import COMPACT_DESCRIPTION from "./glob.compact.txt"
 import * as Tool from "./tool"
 import { resolveCurrentSessionPath } from "@/session/memory-path-template"
-
-function makeParameters(compact: boolean) {
-  const field = Tool.fieldDescriptions(compact)
-  return z.object({
-    pattern: z.string().meta(field("The glob pattern to match files against")),
-    path: z.string().optional().meta(field(
-      'The directory to search in. If not specified, the current working directory will be used. IMPORTANT: Omit this field to use the default directory. DO NOT enter "undefined" or "null" - simply omit it for the default behavior. Must be a valid directory path if provided.',
-      "Omit for cwd or supply a directory path.",
-    )),
-  })
-}
 
 export const GlobTool = Tool.define(
   "glob",
@@ -29,9 +17,17 @@ export const GlobTool = Tool.define(
     const rg = yield* Ripgrep.Service
     const fs = yield* AppFileSystem.Service
 
-    return (compact: boolean) => Effect.succeed({
-      description: compact ? COMPACT_DESCRIPTION : DESCRIPTION,
-      parameters: makeParameters(compact),
+    return {
+      description: DESCRIPTION,
+      parameters: z.object({
+        pattern: z.string().describe("The glob pattern to match files against"),
+        path: z
+          .string()
+          .optional()
+          .describe(
+            `The directory to search in. If not specified, the current working directory will be used. IMPORTANT: Omit this field to use the default directory. DO NOT enter "undefined" or "null" - simply omit it for the default behavior. Must be a valid directory path if provided.`,
+          ),
+      }),
       execute: (params: { pattern: string; path?: string }, ctx: Tool.Context) =>
         Effect.gen(function* () {
           const ins = yield* InstanceState.context
@@ -100,6 +96,6 @@ export const GlobTool = Tool.define(
             output: output.join("\n"),
           }
         }).pipe(Effect.orDie),
-    })
+    }
   }),
 )

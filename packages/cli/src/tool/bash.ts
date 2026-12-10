@@ -5,7 +5,6 @@ import { createWriteStream, existsSync, realpathSync } from "node:fs"
 import * as Tool from "./tool"
 import path from "path"
 import DESCRIPTION from "./bash.txt"
-import COMPACT_DESCRIPTION from "./bash.compact.txt"
 import GPT_DESCRIPTION from "./bash.gpt.txt"
 import { Log } from "../util"
 import { Instance } from "../project/instance"
@@ -108,21 +107,17 @@ const FILES = new Set([
 const FLAGS = new Set(["-destination", "-literalpath", "-path"])
 const SWITCHES = new Set(["-confirm", "-debug", "-force", "-nonewline", "-recurse", "-verbose", "-whatif"])
 
-export function bashDescription(gpt = false, compact = false) {
+export function bashDescription(gpt = false) {
   const name = Shell.name(Shell.acceptable())
-  const fullChaining =
+  const chaining =
     name === "powershell"
       ? "If the commands depend on each other and must run sequentially, avoid '&&' in this shell because Windows PowerShell 5.1 does not support it. Use PowerShell conditionals such as `cmd1; if ($?) { cmd2 }` when later commands must depend on earlier success."
       : "If the commands depend on each other and must run sequentially, use a single `bash` call with '&&' to chain them together (e.g., `git add . && git commit -m \"message\" && git push`). For instance, if one operation must complete before another starts (like mkdir before cp, or git add before git commit), run these operations sequentially in one command instead of assuming they will interleave correctly across calls."
-  const compactChaining =
-    name === "powershell"
-      ? "In Windows PowerShell 5.1 use `cmd1; if ($?) { cmd2 }` for dependent commands; && is unsupported."
-      : "Join short dependent commands with && in one call."
-  return (gpt ? GPT_DESCRIPTION : compact ? COMPACT_DESCRIPTION : DESCRIPTION)
+  return (gpt ? GPT_DESCRIPTION : DESCRIPTION)
     .replaceAll("${directory}", Instance.directory)
     .replaceAll("${os}", process.platform)
     .replaceAll("${shell}", name)
-    .replaceAll("${chaining}", compact ? compactChaining : fullChaining)
+    .replaceAll("${chaining}", chaining)
     .replaceAll("${maxTokens}", String(DEFAULT_MAX_OUTPUT_TOKENS))
 }
 
@@ -156,43 +151,35 @@ const GIT_DESTRUCTIVE = new Map<string, Set<string>>([
   ["stash", new Set(["drop", "clear"])],
 ])
 
-function makeParameters(compact: boolean) {
-  const field = Tool.fieldDescriptions(compact)
-  return z.object({
-    command: z.string().meta(field("The command to execute")),
-    timeout: z.number().meta(field("Optional timeout in milliseconds", "Timeout in milliseconds.")).optional(),
-    max_output_tokens: z
-      .number()
-      .int()
-      .positive()
-      .meta(
-        field(
-          `Maximum approximate tokens returned inline. Defaults to ${DEFAULT_MAX_OUTPUT_TOKENS}. Full output is saved to tool storage when this limit is exceeded.`,
-          "Maximum inline tokens.",
-        ),
-      )
-      .optional(),
-    workdir: z.string().meta(field(`Working directory for the command.`)).optional(),
-    interactive: z
-      .boolean()
-      .meta(
-        field(
-          "Set to true when the command requires user interaction (password input, y/N confirmation, SSH key passphrase, etc). The terminal will be handed to the user for direct interaction.",
-        ),
-      )
-      .optional(),
-    description: z
-      .string()
-      .meta(
-        field(
-          "Clear, concise description of what this command does in 5-10 words. Examples:\nInput: ls\nOutput: Lists files in current directory\n\nInput: git status\nOutput: Shows working tree status\n\nInput: npm install\nOutput: Installs package dependencies\n\nInput: mkdir foo\nOutput: Creates directory 'foo'",
-        ),
-      ),
-  })
-}
-
-const Parameters = makeParameters(false)
-const compactParameters = makeParameters(true)
+const Parameters = z.object({
+  command: z.string().describe("The command to execute"),
+  timeout: z.number().describe("Optional timeout in milliseconds").optional(),
+  max_output_tokens: z
+    .number()
+    .int()
+    .positive()
+    .describe(
+      `Maximum approximate tokens returned inline. Defaults to ${DEFAULT_MAX_OUTPUT_TOKENS}. Full output is saved to tool storage when this limit is exceeded.`,
+    )
+    .optional(),
+  workdir: z
+    .string()
+    .describe(
+      `Working directory for the command.`,
+    )
+    .optional(),
+  interactive: z
+    .boolean()
+    .describe(
+      "Set to true when the command requires user interaction (password input, y/N confirmation, SSH key passphrase, etc). The terminal will be handed to the user for direct interaction.",
+    )
+    .optional(),
+  description: z
+    .string()
+    .describe(
+      "Clear, concise description of what this command does in 5-10 words. Examples:\nInput: ls\nOutput: Lists files in current directory\n\nInput: git status\nOutput: Shows working tree status\n\nInput: npm install\nOutput: Installs package dependencies\n\nInput: mkdir foo\nOutput: Creates directory 'foo'",
+    ),
+})
 
 type Part = {
   type: string
@@ -975,15 +962,15 @@ export const BashTool = Tool.define(
       }
     })
 
-    return (compact: boolean) =>
+    return () =>
       Effect.sync(() => {
         const shell = Shell.acceptable()
         const name = Shell.name(shell)
         log.info("bash tool using shell", { shell })
 
         return {
-          description: bashDescription(false, compact),
-          parameters: compact ? compactParameters : Parameters,
+          description: bashDescription(),
+          parameters: Parameters,
           execute: (params: z.infer<typeof Parameters>, ctx: Tool.Context) =>
             Effect.gen(function* () {
               const effectiveCwd = SessionCwd.get(ctx.sessionID)

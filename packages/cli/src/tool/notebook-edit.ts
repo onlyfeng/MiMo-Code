@@ -4,7 +4,6 @@ import { Effect } from "effect"
 import { createTwoFilesPatch } from "diff"
 import * as Tool from "./tool"
 import DESCRIPTION from "./notebook-edit.txt"
-import COMPACT_DESCRIPTION from "./notebook-edit.compact.txt"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
 import { Bus } from "../bus"
 import { File } from "../file"
@@ -13,31 +12,24 @@ import { Instance } from "../project/instance"
 import { SessionCwd } from "./session-cwd"
 import { assertWriteAllowed, askEditUnlessMemory } from "./external-directory"
 
-function makeParameters(compact: boolean) {
-  const field = Tool.fieldDescriptions(compact)
-  return z.object({
-    notebook_path: z.string().meta(field("Path to the .ipynb file")),
-    cell_id: z
-      .string()
-      .optional()
-      .meta(field(
-        "Cell id from the `read` tool's <cell id=\"...\"> output. Required for replace/delete; for insert, the new cell is added after this cell (or at the beginning if omitted).",
-        "Cell ID from read.",
-      )),
-    new_source: z.string().optional().meta(field("The cell's new content. Required for replace and insert; ignored for delete.")),
-    cell_type: z
-      .enum(["code", "markdown"])
-      .optional()
-      .meta(field("Cell type. Required for insert; for replace, defaults to the existing cell's type.")),
-    edit_mode: z
-      .enum(["replace", "insert", "delete"])
-      .optional()
-      .meta(field("Operation to perform. Defaults to replace.")),
-  })
-}
-
-const Parameters = makeParameters(false)
-const compactParameters = makeParameters(true)
+const Parameters = z.object({
+  notebook_path: z.string().describe("Path to the .ipynb file"),
+  cell_id: z
+    .string()
+    .optional()
+    .describe(
+      "Cell id from the `read` tool's <cell id=\"...\"> output. Required for replace/delete; for insert, the new cell is added after this cell (or at the beginning if omitted).",
+    ),
+  new_source: z.string().optional().describe("The cell's new content. Required for replace and insert; ignored for delete."),
+  cell_type: z
+    .enum(["code", "markdown"])
+    .optional()
+    .describe("Cell type. Required for insert; for replace, defaults to the existing cell's type."),
+  edit_mode: z
+    .enum(["replace", "insert", "delete"])
+    .optional()
+    .describe("Operation to perform. Defaults to replace."),
+})
 
 type NotebookCell = {
   cell_type: "code" | "markdown" | "raw"
@@ -95,9 +87,9 @@ export const NotebookEditTool = Tool.define(
     const fs = yield* AppFileSystem.Service
     const bus = yield* Bus.Service
 
-    return (compact: boolean) => Effect.succeed({
-      description: compact ? COMPACT_DESCRIPTION : DESCRIPTION,
-      parameters: compact ? compactParameters : Parameters,
+    return {
+      description: DESCRIPTION,
+      parameters: Parameters,
       execute: (params: z.infer<typeof Parameters>, ctx: Tool.Context) =>
         Effect.gen(function* () {
           const editMode = params.edit_mode ?? "replace"
@@ -225,6 +217,6 @@ export const NotebookEditTool = Tool.define(
             output: `Notebook updated: ${editMode} on ${path.relative(Instance.worktree, notebookPath)}.`,
           }
         }).pipe(Effect.orDie),
-    })
+    }
   }),
 )

@@ -310,8 +310,16 @@ unchanged until a user sets them.
   after merging project, global and managed configuration. Compact mode shortens
   model-facing descriptions and adds on-demand guides. A full-context actor
   and a forked checkpoint writer use the mode recorded in their captured prefix.
+  Plain built-in tools keep their `main` source; `tool/compact-context.ts` swaps
+  their guide and field summaries in `ToolRegistry` and overrides only the JSON
+  Schema sent to the model, so validation stays on the original schema. A plugin
+  that rebuilds such a schema in `tool.definition` gets the full field text back.
+  Only actor, workflow, skill and skill search read the `compact` init argument,
+  because their compact profile changes behavior as well as text.
 - **Watch** Compare changes in `actor.txt`, `workflow.txt` and system prompts with
   their compact guidance, particularly examples that steer model tool selection.
+  When upstream renames or adds a field in a tool listed in `compact-context.ts`,
+  check its summary path; an unlisted field simply loses its description in compact mode.
   Keep custom skill descriptions intact so author-defined invocation conditions stay visible.
   Changes to skill manifests, search, permissions or Codex exec may affect when
   a compact catalog can safely replace full descriptions.

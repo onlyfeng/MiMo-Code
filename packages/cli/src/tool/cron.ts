@@ -1,6 +1,5 @@
 import * as Tool from "./tool"
 import DESCRIPTION from "./cron.txt"
-import COMPACT_DESCRIPTION from "./cron.compact.txt"
 import z from "zod"
 import { Effect } from "effect"
 import { Scheduler } from "@/cron/scheduler"
@@ -10,85 +9,71 @@ import type { SessionID } from "../session/schema"
 
 const id = "cron"
 
-function makeParameters(compact: boolean) {
-  const field = Tool.fieldDescriptions(compact)
-  const sessionFlag = z.string().min(1).optional().meta(field("Session id to act on. Defaults to current session."))
-  const kindSchema = z.enum(["cron", "loop"])
+const sessionFlag = z.string().min(1).optional().describe("Session id to act on. Defaults to current session.")
+const kindSchema = z.enum(["cron", "loop"])
 
-  const scheduleOperation = z.strictObject({
-    action: z.literal("schedule"),
-    cron: z.string().min(1).meta(field("5-field cron expression (minute hour dom month dow), evaluated in UTC.")),
-    prompt: z.string().min(1).meta(field("Prompt to send to the agent when the job fires.")),
-    one_shot: z.boolean().optional().meta(field("If true, run once and remove.")),
-    durable: z.boolean().optional().meta(field("If true, persist across session restart.")),
-    permanent: z
-      .boolean()
-      .optional()
-      .meta(field("With durable, keep a recurring job past the 7-day age limit until it is deleted.")),
-    session_id: sessionFlag,
-  })
+const scheduleOperation = z.strictObject({
+  action: z.literal("schedule"),
+  cron: z.string().min(1).describe("5-field cron expression (minute hour dom month dow), evaluated in UTC."),
+  prompt: z.string().min(1).describe("Prompt to send to the agent when the job fires."),
+  one_shot: z.boolean().optional().describe("If true, run once and remove."),
+  durable: z.boolean().optional().describe("If true, persist across session restart."),
+  permanent: z
+    .boolean()
+    .optional()
+    .describe("With durable, keep a recurring job past the 7-day age limit until it is deleted."),
+  session_id: sessionFlag,
+})
 
-  const loopOperation = z.strictObject({
-    action: z.literal("loop"),
-    delay_seconds: z
-      .number()
-      .int()
-      .min(1)
-      .max(86_400)
-      .meta(field("Delay before next fire; clamped to [60, 3600] by scheduler.", "Scheduler clamps to 60–3600.")),
-    prompt: z
-      .string()
-      .min(1)
-      .meta(field("Loop body prompt; identifies the loop across turns.", "Keep the same prompt when rearming a loop.")),
-    reason: z.string().min(1).optional().meta(field("Why this loop is being armed/extended.")),
-    session_id: sessionFlag,
-  })
+const loopOperation = z.strictObject({
+  action: z.literal("loop"),
+  delay_seconds: z.number().int().min(1).max(86_400).describe("Delay before next fire; clamped to [60, 3600] by scheduler."),
+  prompt: z.string().min(1).describe("Loop body prompt; identifies the loop across turns."),
+  reason: z.string().min(1).optional().describe("Why this loop is being armed/extended."),
+  session_id: sessionFlag,
+})
 
-  const listOperation = z.strictObject({
-    action: z.literal("list"),
-    kind: kindSchema.optional().meta(field("Filter by job kind.")),
-    durable_only: z.boolean().optional().meta(field("Only show durable jobs.")),
-    session_id: sessionFlag,
-  })
+const listOperation = z.strictObject({
+  action: z.literal("list"),
+  kind: kindSchema.optional().describe("Filter by job kind."),
+  durable_only: z.boolean().optional().describe("Only show durable jobs."),
+  session_id: sessionFlag,
+})
 
-  const getOperation = z.strictObject({
-    action: z.literal("get"),
-    id: z.string().min(1).meta(field("Job id returned by schedule/list.")),
-    session_id: sessionFlag,
-  })
+const getOperation = z.strictObject({
+  action: z.literal("get"),
+  id: z.string().min(1).describe("Job id returned by schedule/list."),
+  session_id: sessionFlag,
+})
 
-  const deleteOperation = z.strictObject({
-    action: z.literal("delete"),
-    id: z.string().min(1).meta(field("Job id to cancel.")),
-    session_id: sessionFlag,
-  })
+const deleteOperation = z.strictObject({
+  action: z.literal("delete"),
+  id: z.string().min(1).describe("Job id to cancel."),
+  session_id: sessionFlag,
+})
 
-  const renameOperation = z.strictObject({
-    action: z.literal("rename"),
-    id: z.string().min(1).meta(field("Job id whose prompt body to replace.")),
-    prompt: z.string().min(1).meta(field("New prompt body.")),
-    session_id: sessionFlag,
-  })
+const renameOperation = z.strictObject({
+  action: z.literal("rename"),
+  id: z.string().min(1).describe("Job id whose prompt body to replace."),
+  prompt: z.string().min(1).describe("New prompt body."),
+  session_id: sessionFlag,
+})
 
-  return z.strictObject({
-    // .meta({ type: "object" }) is REQUIRED — without it, the emitted JSON
-    // schema's `operation` node has only `anyOf`, no `type`. Some models
-    // then stringify the entire envelope; see task.ts:117 for full context.
-    operation: z
-      .discriminatedUnion("action", [
-        scheduleOperation,
-        loopOperation,
-        listOperation,
-        getOperation,
-        deleteOperation,
-        renameOperation,
-      ])
-      .meta({ type: "object" }),
-  })
-}
-
-const parameters = makeParameters(false)
-const compactParameters = makeParameters(true)
+const parameters = z.strictObject({
+  // .meta({ type: "object" }) is REQUIRED — without it, the emitted JSON
+  // schema's `operation` node has only `anyOf`, no `type`. Some models
+  // then stringify the entire envelope; see task.ts:117 for full context.
+  operation: z
+    .discriminatedUnion("action", [
+      scheduleOperation,
+      loopOperation,
+      listOperation,
+      getOperation,
+      deleteOperation,
+      renameOperation,
+    ])
+    .meta({ type: "object" }),
+})
 
 type CronInput = z.infer<typeof parameters>
 type CronOperation = CronInput
@@ -233,10 +218,10 @@ export const CronTool = Tool.define<typeof parameters, Metadata, Scheduler>(
       }
     })
 
-    return (compact: boolean) => Effect.succeed({
-      description: compact ? COMPACT_DESCRIPTION : DESCRIPTION,
-      parameters: compact ? compactParameters : parameters,
+    return {
+      description: DESCRIPTION,
+      parameters,
       execute: (args: z.infer<typeof parameters>, ctx: Tool.Context<Metadata>) => run(args, ctx).pipe(Effect.orDie),
-    } satisfies Tool.DefWithoutID<typeof parameters, Metadata>)
+    } satisfies Tool.DefWithoutID<typeof parameters, Metadata>
   }),
 )
