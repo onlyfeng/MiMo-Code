@@ -1636,6 +1636,7 @@ own source list remains the complete watch surface.
   `packages/cli/bunfig.toml`, `packages/cli/test/preload.ts`,
   `packages/cli/test/fixture/fixture.ts`,
   `packages/cli/test/fixture/fixture-root.test.ts`,
+  `packages/cli/test/cron/end-to-end.test.ts`,
   `packages/cli/test/tool/{bash,webfetch,read}.test.ts`,
   `packages/cli/test/tool/websearch.test.ts` (only on `dev/compat`, DC-WEBSEARCH-001),
   `packages/cli/test/server/{workflows-route,session-messages,session-task-route,session-select,title-authority,session-actions}.test.ts`,
@@ -1655,6 +1656,11 @@ own source list remains the complete watch surface.
   complete local hash shards, positive/negative JUnit verifier fixtures, and
   exact-SHA CI for the reviewed behavior tree when published; local tests do not
   substitute for that remote evidence.
+  Run `test/cron/end-to-end.test.ts` and `test/session/classify-integration.test.ts`
+  in one process to check isolation. Stopping the scheduler leaves session
+  tasks in memory. The cron fixture clears those tasks and loop state and
+  restores the cron settings after each case, so a recurring task without
+  a creator cannot fire into the next suite's model requests.
 - POLICY-03 lifecycle review (the model API admission clauses are historical
   and retired by FD-004; listener shutdown still exists): the TUI worker stops model API admission and
   joins pending listener startup before checkpoint draining and instance
