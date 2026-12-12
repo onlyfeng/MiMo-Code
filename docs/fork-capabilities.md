@@ -1637,6 +1637,7 @@ own source list remains the complete watch surface.
   `packages/cli/test/fixture/fixture.ts`,
   `packages/cli/test/fixture/fixture-root.test.ts`,
   `packages/cli/test/cron/end-to-end.test.ts`,
+  `packages/cli/test/actor/abandon-question-bootstrap.test.ts`,
   `packages/cli/test/tool/{bash,webfetch,read}.test.ts`,
   `packages/cli/test/tool/websearch.test.ts` (only on `dev/compat`, DC-WEBSEARCH-001),
   `packages/cli/test/server/{workflows-route,session-messages,session-task-route,session-select,title-authority,session-actions}.test.ts`,
@@ -1661,6 +1662,13 @@ own source list remains the complete watch surface.
   tasks in memory. The cron fixture clears those tasks and loop state and
   restores the cron settings after each case, so a recurring task without
   a creator cannot fire into the next suite's model requests.
+  Run `test/actor/cancel-notification.test.ts` immediately before
+  `test/actor/abandon-question-bootstrap.test.ts` in one process. The latter
+  traces the whole SQLite driver. Use a fresh in-memory database and finish
+  its initial history backfill before seeding the two projects. Otherwise
+  background indexing or, on `dev/compat`, an earlier session's inbox wake
+  can issue transcript queries while the trace is active. Keep the assertion
+  that bootstrap reads neither messages nor parts.
 - POLICY-03 lifecycle review (the model API admission clauses are historical
   and retired by FD-004; listener shutdown still exists): the TUI worker stops model API admission and
   joins pending listener startup before checkpoint draining and instance
