@@ -42,7 +42,7 @@ import { Log } from "@/util"
 import { LspTool } from "./lsp"
 import * as Truncate from "./truncate"
 import { ApplyPatchTool } from "./apply_patch"
-import { Effect, Exit, Layer, Context } from "effect"
+import { Effect, Exit, Fiber, Layer, Context, type Scope } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/unstable/http"
 import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
 import * as CrossSpawnSpawner from "@/effect/cross-spawn-spawner"
@@ -302,11 +302,24 @@ export const layer = Layer.effect(
           }
         })
 
-        // Most instances use one profile. A frozen request can rebind the other
-        // on demand; concurrent requests share its initialization and plugins.
-        const full = yield* Effect.cached(load(false))
-        const compact = yield* Effect.cached(load(true))
-        return { select: (override = configured) => (override ? compact : full) }
+        // Start each profile on demand in the registry's scope. Caching load()
+        // directly would replay the first caller's interruption until reload.
+        const context = yield* Effect.context<Scope.Scope>()
+        const start = (compact: boolean) =>
+          Effect.cached(
+            load(compact).pipe(
+              Effect.forkScoped,
+              Effect.updateContext<never, Scope.Scope>(() => context),
+            ),
+          )
+        const full = yield* start(false)
+        const compact = yield* start(true)
+        return {
+          // Only publishing the fiber is atomic. Await the Exit as data so a
+          // reload can notify every waiter before each propagates interruption.
+          select: (override = configured) =>
+            (override ? compact : full).pipe(Effect.uninterruptible, Effect.flatMap(Fiber.await), Effect.flatten),
+        }
       }),
     )
 

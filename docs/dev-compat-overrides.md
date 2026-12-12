@@ -316,6 +316,10 @@ unchanged until a user sets them.
   that rebuilds such a schema in `tool.definition` gets the full field text back.
   Only actor, workflow, skill and skill search read the `compact` init argument,
   because their compact profile changes behavior as well as text.
+  Each profile starts once on demand in the registry's instance scope. Stopping
+  the first request cancels its wait and leaves initialization available to
+  concurrent and later requests. Reload closes both profiles, interrupts
+  in-flight initialization and lets the next request build a fresh profile.
 - **Watch** Compare changes in `actor.txt`, `workflow.txt` and system prompts with
   their compact guidance, particularly examples that steer model tool selection.
   When upstream renames or adds a field in a tool listed in `compact-context.ts`,
@@ -324,8 +328,10 @@ unchanged until a user sets them.
   Changes to skill manifests, search, permissions or Codex exec may affect when
   a compact catalog can safely replace full descriptions.
 - **Tests** Run `test/cli/compact-context.test.ts`, `test/session/system.test.ts`,
-  `test/session/prompt-skill-command-multi.test.ts` and `test/tool/registry-toolset.test.ts`
-  from `packages/cli`. The opt-in `test/tool/actor-spawn-preference.test.ts`
+  `test/session/prompt-skill-command-multi.test.ts`, `test/tool/registry-toolset.test.ts`
+  and `test/session/tool-gate-cancel.test.ts` from `packages/cli`. Cover cancellation
+  and reload in both profiles and send, resume and edit after a cold start stops.
+  The opt-in `test/tool/actor-spawn-preference.test.ts`
   compares actual delegation decisions across modes on the same model.
 
 ## DC-CONTEXT-001 — model-visible content caps and request preflight
