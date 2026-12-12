@@ -77,6 +77,7 @@ The dated notes that entries carried through 2026-11-26 (178 notes and one super
 | FC-054 | Log sink writes, opens and closes in `util/log.ts` | Fork hardening of the upstream log queue | A sink that stops answering is abandoned after `writeTimeout`; the queue, flush and shutdown never wait on it forever |
 | FC-055 | `@ai-sdk/google` 3.0.73 `thinkingLevel` patch and `GOOGLE_SDK_EFFORTS` in `provider/transform.ts` | Fork patch of the dependency upstream pins unpatched | Send a declared Gemini `xhigh` through the direct Google SDKs; gateways fronting Gemini keep four levels; retire when upstream pins `@ai-sdk/google` >= 3.0.146 and allows `xhigh` |
 | FC-056 | file-hook artifact import in `plugin/index.ts` (`importFromDisk`) | Fork fix for compiled Windows binaries; upstream imports the artifact directly | Keep hook artifacts next to their hook and import them from on-disk code until Bun's embedded resolver sees new files |
+| FC-057 | GPT-6.2 Responses developer prefix on OpenAI OAuth and Copilot | Fork adaptation of Responses request construction | Send the final prefix once in `input` for matching API model IDs |
 
 Grouped sections: [Actor and inbox](#actor-and-inbox) holds FC-001, FC-024, FC-031, FC-037, FC-038 and FC-043; [Checkpoint writer and ladder](#checkpoint-writer-and-ladder) holds FC-002, FC-021, FC-027, FC-028, FC-029, FC-036, FC-044, FC-045, FC-046 and FC-047. Every other entry keeps its own section in numeric order. Retired identifiers FC-003 (2026-09-15) and FC-018 (2026-09-24) are not reused; their entries moved verbatim to [the shared history](fork-registry-history.md#2026-11-07-registry-normalization). Retired identifier FC-050 (2026-12-10) is not reused; its entry moved verbatim to [the shared history](fork-registry-history.md#2026-12-10-legacy-session-records-migration).
 
@@ -1549,8 +1550,9 @@ own source list remains the complete watch surface.
 - CI layout: shards keep the stable path hash. Re-measured on 2026-11-26,
   upstream's duration-weighted split would save about 84 s of wall-clock per run
   and no runner minutes, while moving files between shards whenever a test file
-  is added; `script/test-shard.ts` ships unused and `test/script/test-shard.test.ts`
-  covers only that tool. Revisit if a shard approaches its 12-minute budget.
+  is added. `packages/cli/script/test-shard.ts` ships unused and
+  `packages/cli/test/script/test-shard.test.ts` covers only that tool.
+  Revisit if a shard approaches its 12-minute budget.
   Dedicated discovery-checked, JUnit-verified jobs run `subagent-resume-negatives`
   and `test/bus/bus-integration.test.ts` (both trigger upstream's shared
   log-queue stall: on Linux the bus suite's busy-SSE disposal loses a log write
@@ -1634,7 +1636,8 @@ own source list remains the complete watch surface.
   `packages/cli/bunfig.toml`, `packages/cli/test/preload.ts`,
   `packages/cli/test/fixture/fixture.ts`,
   `packages/cli/test/fixture/fixture-root.test.ts`,
-  `packages/cli/test/tool/{bash,webfetch,websearch,read}.test.ts`,
+  `packages/cli/test/tool/{bash,webfetch,read}.test.ts`,
+  `packages/cli/test/tool/websearch.test.ts` (only on `dev/compat`, DC-WEBSEARCH-001),
   `packages/cli/test/server/{workflows-route,session-messages,session-task-route,session-select,title-authority,session-actions}.test.ts`,
   `packages/cli/test/cli/tui/worker-listener.test.ts`,
   `packages/cli/test/workflow/runtime-worktree.test.ts`,
@@ -1720,8 +1723,13 @@ own source list remains the complete watch surface.
   absolute `source.path` or a `file:` URL, never a fabricated Read result, and
   the fork tags it with `metadata.userImageAttachment`. Legacy envelopes (tagged
   text ending in `## My request:`, persisted 2026-09-17 to 2026-11-26 after the
-  user body) were closed once into that reminder form by migration
-  `20261210000000_migrate_legacy_session_records`; reads keep stored order. An attachment-only all-synthetic prompt keeps the caller `system`
+  user body) are closed in place. `20261210000000_migrate_legacy_session_records`
+  covered stored parts. `20261212000000_repair_legacy_image_events` also covers
+  stored `message.part.updated.1` events and parts replayed since the first
+  migration. Legacy JSON storage imported after the SQL migrations gets the
+  same conversion on import. Only synthetic text with the image tag and the
+  exact old suffix qualifies. Reads preserve stored order.
+  An attachment-only all-synthetic prompt keeps the caller `system`
   on the persisted user (`prompt.system ?? input.system`) while still skipping
   the `resolvePrompt` fallback. Provider-overflow compaction no longer clones
   the request (upstream #2888 removed the replay): the original message and its
@@ -1743,10 +1751,14 @@ own source list remains the complete watch surface.
   adapted to fork hook, skill-activation, and side-effect-boundary rules.
 - Watch surfaces: `packages/cli/src/session/message-v2.ts`,
   `packages/cli/src/session/processor.ts`,
-  `packages/cli/src/session/compaction.ts`, and synthetic producers in
+  `packages/cli/src/session/compaction.ts`, `packages/cli/src/storage/json-migration.ts`,
+  `packages/cli/migration/20261212000000_repair_legacy_image_events/migration.sql`,
+  `packages/cli/src/sync/index.ts`, and synthetic producers in
   prompt, checkpoint, plan, dream, and distill flows.
-- Tests/evidence: `test/storage/legacy-session-records-migration.test.ts`
-  (legacy envelopes close, current reminders stay byte-identical), the persisted read-back,
+- Tests/evidence: `packages/cli/test/storage/legacy-session-records-migration.test.ts`
+  (local reads and replay agree at model input, reapplication writes nothing),
+  `packages/cli/test/storage/json-migration.test.ts` (legacy JSON import,
+  current reminders and ordinary quotations), the persisted read-back,
   envelope and attachment-only-system cases of `test/session/prompt.test.ts`,
   the no-clone provider-overflow case of `test/session/prompt-effect.test.ts`,
   `test/session/tool-gate-cancel.test.ts`, `test/history/import.test.ts`,
@@ -1761,9 +1773,10 @@ own source list remains the complete watch surface.
   plus retry isolation for ephemeral title requests.
 - Review basis: upstream `6203ea2e292b86e0f45d2ff2043f19bcfdcfbc85`;
   main behavior `aa2dbe494fb5903f918d8d7cd8b6d04404acb031`.
-- Retirement condition: the legacy image-envelope reorder retires on its own
-  once rows persisted before 2026-11-26 no longer need their original order.
-  Otherwise: upstream provides equivalent provenance and complete
+- Retirement condition: retain shipped migrations. Any replacement must keep
+  stored order and closed reminders consistent across local reads, event
+  replay and supported legacy storage imports. Upstream must also provide
+  equivalent provenance and complete
   hook/retry text-part lifecycle, no-side-effect-replay behavior, and local-only
   retry publication for ephemeral or non-main requests, and regenerated
   artifacts preserve the same source discriminator.
@@ -2275,10 +2288,17 @@ own source list remains the complete watch surface.
 - Canonical owner: fork `main` history projection; inherited unchanged by `dev/compat`.
 - Observable contract: SQLite projection keeps JSON escapes until final parsing so NUL-containing strings survive old SQLite. Individual preview fields are selected by a 4,000-byte decoded-value check; the complete projected attachment metadata list is checked against 4,000 bytes of serialized JSON. Both decisions occur in SQLite before crossing the driver boundary. Escaping and multiple fields add JSON bytes: this is not a 4,000-byte bound on a field's serialized representation, the whole driver row, SQLite's internal materialization cost or complete `history get` results. Inline data URLs are omitted from previews, while original attachment positions/locators and raw stored data remain unchanged.
 - An oversized attachment list produces a structural omission notice, never a fabricated `tool:0` attachment. A real attachment whose MIME equals the notice text remains an attachment because its URL key distinguishes the shape, including a null URL after data removal.
-- Legacy retry rows: migration `20261210000000_migrate_legacy_session_records` rewrote, once, every historical error-based `retry` part without a string `message` (in `part` rows and stored `message.part.updated.1` sync events) to the strict public `RetryPart`: the joined error message and response body, `phase: "stream"`, `scope: "live-step"`, `kind: "unknown"`, attempt 0 when absent, and `next`/`time.updated` at the created time. The message is joined as JSON text, so an embedded NUL survives Bun's SQLite. Readers, sync replay, import and export use upstream's strict schema with no normalization; an export file written before 2026-10-22 that holds such a part no longer imports, as upstream.
+- Legacy retry rows: migration `20261210000000_migrate_legacy_session_records` rewrote, once, every historical error-based `retry` part without a string `message` (in `part` rows and stored `message.part.updated.1` sync events) to the strict public `RetryPart`: the joined error message and response body, `phase: "stream"`, `scope: "live-step"`, `kind: "unknown"`, attempt 0 when absent, and `next`/`time.updated` at the created time. The message is joined as JSON text, so an embedded NUL survives Bun's SQLite. Readers, sync replay, session file import and export use upstream's strict schema with no normalization; an export file written before 2026-10-22 that holds such a part no longer imports, as upstream.
+- Legacy JSON storage: `JsonMigration.run` runs after the SQL migrations.
+  It converts error-based retries with a missing or null message before indexing
+  imported parts. An unrecognized retry without a string message is reported
+  by filename and skipped so valid siblings can still be indexed. This path
+  is separate from the strict session export file importer.
 - Upstream relationship: adopts uniform indexing, transactional import and resumable one-time migration; retains NUL-fidelity and SQL-preview/locator corrections. Startup after completed migration does not promise repair of later missed asynchronous index writes. Upstream ships the strict durable `RetryPart` schema with no legacy-row normalization or migration; the fork migrates its stored rows instead.
-- Watch surfaces: `packages/cli/src/history/projection.ts`, `packages/cli/src/history/media.ts`, `packages/cli/src/history/service.ts`, `packages/cli/src/history/import.ts` and `packages/cli/src/history/extract.ts`; for the retry migration, `packages/cli/migration/20261210000000_migrate_legacy_session_records/migration.sql`. Read actual producers/callers when upstream reorganizes these paths. The fork-different production files are `projection.ts` and `media.ts` under `history/`.
+- Watch surfaces: `packages/cli/src/history/projection.ts`, `packages/cli/src/history/media.ts`, `packages/cli/src/history/service.ts`, `packages/cli/src/history/import.ts` and `packages/cli/src/history/extract.ts`. For the retry migration watch `packages/cli/migration/20261210000000_migrate_legacy_session_records/migration.sql` and `packages/cli/src/storage/json-migration.ts`. Read actual producers/callers when upstream reorganizes these paths. The fork-different production files are `projection.ts` and `media.ts` under `history/`.
 - Tests/evidence: `packages/cli/test/history/` NUL/projection/media/attachment-around tests and the C05 record in [selected synchronization](upstream-sync-2026-09-15-5198ff54.md). The accepted final history run has 68 passes, five upstream benchmark skips, and 625 assertions; this audit does not rerun or relabel that evidence. Legacy retry rows: `packages/cli/test/storage/legacy-session-records-migration.test.ts` covers the rewritten part and sync-event shapes against the strict schema, including an embedded NUL.
+  `packages/cli/test/storage/json-migration.test.ts` checks conversion before
+  indexing, embedded NULs, malformed records and sibling search results.
 - Review basis: upstream `5198ff540efb5ca9fff2baa64555324d43a721b9`, main runtime/test behavior `4eacc84dccf83c22f533c35bea282d4c5a38cacd` (history fixes already present at `64e47eb7695e3ce137ba95a6d1f5b4b381eed58d`).
 - Retirement condition: upstream supplies equivalent NUL fidelity, SQL-side field/list budgets and structural locator-safe omission behavior, proven against raw retrieval and real preview formatting.
 
@@ -2513,6 +2533,14 @@ own source list remains the complete watch surface.
 - Upstream relationship: upstream `7bc7dc3a` resolves the variant the same way.
   Fork fix of shared code. Both branches use the `main` resolver. The
   `dev/compat` model-selection preview calls it too (DC-TUI-001).
+- Spawn boundary: `packages/cli/src/session/model-selection.ts` and
+  `packages/cli/test/session/spawn-variant.test.ts` live on `main` and are
+  inherited unchanged. Prompt `resolve` resolves group references without a
+  caller provider and accepts an explicit variant as supplied. Only the
+  `dev/compat` actor tool (`packages/cli/src/tool/actor.ts`, DC-ACTOR-002)
+  calls `spawnVariant` and `unknownVariantMessage` in production. It resolves
+  the agent model with the caller's provider and rejects unlisted explicit
+  variants. This does not add an actor model selector to `main`.
 - Watch surfaces: `previousModel`, `lastModel`, `continuedVariant`,
   `agentVariant`, `createUserMessage`, `shell` and `command` in
   `packages/cli/src/session/prompt.ts`; `resolveDrainSeed` in
@@ -3448,3 +3476,29 @@ own source list remains the complete watch surface.
 - Exit condition: retire `importFromDisk` when a compiled Windows binary on
   the pinned Bun imports a freshly written artifact from embedded code; re-test
   on each Bun upgrade.
+
+## FC-057 — GPT-6.2 Responses developer prefix
+
+- Status: active
+- Canonical owner: fork `main`, inherited by `dev/compat`.
+- Observable contract: `prefersDeveloperPrefix` matches the API model ID
+  `gpt-6.2-sol` or `gpt-6.2-astra`, including hyphenated suffixes. A local
+  alias does not determine the match. On OpenAI OAuth with `@ai-sdk/openai`
+  Responses, the final nonempty string `instructions` after `chat.params`
+  becomes a leading developer item in `input`. The request omits the
+  top-level copy. Copilot Responses defaults to the developer role for the
+  same IDs. Direct API-key Responses keeps its SDK behavior, older OAuth
+  models keep `instructions` and Chat Completions keeps its system message.
+- Upstream relationship: upstream `044040f9` lacks the OAuth conversion
+  and the matching Copilot default. This is independent of FC-053 reasoning
+  options and provider routing.
+- Watch surfaces: `packages/cli/src/provider/openai-responses.ts`,
+  `packages/cli/src/session/llm.ts` and
+  `packages/cli/src/provider/sdk/copilot/responses/openai-responses-language-model.ts`.
+- Tests/evidence: `packages/cli/test/session/llm.test.ts` checks requests
+  for all five routes on the first and following turns using a model alias.
+  The tests establish wire shape and a single copy of the prefix. They do
+  not measure cache hits or billing. Introduced in `8287d573`.
+- Retirement condition: upstream or the pinned SDKs provide the same
+  post-plugin prefix placement on both affected routes, with the alias,
+  follow-up and unaffected-route request checks still passing.
