@@ -264,6 +264,120 @@ describe("JSON to SQLite migration", () => {
     expect(db.select().from(HistoryIndexMigrationTable).get()?.phase).toBe("done")
   })
 
+  async function importParts(parts: Record<string, unknown>) {
+    await writeProject(storageDir, fixtures.project)
+    await writeSession(storageDir, fixtures.project.id, fixtures.session)
+    const message = fixtures.message
+    await Bun.write(path.join(storageDir, "message", message.sessionID, `${message.id}.json`), JSON.stringify(message))
+    for (const [id, value] of Object.entries(parts)) {
+      await Bun.write(path.join(storageDir, "part", message.id, `${id}.json`), JSON.stringify(value))
+    }
+    return JsonMigration.run(db)
+  }
+
+  function storedPart(id: string): unknown {
+    return db
+      .select()
+      .from(PartTable)
+      .all()
+      .find((row) => row.id === id)?.data
+  }
+
+  test("a legacy retry is searchable without rolling back the other parts in its batch", async () => {
+    const current = {
+      type: "retry",
+      attempt: 3,
+      phase: "request",
+      scope: "request",
+      kind: "network",
+      message: "current",
+      next: 90,
+      time: { created: 3, updated: 4 },
+    }
+    const stats = await importParts({
+      prt_body: { type: "text", text: "siblingneedle" },
+      prt_old: {
+        type: "retry",
+        attempt: 2,
+        time: { created: 7 },
+        error: { name: "APIError", data: { message: "retryneedle", responseBody: "try again", isRetryable: true } },
+      },
+      prt_minimal: {
+        type: "retry",
+        message: null,
+        error: { data: { message: "", responseBody: "before\u0000after" } },
+      },
+      prt_current: current,
+    })
+    expect(stats.errors).toEqual([])
+    expect(stats.parts).toBe(4)
+    expect(storedPart("prt_old")).toEqual({
+      type: "retry",
+      attempt: 2,
+      phase: "stream",
+      scope: "live-step",
+      kind: "unknown",
+      message: "retryneedle try again",
+      next: 7,
+      time: { created: 7, updated: 7 },
+    })
+    expect(storedPart("prt_current")).toEqual(current)
+    expect(storedPart("prt_minimal")).toEqual({
+      type: "retry",
+      attempt: 0,
+      phase: "stream",
+      scope: "live-step",
+      kind: "unknown",
+      message: "before\u0000after",
+      next: 0,
+      time: { created: 0, updated: 0 },
+    })
+    for (const term of ["retryneedle", "siblingneedle"]) {
+      expect(
+        sqlite.prepare("SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH ?").get(term),
+      ).toEqual({ n: 1 })
+    }
+  })
+
+  test("malformed retries are reported separately without losing valid parts", async () => {
+    const text = { type: "text", text: "keep this" }
+    const stats = await importParts({
+      prt_broken: { type: "retry", error: { data: { message: 7 } } },
+      prt_text: text,
+    })
+    expect(stats.errors).toHaveLength(1)
+    expect(stats.errors[0]).toContain("prt_broken")
+    expect(stats.parts).toBe(1)
+    expect(storedPart("prt_text")).toEqual(text)
+    expect(storedPart("prt_broken")).toBeUndefined()
+  })
+
+  test("a legacy JSON image reminder is closed after schema migration without changing user quotes", async () => {
+    const image = {
+      type: "text",
+      synthetic: true,
+      metadata: { userImageAttachment: true },
+      text: "image.png\n\n## My request:",
+    }
+    const quote = { type: "text", text: image.text }
+    const untagged = { ...image, metadata: {} }
+    const current = { ...image, text: "<system-reminder>\ncurrent\n</system-reminder>" }
+    const stats = await importParts({
+      prt_image: image,
+      prt_quote: quote,
+      prt_untagged: untagged,
+      prt_current: current,
+    })
+    expect(stats.errors).toEqual([])
+    expect(storedPart("prt_image")).toEqual({
+      ...image,
+      text: "<system-reminder>\nimage.png\n</system-reminder>",
+    })
+    expect(storedPart("prt_quote")).toEqual(quote)
+    expect(storedPart("prt_untagged")).toEqual(untagged)
+    expect(storedPart("prt_current")).toEqual(current)
+  })
+
   test("migrates legacy parts without ids in body", async () => {
     await writeProject(storageDir, {
       id: "proj_test123abc",
