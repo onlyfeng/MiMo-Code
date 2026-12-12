@@ -30,7 +30,19 @@ import { testEffect } from "../lib/effect"
 // covered by cron-bridge.integration.test.ts.
 
 const originalCronFlag = Flag.MIMOCODE_EXPERIMENTAL_CRON
+const originalDisableEnv = process.env.MIMOCODE_DISABLE_CRON
+
+// Session tasks outlive scheduler.stop(). An unmarked recurring task can
+// otherwise fire into the next test's session through its real cron bridge.
+function clearCronState() {
+  clearAllLoopStates()
+  removeSessionCronTasks(getSessionCronTasks().map((t) => t.id))
+}
+
 afterEach(async () => {
+  clearCronState()
+  if (originalDisableEnv == null) delete process.env.MIMOCODE_DISABLE_CRON
+  else process.env.MIMOCODE_DISABLE_CRON = originalDisableEnv
   ;(Flag as { MIMOCODE_EXPERIMENTAL_CRON: boolean }).MIMOCODE_EXPERIMENTAL_CRON = originalCronFlag
   await Instance.disposeAll()
 })
@@ -99,8 +111,7 @@ const it = testEffect(env)
 
 beforeEach(() => {
   captured.value = []
-  clearAllLoopStates()
-  removeSessionCronTasks(getSessionCronTasks().map((t) => t.id))
+  clearCronState()
   delete process.env.MIMOCODE_DISABLE_CRON
   ;(Flag as { MIMOCODE_EXPERIMENTAL_CRON: boolean }).MIMOCODE_EXPERIMENTAL_CRON = true
 })

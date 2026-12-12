@@ -8,6 +8,7 @@ import { ModelID, ProviderID } from "../../src/provider/schema"
 import { MessageID, PartID } from "../../src/session/schema"
 import { MessageV2 } from "../../src/session/message-v2"
 import { Database, eq } from "../../src/storage"
+import { migrateIndexBatch } from "../../src/history/migration"
 import { Effect, Layer, ManagedRuntime } from "effect"
 import { tmpdir } from "../fixture/fixture"
 import { Log } from "../../src/util"
@@ -95,6 +96,14 @@ afterEach(async () => {
 })
 
 test("bootstrap settles abandoned actors without reading or reclaiming question history", async () => {
+  // The driver trace sees every user of the shared in-memory database. Start
+  // without queued work from earlier tests and finish the new DB's history
+  // backfill before seeding the two projects and observing bootstrap.
+  await Instance.disposeAll()
+  Database.close()
+  const db = Database.Client()
+  while (migrateIndexBatch(db)) await Bun.sleep(0)
+
   await using tmpA = await tmpdir({ git: true })
   await using tmpB = await tmpdir({ git: true })
   const a = await seedOrphanQuestion(tmpA.path)
@@ -104,7 +113,7 @@ test("bootstrap settles abandoned actors without reading or reclaiming question 
 
   // Trace the real driver; queries still execute against the real fixture DB.
   // This catches scans even when all historical questions are already completed.
-  const client = Database.Client().$client
+  const client = db.$client
   const prepare = client.prepare.bind(client)
   const queries: string[] = []
   const trace = spyOn(client, "prepare").mockImplementation((...args) => {

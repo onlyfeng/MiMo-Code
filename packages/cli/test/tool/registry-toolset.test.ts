@@ -1,13 +1,14 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, spyOn } from "bun:test"
 import readGuide from "../../src/tool/read.txt"
 import readSummary from "../../src/tool/read.compact.txt"
 import taskGuide from "../../src/tool/task.txt"
 import taskSummary from "../../src/tool/task.compact.txt"
 import path from "path"
 import { pathToFileURL } from "node:url"
-import { Effect, Layer } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import z from "zod"
 import { ToolRegistry } from "../../src/tool"
+import * as Tool from "../../src/tool/tool"
 import { Agent } from "../../src/agent/agent"
 import { Flag } from "../../src/flag/flag"
 import { SessionID, MessageID } from "../../src/session/schema"
@@ -20,6 +21,55 @@ import { provideTmpdirInstance } from "../fixture/fixture"
 const it = testEffect(
   Layer.mergeAll(ToolRegistry.defaultLayer, Agent.defaultLayer, CrossSpawnSpawner.defaultLayer),
 )
+
+describe("ToolRegistry profile lifetime", () => {
+  for (const compact of [false, true]) {
+    for (const action of ["cancel", "reload"] as const) {
+      it.live(`${action} during first load with compact_context=${compact}`, () =>
+        provideTmpdirInstance(
+          () =>
+            Effect.gen(function* () {
+              const registry = yield* ToolRegistry.Service
+              const entered = yield* Deferred.make<void>()
+              const release = yield* Deferred.make<void>()
+              const starts: boolean[] = []
+              const original = Tool.init
+              const gated: typeof Tool.init = (info, mode = false) => {
+                if (info.id !== "bash") return original(info, mode)
+                return Effect.gen(function* () {
+                  starts.push(mode)
+                  yield* Deferred.succeed(entered, undefined)
+                  yield* Deferred.await(release)
+                  return yield* original(info, mode)
+                })
+              }
+              const init = spyOn(Tool, "init").mockImplementation(gated)
+              yield* Effect.addFinalizer(() => Effect.sync(() => init.mockRestore()))
+              const first = yield* registry.all().pipe(Effect.forkChild)
+              yield* Deferred.await(entered).pipe(Effect.timeout("10 seconds"))
+              const waiter = yield* registry.all().pipe(Effect.forkChild({ startImmediately: true }))
+              if (action === "cancel") {
+                yield* Fiber.interrupt(first).pipe(Effect.timeout("2 seconds"))
+                expect(waiter.pollUnsafe()).toBeUndefined()
+              } else {
+                yield* registry.reload().pipe(Effect.timeout("10 seconds"))
+                expect(Exit.hasInterrupts(yield* Fiber.await(waiter).pipe(Effect.timeout("2 seconds")))).toBe(true)
+              }
+              expect(Exit.hasInterrupts(yield* Fiber.await(first).pipe(Effect.timeout("2 seconds")))).toBe(true)
+              expect(starts).toEqual([compact])
+              yield* Deferred.succeed(release, undefined)
+              const tools = yield* action === "cancel" ? Fiber.join(waiter) : registry.all()
+              const read = tools.find((tool) => tool.id === "read")
+              expect(read?.description).toBe(compact ? readSummary : readGuide)
+              expect(read).toBe((yield* registry.named()).read)
+              expect(starts).toEqual(action === "cancel" ? [compact] : [compact, compact])
+            }),
+          { config: { compact_context: compact } },
+        ),
+      )
+    }
+  }
+})
 
 describe("ToolRegistry.tools: toolset selection", () => {
   for (const compact of [false, true]) {
