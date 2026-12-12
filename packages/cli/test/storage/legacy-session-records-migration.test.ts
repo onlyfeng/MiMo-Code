@@ -6,6 +6,8 @@ import { drizzle } from "drizzle-orm/bun-sqlite"
 import { migrate } from "drizzle-orm/bun-sqlite/migrator"
 import { Effect, Layer } from "effect"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
+import { indexImportedParts } from "../../src/history/import"
+import { migrateIndexBatch } from "../../src/history/migration-batch"
 import { Session } from "../../src/session"
 import { MessageV2 } from "../../src/session/message-v2"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
@@ -276,6 +278,47 @@ test("an already upgraded database repairs replayed image parts and events exact
     const before = changes()
     db.exec(readFileSync(path.join(dir, IMAGE_EVENTS, "migration.sql"), "utf8"))
     expect(changes()).toBe(before)
+  } finally {
+    db.close()
+  }
+})
+
+test.each([
+  { phase: "done", cursor: 3, end: 3, pending: "repair", resume: 1, until: 2 },
+  { phase: "clean", cursor: 1, end: 1, pending: "clean", resume: 1, until: 2 },
+  { phase: "repair", cursor: 2, end: 3, pending: "repair", resume: 1, until: 3 },
+  { phase: "repair", cursor: 0, end: 3, pending: "repair", resume: 0, until: 3 },
+  { phase: "finalize", cursor: 3, end: 3, pending: "repair", resume: 1, until: 2 },
+])("repairs the indexed image divider from $phase at cursor $cursor, keeping user quotes", (state) => {
+  const db = upgrade((db) => {
+    part(db, "prt_quote", { type: "text", text: LEGACY_ENVELOPE })
+    part(db, "prt_image", legacyImage)
+    part(db, "prt_tail", { type: "text", text: "later" })
+    indexImportedParts(drizzle({ client: db }), ["prt_quote", "prt_image"])
+    db.run("UPDATE history_index_migration SET phase = ?, cursor = ?, fts_end = 2, part_end = ? WHERE version = 8", [
+      state.phase,
+      state.cursor,
+      state.end,
+    ])
+  })
+  try {
+    const progress = db.query("SELECT phase, cursor, part_end FROM history_index_migration WHERE version = 8")
+    expect(progress.get()).toEqual({ phase: state.pending, cursor: state.resume, part_end: state.until })
+    const orm = drizzle({ client: db })
+    for (let n = 0; n < 10; n++) {
+      if (!migrateIndexBatch(orm)) break
+    }
+    expect(progress.get()).toMatchObject({ phase: "done" })
+    const indexed = db.query<{ body: string }, [string]>("SELECT body FROM history_fts WHERE part_id = ?")
+    expect(indexed.get("prt_image")?.body).toBe(readPart(db, "prt_image").text)
+    expect(indexed.get("prt_quote")?.body).toBe(LEGACY_ENVELOPE)
+    expect(
+      db.query(
+        "SELECT part_id FROM history_fts_idx JOIN history_fts ON history_fts.rowid = history_fts_idx.rowid WHERE history_fts_idx MATCH ?",
+      ).all('"my request"'),
+    ).toEqual([{ part_id: "prt_quote" }])
+    db.exec(readFileSync(path.join(dir, IMAGE_EVENTS, "migration.sql"), "utf8"))
+    expect(progress.get()).toMatchObject({ phase: "done" })
   } finally {
     db.close()
   }

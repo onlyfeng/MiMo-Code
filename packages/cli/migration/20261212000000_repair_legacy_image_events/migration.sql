@@ -16,4 +16,26 @@ WHERE `type` = 'message.part.updated.1'
   AND json_extract(`data`, '$.part.type') = 'text'
   AND json_type(`data`, '$.part.synthetic') = 'true'
   AND json_type(`data`, '$.part.metadata.userImageAttachment') = 'true'
-  AND substr(json_extract(`data`, '$.part.text'), -length('## My request:')) = '## My request:';
+  AND substr(json_extract(`data`, '$.part.text'), -length('## My request:')) = '## My request:';--> statement-breakpoint
+-- Both image migrations bypass the history writer. Reuse v8's resumable
+-- projection, preview and tokenizer for the range with stale dividers.
+-- A clean cursor counts FTS rows, a repair cursor counts parts.
+WITH stale AS (
+  SELECT min(p.rowid) AS first_id, max(p.rowid) AS last_id
+  FROM history_fts AS h JOIN part AS p ON p.id = h.part_id
+  WHERE substr(h.body, -length('## My request:')) = '## My request:'
+    AND json_extract(p.data, '$.type') = 'text'
+    AND json_type(p.data, '$.synthetic') = 'true'
+    AND json_type(p.data, '$.metadata.userImageAttachment') = 'true'
+    AND substr(json_extract(p.data, '$.text'), -length('</system-reminder>')) = '</system-reminder>'
+)
+UPDATE history_index_migration SET
+  phase = CASE WHEN phase = 'clean' THEN 'clean' ELSE 'repair' END,
+  cursor = CASE phase
+    WHEN 'clean' THEN cursor
+    WHEN 'repair' THEN min(cursor, first_id - 1)
+    ELSE first_id - 1 END,
+  part_end = CASE WHEN phase IN ('clean', 'repair') THEN max(part_end, last_id) ELSE last_id END
+FROM stale
+WHERE version = 8 AND first_id IS NOT NULL
+  AND (phase IN ('done', 'finalize') OR part_end < last_id OR (phase = 'repair' AND cursor >= first_id));

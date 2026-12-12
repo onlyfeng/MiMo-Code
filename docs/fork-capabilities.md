@@ -1729,6 +1729,8 @@ own source list remains the complete watch surface.
   migration. Legacy JSON storage imported after the SQL migrations gets the
   same conversion on import. Only synthetic text with the image tag and the
   exact old suffix qualifies. Reads preserve stored order.
+  If an indexed image still shows that divider, the migration schedules
+  history repair (FC-017). Search can show the old preview until it finishes.
   An attachment-only all-synthetic prompt keeps the caller `system`
   on the persisted user (`prompt.system ?? input.system`) while still skipping
   the `resolvePrompt` fallback. Provider-overflow compaction no longer clones
@@ -2294,11 +2296,19 @@ own source list remains the complete watch surface.
   imported parts. An unrecognized retry without a string message is reported
   by filename and skipped so valid siblings can still be indexed. This path
   is separate from the strict session export file importer.
+- Image reminders (FC-009): `20261212000000_repair_legacy_image_events`
+  reuses the v8 history job for a stale indexed divider paired with a closed,
+  tagged reminder. A completed job revisits the span from the first affected
+  part to the last, then rebuilds the full-text index from its content table.
+  Work already in progress keeps its outstanding range and clean-up cursor.
+  `packages/cli/src/history/migration-batch.ts` owns those phases.
 - Upstream relationship: adopts uniform indexing, transactional import and resumable one-time migration; retains NUL-fidelity and SQL-preview/locator corrections. Startup after completed migration does not promise repair of later missed asynchronous index writes. Upstream ships the strict durable `RetryPart` schema with no legacy-row normalization or migration; the fork migrates its stored rows instead.
 - Watch surfaces: `packages/cli/src/history/projection.ts`, `packages/cli/src/history/media.ts`, `packages/cli/src/history/service.ts`, `packages/cli/src/history/import.ts` and `packages/cli/src/history/extract.ts`. For the retry migration watch `packages/cli/migration/20261210000000_migrate_legacy_session_records/migration.sql` and `packages/cli/src/storage/json-migration.ts`. Read actual producers/callers when upstream reorganizes these paths. The fork-different production files are `projection.ts` and `media.ts` under `history/`.
 - Tests/evidence: `packages/cli/test/history/` NUL/projection/media/attachment-around tests and the C05 record in [selected synchronization](upstream-sync-2026-09-15-5198ff54.md). The accepted final history run has 68 passes, five upstream benchmark skips, and 625 assertions; this audit does not rerun or relabel that evidence. Legacy retry rows: `packages/cli/test/storage/legacy-session-records-migration.test.ts` covers the rewritten part and sync-event shapes against the strict schema, including an embedded NUL.
   `packages/cli/test/storage/json-migration.test.ts` checks conversion before
   indexing, embedded NULs, malformed records and sibling search results.
+  `packages/cli/test/storage/legacy-session-records-migration.test.ts` also
+  checks search after repair from clean, repair, finalize and done states.
 - Review basis: upstream `5198ff540efb5ca9fff2baa64555324d43a721b9`, main runtime/test behavior `4eacc84dccf83c22f533c35bea282d4c5a38cacd` (history fixes already present at `64e47eb7695e3ce137ba95a6d1f5b4b381eed58d`).
 - Retirement condition: upstream supplies equivalent NUL fidelity, SQL-side field/list budgets and structural locator-safe omission behavior, proven against raw retrieval and real preview formatting.
 
