@@ -9,6 +9,7 @@ import path from "path"
 import { existsSync } from "fs"
 import { Filesystem } from "../util"
 import { Glob } from "@mimo-ai/shared/util/glob"
+import z from "zod"
 
 const log = Log.create({ service: "json-migration" })
 
@@ -20,6 +21,52 @@ export type Progress = {
 
 type Options = {
   progress?: (event: Progress) => void
+}
+
+// JSON storage is imported after the SQLite migrations have already run.
+// Convert only at this boundary, before indexImportedParts reads the new rows.
+const LegacyRetry = z
+  .object({
+    type: z.literal("retry"),
+    message: z.null().optional(),
+    attempt: z.number().optional(),
+    error: z.object({ data: z.object({ message: z.string(), responseBody: z.string().nullish() }) }),
+    time: z.object({ created: z.number() }).optional(),
+  })
+  .passthrough()
+
+function importedPart(data: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (data.type === "retry" && typeof data.message !== "string") {
+    const legacy = LegacyRetry.safeParse(data)
+    if (!legacy.success) return undefined
+    const { error, ...part } = legacy.data
+    const created = part.time?.created ?? 0
+    return {
+      ...part,
+      attempt: part.attempt ?? 0,
+      phase: "stream",
+      scope: "live-step",
+      kind: "unknown",
+      message: [error.data.message, error.data.responseBody].filter(Boolean).join(" "),
+      next: created,
+      time: { created, updated: created },
+    }
+  }
+  const divider = "## My request:"
+  if (
+    data.type === "text" &&
+    data.synthetic === true &&
+    typeof data.text === "string" &&
+    data.text.endsWith(divider) &&
+    data.metadata &&
+    typeof data.metadata === "object" &&
+    "userImageAttachment" in data.metadata &&
+    data.metadata.userImageAttachment === true
+  ) {
+    const body = data.text.slice(0, -divider.length).replace(/\n+$/, "")
+    return { ...data, text: "<system-reminder>\n" + body + "\n</system-reminder>" }
+  }
+  return data
 }
 
 export async function run(db: SQLiteBunDatabase<any, any> | NodeSQLiteDatabase<any, any>, options?: Options) {
@@ -290,7 +337,11 @@ export async function run(db: SQLiteBunDatabase<any, any> | NodeSQLiteDatabase<a
         continue
       }
       if (!sessionIds.has(sessionID)) continue
-      const rest = data
+      const rest = importedPart(data)
+      if (!rest) {
+        errs.push(`invalid retry part: ${file}`)
+        continue
+      }
       delete rest.id
       delete rest.messageID
       delete rest.sessionID
