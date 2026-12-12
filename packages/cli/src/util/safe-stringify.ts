@@ -1,6 +1,5 @@
-// Unified safe JSON serializer that handles circular references, functions,
-// symbols, and optionally bigint. Used by overflow estimation, message replay,
-// and max-mode judge to avoid duplicating replacer logic across modules.
+// Message replay tracks replacements. The MaxMode judge also needs a fallback
+// when a getter or toJSON throws.
 
 export function safeStringify(input: unknown, opts?: { bigint?: boolean }) {
   const seen = new WeakSet<object>()
@@ -29,11 +28,6 @@ export function safeStringify(input: unknown, opts?: { bigint?: boolean }) {
       return value
     }) ?? String(input)
   return { serialized, transformed }
-}
-
-/** Returns just the serialized string (no transform tracking). */
-export function safeStringifySimple(input: unknown) {
-  return safeStringify(input).serialized
 }
 
 /** Non-throwing variant: returns a fallback string on serialization errors. */

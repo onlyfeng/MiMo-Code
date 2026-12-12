@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { safeStringify, safeStringifySimple, safeStringifyNoThrow } from "../../src/util/safe-stringify"
+import { safeStringify, safeStringifyNoThrow } from "../../src/util/safe-stringify"
 
 describe("safeStringify", () => {
   test("serializes plain objects", () => {
@@ -58,21 +58,15 @@ describe("safeStringify", () => {
   })
 })
 
-describe("safeStringifySimple", () => {
-  test("returns just the serialized string", () => {
-    expect(safeStringifySimple({ a: 1 })).toBe('{"a":1}')
-  })
-
-  test("handles circular references", () => {
-    const obj: Record<string, unknown> = { a: 1 }
-    obj.self = obj
-    expect(safeStringifySimple(obj)).toContain('"self":"[circular]"')
-  })
-})
-
 describe("safeStringifyNoThrow", () => {
   test("serializes normal objects", () => {
     expect(safeStringifyNoThrow({ cmd: "ls" })).toBe('{"cmd":"ls"}')
+  })
+
+  test("keeps usable fields when a circular reference can be replaced", () => {
+    const obj: Record<string, unknown> = { a: 1 }
+    obj.self = obj
+    expect(safeStringifyNoThrow(obj)).toBe('{"a":1,"self":"[circular]"}')
   })
 
   test("handles bigint via bigint option", () => {

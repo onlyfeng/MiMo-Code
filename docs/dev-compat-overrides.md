@@ -345,10 +345,9 @@ unchanged until a user sets them.
   the full-context/static-prefix actor extension.
 - Delta: instruction, inbox, replayed tool input/output, synthetic error media,
   judge fields, and actor state use explicit UTF-8/character caps and
-  serialization helpers. This is not a universal non-throwing guarantee:
-  `safeStringifySimple` can throw on BigInt; `safeStringify` can throw from
-  getters or `toJSON` even with BigInt conversion. The judge uses
-  `safeStringifyNoThrow`. Request preflight separately catches descriptor or
+  serialization helpers. Replay uses `safeStringify` with BigInt conversion.
+  Getters and `toJSON` can still throw. The MaxMode judge uses
+  `safeStringifyNoThrow` for a fallback. Request preflight separately catches descriptor or
   request-estimate serialization failure and terminates that request before
   dispatch/recovery; earlier replay helpers are not globally made non-throwing. HTTP title text, image, and part validation
   retains its existing limits; skill catalog reminders remain bounded at 50 KiB.
@@ -671,6 +670,8 @@ unchanged until a user sets them.
   variant on the actual selected model when no model override was supplied.
   On main, an explicit model selection takes the parent path even when it names
   the agent's model. Main still exposes no explicit actor `variant` selector.
+  FC-023 tracks the shared spawn helpers and their tests on `main`.
+  Only the `dev/compat` actor tool calls them in production.
 - Overrides: compat adds an optional `variant` selector to `run`/`spawn` across
   the strict JSON schema, tool descriptions and `actor models`, starting from
   compat
