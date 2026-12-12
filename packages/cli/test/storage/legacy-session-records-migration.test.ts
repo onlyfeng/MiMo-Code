@@ -4,9 +4,19 @@ import { readFileSync, readdirSync } from "node:fs"
 import path from "node:path"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import { migrate } from "drizzle-orm/bun-sqlite/migrator"
+import { Effect, Layer } from "effect"
+import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
+import { Session } from "../../src/session"
 import { MessageV2 } from "../../src/session/message-v2"
+import { MessageID, PartID, SessionID } from "../../src/session/schema"
+import { SyncEvent } from "../../src/sync"
+import { ProviderTest } from "../fake/provider"
+import { provideTmpdirInstance } from "../fixture/fixture"
+import { testEffect } from "../lib/effect"
 
+const it = testEffect(Layer.mergeAll(Session.defaultLayer, CrossSpawnSpawner.defaultLayer))
 const NAME = "20261210000000_migrate_legacy_session_records"
+const IMAGE_EVENTS = "20261212000000_repair_legacy_image_events"
 const dir = path.resolve(import.meta.dirname, "../../migration")
 const entries = readdirSync(dir, { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
@@ -32,15 +42,16 @@ const LEGACY_ENVELOPE = [
   "",
   "## My request:",
 ].join("\n")
+const legacyImage = { type: "text" as const, synthetic: true, text: LEGACY_ENVELOPE, metadata: { userImageAttachment: true } }
 const status = (lines: number) =>
   ["gitStatus: snapshot", "Status:", ...Array.from({ length: lines }, (_, i) => `?? file-${i}`), "", "Recent commits:", "abc fix"].join(
     "\n",
   )
 
-function upgrade(seed: (db: Database) => void) {
+function upgrade(seed: (db: Database) => void, before = NAME) {
   const db = new Database(":memory:")
   db.run("PRAGMA foreign_keys = ON")
-  migrate(drizzle({ client: db }), entries.filter((entry) => entry.name < NAME))
+  migrate(drizzle({ client: db }), entries.filter((entry) => entry.name < before))
   db.run("INSERT INTO project (id, worktree, time_created, time_updated, sandboxes) VALUES ('project_old', '/tmp/example', 1, 1, '[]')")
   db.run(
     "INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated) VALUES ('ses_old', 'project_old', 'old', '/tmp/example', 'Legacy', '0.1.0', 1, 1)",
@@ -128,7 +139,7 @@ test("error-based retry parts take the strict message form in parts and stored s
 
 test("a legacy image envelope becomes the closed reminder; current reminders stay byte-identical", () => {
   const reminder = "<system-reminder>\nThe user attached these images to this message, in order:\n- team.png (image/png): /tmp/example/team.png\n</system-reminder>"
-  const envelope = { type: "text", synthetic: true, text: LEGACY_ENVELOPE, metadata: { userImageAttachment: true } }
+  const envelope = legacyImage
   const db = upgrade((db) => {
     part(db, "prt_a_body", { type: "text", text: "these are the team members" })
     part(db, "prt_b_envelope", envelope)
@@ -151,6 +162,120 @@ test("a legacy image envelope becomes the closed reminder; current reminders sta
     })
     expect(readPart(db, "prt_c_reminder").text).toBe(reminder)
     expect(readPart(db, "prt_d_user").text).toBe("quoting\n\n## My request:")
+  } finally {
+    db.close()
+  }
+})
+
+it.live(
+  "replaying a migrated image event sends the same closed reminder as the local part",
+  provideTmpdirInstance(() =>
+    Effect.gen(function* () {
+      const template = yield* (yield* Session.Service).create({})
+      const sessionID = SessionID.descending()
+      const messageID = MessageID.ascending()
+      const info = {
+        id: messageID,
+        sessionID,
+        role: "user",
+        time: { created: 1 },
+        agent: "build",
+        model: { providerID: "test", modelID: "model" },
+      }
+      const body = { type: "text" as const, text: "describe the team" }
+      const parts = [body, legacyImage].map((data) => ({ ...data, id: PartID.ascending(), messageID, sessionID }))
+      const events = [
+        { type: "session.created.1", data: { sessionID, info: { ...template, id: sessionID } } },
+        { type: "message.updated.1", data: { sessionID, info } },
+        ...parts.map((part) => ({ type: "message.part.updated.1", data: { sessionID, part, time: 1 } })),
+      ]
+      const db = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          upgrade((db) => {
+            part(db, parts[1].id, legacyImage)
+            db.run("INSERT INTO event_sequence (aggregate_id, seq) VALUES (?, ?)", [sessionID, events.length - 1])
+            for (const [seq, event] of events.entries()) {
+              db.run("INSERT INTO event (id, aggregate_id, seq, type, data) VALUES (?, ?, ?, ?, ?)", [
+                `${sessionID}-${seq}`,
+                sessionID,
+                seq,
+                event.type,
+                JSON.stringify(event.data),
+              ])
+            }
+          }),
+        ),
+        (db) => Effect.sync(() => db.close()),
+      )
+      const stored = db
+        .query<{ id: string; seq: number; type: string; data: string }, []>(
+          "SELECT id, seq, type, data FROM event ORDER BY seq",
+        )
+        .all()
+        .map((row) => ({ ...row, aggregateID: sessionID, data: JSON.parse(row.data) }))
+      const local = readPart(db, parts[1].id)
+      expect(local.text).toEndWith("</system-reminder>")
+      expect(local.text).not.toContain("## My request:")
+      expect(SyncEvent.replayAll(stored)).toBe(sessionID)
+      const restored = MessageV2.get({ sessionID, messageID })
+      const messages = yield* MessageV2.toModelMessagesEffect([restored], ProviderTest.model())
+      expect(messages).toMatchObject([{ role: "user", content: [body, { type: "text", text: local.text }] }])
+      expect(restored.parts).toEqual([parts[0], { ...parts[1], text: local.text }])
+    }),
+  ),
+)
+
+test("an already upgraded database repairs replayed image parts and events exactly once", () => {
+  const cases = [
+    legacyImage,
+    { ...legacyImage, text: "<system-reminder>\ncurrent\n</system-reminder>" },
+    { ...legacyImage, text: LEGACY_ENVELOPE + "\nquoted" },
+    { ...legacyImage, type: "reasoning" },
+    { ...legacyImage, synthetic: false },
+    { ...legacyImage, synthetic: 1 },
+    { ...legacyImage, metadata: {} },
+    { ...legacyImage, metadata: { userImageAttachment: false } },
+    { ...legacyImage, metadata: { userImageAttachment: 1 } },
+    { type: "text", text: LEGACY_ENVELOPE },
+  ]
+  const db = upgrade((db) => {
+    db.run("INSERT INTO event_sequence (aggregate_id, seq) VALUES ('ses_old', ?)", [cases.length])
+    for (const [seq, value] of [...cases, legacyImage].entries()) {
+      const id = `prt_${seq}`
+      const data = { sessionID: "ses_old", part: { ...value, id, messageID: "msg_old", sessionID: "ses_old" }, time: 1 }
+      if (seq < cases.length) part(db, id, value)
+      db.run("INSERT INTO event (id, aggregate_id, seq, type, data) VALUES (?, 'ses_old', ?, ?, ?)", [
+        `evt_${seq}`,
+        seq,
+        seq < cases.length ? "message.part.updated.1" : "example.unrelated.1",
+        JSON.stringify(data),
+      ])
+    }
+  }, IMAGE_EVENTS)
+  try {
+    const events = db
+      .query<{ data: string }, []>("SELECT data FROM event ORDER BY seq")
+      .all()
+      .map((row) => JSON.parse(row.data))
+    expect(events).toHaveLength(cases.length + 1)
+    expect(events[cases.length].part.text).toBe(LEGACY_ENVELOPE)
+    for (const [seq, value] of cases.entries()) {
+      const id = `prt_${seq}`
+      const row = readPart(db, id)
+      if (seq === 0) {
+        expect(row.text).toEndWith("</system-reminder>")
+        expect(row.text).not.toContain("## My request:")
+      } else expect(row).toEqual(value)
+      expect(events[seq]).toEqual({
+        sessionID: "ses_old",
+        part: { ...row, id, messageID: "msg_old", sessionID: "ses_old" },
+        time: 1,
+      })
+    }
+    const changes = () => db.query<{ count: number }, []>("SELECT total_changes() AS count").get()!.count
+    const before = changes()
+    db.exec(readFileSync(path.join(dir, IMAGE_EVENTS, "migration.sql"), "utf8"))
+    expect(changes()).toBe(before)
   } finally {
     db.close()
   }
