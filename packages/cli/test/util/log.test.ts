@@ -524,6 +524,47 @@ test("file logging recovers after a timed out initial open", async () => {
   expect(watch.streams).toHaveLength(2)
 })
 
+test.each(["retry", "shutdown"])("a partial rotation leaves no duplicate archive after %s", async (action) => {
+  await using tmp = await tmpdir()
+  // Restrict the filesystem fault to a child. Real copies succeed but the
+  // directory temporarily refuses rename, removal and truncation.
+  const result = await isolate(
+    `
+      const fs = (await import("node:fs/promises")).default
+      await Log.init({ print: false, rotate: true })
+      const chunk = "x".repeat(256 * 1024)
+      for (let i = 0; i < 199; i++) Log.Default.info(chunk)
+      await Log.flush()
+      const saved = { rename: fs.rename, truncate: fs.truncate, unlink: fs.unlink }
+      let denied = 0
+      for (const key of Object.keys(saved)) {
+        fs[key] = async (file, ...args) => {
+          if (!file.startsWith(Global.Path.log)) return saved[key](file, ...args)
+          denied++
+          throw new Error("temporary denial")
+        }
+      }
+      Log.Default.info(chunk)
+      Log.Default.info(chunk)
+      await Log.flush()
+      Object.assign(fs, saved)
+      if (${action === "retry"}) Log.Default.info(chunk)
+      Log.Default.info("after recovery")
+      await Log.shutdown()
+      console.log(denied)
+    `,
+    tmp.path,
+  )
+  expect(Number(result.stdout)).toBeGreaterThanOrEqual(6)
+  expect(result.stderr).toBe("")
+  const files = await fs.readdir(tmp.path)
+  expect(files.filter((name) => name.includes(".log."))).toHaveLength(action === "retry" ? 1 : 0)
+  expect(files.some((name) => name.endsWith(".active.log"))).toBe(false)
+  const completed = files.find((name) => name.endsWith(".log"))!
+  const file = Bun.file(path.join(tmp.path, completed))
+  expect(await file.slice(file.size - 128).text()).toContain("after recovery")
+})
+
 test.skipIf(process.platform !== "win32")(
   "a real Windows byte lock only loses the rejected write",
   async () => {

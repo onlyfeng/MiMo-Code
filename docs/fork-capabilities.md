@@ -3385,7 +3385,9 @@ own source list remains the complete watch surface.
   failures, new records trigger retries with exponential backoff from 250 ms
   to 5 s. Idle loggers do no retry work. Shutdown stops accepting records
   and drains earlier writes before archiving. Late callbacks and events from
-  a retired stream cannot replace or close the current one.
+  a retired stream cannot replace or close the current one. A partial
+  rotation reuses its archive path across retries and shutdown, so a copy
+  followed by a failed removal cannot accumulate duplicate archives.
 - The file queue holds up to 8,192 records or 64 MiB of UTF-8 payloads,
   whichever limit is reached first. The logger drops records over budget
   or processed during backoff. It never replays a submitted write with an

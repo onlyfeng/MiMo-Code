@@ -78,6 +78,7 @@ let sink: Sink | undefined
 let written = 0
 let rotation = true
 let sequence = 0
+let pendingArchive: string | undefined
 let pending = Promise.resolve()
 let mode: "file" | "print" | undefined
 let queuedBytes = 0
@@ -109,6 +110,7 @@ export async function init(options: Options) {
     )
     written = 0
     sequence = 0
+    pendingArchive = undefined
     failures = 0
     retryAt = 0
     await open()
@@ -245,11 +247,14 @@ async function append(msg: string, size: number) {
 async function rotate() {
   if (!sink) return
   await close()
-  const archived = logpath.replace(/\.active\.log$/, `.log.${stamp()}-${sequence++}`)
-  if (!(await move(logpath, archived))) {
+  // The copy fallback may leave both files in place when unlink and truncate
+  // fail. Reuse its destination so retries cannot accumulate full archives.
+  pendingArchive ??= logpath.replace(/\.active\.log$/, `.log.${stamp()}-${sequence++}`)
+  if (!(await move(logpath, pendingArchive))) {
     failed("rotate")
     return
   }
+  pendingArchive = undefined
   written = 0
   await open()
   await cleanup(Global.Path.log)
@@ -334,8 +339,14 @@ async function closeCurrent() {
   await close()
   written = 0
   const completed = logpath.replace(/\.active\.log$/, ".log")
-  if (await move(logpath, completed)) logpath = completed
-  else report("archive")
+  // Finish a partial rotation before giving the final file its completed name.
+  for (const target of pendingArchive ? [pendingArchive, completed] : [completed]) {
+    if (!(await move(logpath, target))) {
+      report("archive")
+      break
+    }
+    logpath = target
+  }
   await cleanup(Global.Path.log)
 }
 
