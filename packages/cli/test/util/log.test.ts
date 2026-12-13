@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
+import { WriteStream } from "fs"
 import fs from "fs/promises"
 import path from "path"
 import { Global } from "../../src/global"
@@ -313,18 +314,28 @@ test("print mode keeps writing records to stderr", async () => {
   expect(await fs.readdir(tmp.path)).toHaveLength(0)
 })
 
-test("an unusable log directory reports nothing to stderr", async () => {
+test("an unusable log directory leaves a rate-limited diagnostic outside the log and terminal", async () => {
   await using tmp = await tmpdir()
   const blocked = path.join(tmp.path, "not-a-directory")
   await fs.writeFile(blocked, "file")
 
   const result = await isolate(
-    [`await Log.init({ print: false })`, `Log.Default.info("cannot be written")`, `await Log.flush()`].join("\n"),
+    [
+      `Global.Path.state = ${JSON.stringify(tmp.path)}`,
+      `await Log.init({ print: false })`,
+      `for (let i = 0; i < 100; i++) Log.Default.info("private record")`,
+      `await Log.flush()`,
+      `await Log.shutdown()`,
+    ].join("\n"),
     blocked,
   )
 
   expect(result.stderr).toBe("")
   expect(result.stdout).toBe("")
+  const report = await fs.readFile(path.join(tmp.path, "log-sink-worker.json"), "utf8")
+  expect(report).not.toContain("private record")
+  expect(report).not.toContain("not-a-directory")
+  expect(JSON.parse(report)).toMatchObject({ incidents: 1, reason: "error" })
 })
 
 test("print mode is unaffected by an unusable log directory", async () => {
@@ -369,24 +380,16 @@ const settles = (promise: Promise<unknown>, ms: number) =>
 test("a write whose callback never arrives does not hold the queue", async () => {
   await using tmp = await tmpdir()
   Global.Path.log = tmp.path
+  using watch = observe(tmp.path)
   await Log.init({ print: false, writeTimeout: 100 })
-  const proto = (await import("fs")).WriteStream.prototype
-  const original = proto.write
   let dropped = 0
-  proto.write = function (this: unknown, chunk: unknown, ...rest: unknown[]) {
-    if (dropped === 0 && String(chunk).includes("lost callback")) {
-      dropped++
-      return true
-    }
-    return (original as (...args: unknown[]) => boolean).call(this, chunk, ...rest)
-  } as typeof proto.write
-  try {
-    Log.Default.info("lost callback")
-    Log.Default.info("after the stall")
-    expect(await settles(Log.flush(), 3000)).toBe(true)
-  } finally {
-    proto.write = original
+  watch.streams[0].write = () => {
+    dropped++
+    return true
   }
+  Log.Default.info("lost callback")
+  Log.Default.info("after the stall")
+  expect(await settles(Log.flush(), 3000)).toBe(true)
   expect(dropped).toBe(1)
   Log.Default.info("after recovery")
   await Log.flush()
@@ -398,19 +401,262 @@ test("a write whose callback never arrives does not hold the queue", async () =>
 test("a stream that never closes does not hold reinitialization or shutdown", async () => {
   await using tmp = await tmpdir()
   Global.Path.log = tmp.path
+  using watch = observe(tmp.path)
   await Log.init({ print: false, writeTimeout: 100 })
   Log.Default.info("before the wedged close")
   await Log.flush()
-  const proto = (await import("fs")).WriteStream.prototype
-  const original = proto.end
-  proto.end = function (this: unknown) {
-    return this
-  } as typeof proto.end
-  try {
-    expect(await settles(Log.init({ print: false, writeTimeout: 100 }), 3000)).toBe(true)
-    Log.Default.info("on the new file")
-    expect(await settles(Log.shutdown(), 3000)).toBe(true)
-  } finally {
-    proto.end = original
+  watch.streams[0].end = () => watch.streams[0]
+  expect(await settles(Log.init({ print: false, writeTimeout: 100 }), 3000)).toBe(true)
+  watch.streams[1].end = () => watch.streams[1]
+  Log.Default.info("on the new file")
+  expect(await settles(Log.shutdown(), 3000)).toBe(true)
+})
+
+// Keep actual filesystem writes and only intercept opens belonging to this fixture.
+function observe(dir: string, onOpen?: (target: WriteStream, count: number) => boolean) {
+  const streams: WriteStream[] = []
+  const original = Reflect.get(WriteStream.prototype, "emit")
+  const own = Object.getOwnPropertyDescriptor(WriteStream.prototype, "emit")
+  WriteStream.prototype.emit = function (this: WriteStream, event: string | symbol, ...args: unknown[]) {
+    if (
+      event === "open" &&
+      typeof this.path === "string" &&
+      path.dirname(this.path) === dir &&
+      !streams.includes(this)
+    ) {
+      streams.push(this)
+      if (onOpen?.(this, streams.length)) return true
+    }
+    return Reflect.apply(original, this, [event, ...args])
   }
+  return {
+    streams,
+    [Symbol.dispose]() {
+      if (own) Object.defineProperty(WriteStream.prototype, "emit", own)
+      else Reflect.deleteProperty(WriteStream.prototype, "emit")
+    },
+  }
+}
+
+async function expectRecovery(active: string) {
+  const later = Array.from({ length: 12 }, (_, i) => `later-${i}`)
+  for (const message of later) Log.Default.info(message)
+  expect(await settles(Log.flush(), 3000)).toBe(true)
+  Log.Default.info("last-probe")
+  await Log.flush()
+  expect(Log.file()).toBe(active)
+  const text = await fs.readFile(active, "utf8")
+  expect(Array.from(text.match(/later-\d+|last-probe/g) ?? [])).toEqual([...later, "last-probe"])
+  return text
+}
+
+test.each(["callback error", "throw", "error", "close"])("file logging recovers after a stream %s", async (fault) => {
+  await using tmp = await tmpdir()
+  Global.Path.log = tmp.path
+  using watch = observe(tmp.path)
+  await Log.init({ print: false, writeTimeout: 100 })
+  const active = Log.file()
+  const first = watch.streams[0]
+  const error = Object.assign(new Error("fixture"), { code: "EIO" })
+  if (fault === "close") {
+    await new Promise<void>((resolve) => first.once("close", resolve).destroy())
+  } else if (fault === "error") {
+    first.emit("error", error)
+  } else {
+    first.write = (_chunk, callback) => {
+      if (fault === "throw") throw error
+      if (typeof callback === "function") callback(error)
+      return true
+    }
+    Log.Default.info("failed record")
+    await Log.flush()
+  }
+  await expectRecovery(active)
+  expect(watch.streams).toHaveLength(2)
+  expect(first.destroyed).toBe(true)
+})
+
+test.each(["error", "timeout"])("recovers after reopen %s and ignores late completions", async (fault) => {
+  await using tmp = await tmpdir()
+  Global.Path.log = tmp.path
+  using watch = observe(tmp.path, (target, count) => {
+    if (count !== 2) return false
+    if (fault === "error") target.emit("error", new Error("open failed"))
+    return true
+  })
+  await Log.init({ print: false, writeTimeout: 100 })
+  const active = Log.file()
+  const first = watch.streams[0]
+  const write = first.write.bind(first)
+  let late: (error: Error) => void = () => {}
+  first.write = (chunk, callback) => {
+    if (typeof callback === "function") late = callback
+    return write(chunk)
+  }
+  Log.Default.info("uncertain record")
+  await Log.flush()
+  const text = await expectRecovery(active)
+  expect(text.match(/uncertain record/g)).toHaveLength(1)
+  late(new Error("late write"))
+  first.emit("error", new Error("old stream"))
+  watch.streams[1].emit("open", 1)
+  watch.streams[1].emit("close")
+  Log.Default.info("still writable")
+  await Log.flush()
+  expect(watch.streams).toHaveLength(3)
+  expect(await fs.readFile(active, "utf8")).toContain("still writable")
+})
+
+test("file logging recovers once the initial directory becomes usable", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.log = path.join(tmp.path, "missing")
+  await Log.init({ print: false, writeTimeout: 100 })
+  await fs.mkdir(Global.Path.log)
+  await expectRecovery(Log.file())
+})
+
+test("file logging recovers after a timed out initial open", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.log = tmp.path
+  using watch = observe(tmp.path, (_, count) => count === 1)
+  await Log.init({ print: false, writeTimeout: 100 })
+  await expectRecovery(Log.file())
+  expect(watch.streams).toHaveLength(2)
+})
+
+test.skipIf(process.platform !== "win32")(
+  "a real Windows byte lock only loses the rejected write",
+  async () => {
+    await using tmp = await tmpdir()
+    Global.Path.log = tmp.path
+    process.env[MIMOCODE_PROCESS_ROLE] = "worker"
+    await Log.init({ print: false })
+    const active = Log.file()
+    Log.Default.info("before lock")
+    await Log.flush()
+    // Lock the next append from a separate handle. Closing stdin releases the
+    // lock, even on assertion failure. Pass the fixture path as data, never code.
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      "$file = [IO.File]::Open($env:TEST_LOG_FILE, 'Open', 'ReadWrite', 'ReadWrite, Delete')",
+      "try {",
+      "  $file.Lock($file.Length, 8192)",
+      "  [Console]::WriteLine('locked')",
+      "  [void][Console]::ReadLine()",
+      "} finally { $file.Dispose() }",
+    ].join("\n")
+    const holder = Bun.spawn(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], {
+      env: { ...process.env, TEST_LOG_FILE: active },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+      windowsHide: true,
+      timeout: 10_000,
+    })
+    try {
+      const ready = await holder.stdout.getReader().read()
+      expect(new TextDecoder().decode(ready.value).trim()).toBe("locked")
+      Log.Default.info("rejected write")
+      expect(await settles(Log.flush(), 3000)).toBe(true)
+    } finally {
+      await holder.stdin.end()
+      await holder.exited
+    }
+    expect(holder.exitCode).toBe(0)
+    const text = await expectRecovery(active)
+    expect(text).toContain("before lock")
+    expect(text).not.toContain("rejected write")
+  },
+  15_000,
+)
+
+test.each(["write", "open"])("persistent %s failure backs off and recovers on demand", async (fault) => {
+  await using tmp = await tmpdir()
+  Global.Path.log = tmp.path
+  let broken = true
+  using watch = observe(tmp.path, (target) => {
+    if (!broken) return false
+    if (fault === "open") return true
+    target.write = (_chunk, callback) => {
+      if (typeof callback === "function") callback(new Error("cannot write"))
+      return true
+    }
+    return false
+  })
+  await Log.init({ print: false, writeTimeout: 100 })
+  const active = Log.file()
+  for (let i = 0; i < 2_000; i++) Log.Default.info("during outage")
+  expect(await settles(Log.flush(), 3000)).toBe(true)
+  const attempts = watch.streams.length
+  expect(attempts).toBeLessThanOrEqual(3)
+  expect(watch.streams.every((stream) => stream.destroyed)).toBe(true)
+  broken = false
+  await Bun.sleep(350)
+  expect(watch.streams).toHaveLength(attempts)
+  expect(await expectRecovery(active)).not.toContain("during outage")
+  expect(watch.streams).toHaveLength(attempts + 1)
+})
+
+test("a detached sink stays closed after shutdown and cannot affect the next init", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.log = tmp.path
+  using watch = observe(tmp.path)
+  await Log.init({ print: false, writeTimeout: 100 })
+  const active = Log.file()
+  Log.Default.info("before close")
+  await Log.flush()
+  const first = watch.streams[0]
+  await new Promise<void>((resolve) => first.once("close", resolve).destroy())
+  const closing = Log.shutdown()
+  Log.Default.info("during shutdown")
+  expect(await settles(closing, 3000)).toBe(true)
+  Log.Default.info("after shutdown")
+  await Log.flush()
+  expect(watch.streams).toHaveLength(1)
+  expect(Log.file()).toBe(active.replace(/\.active\.log$/, ".log"))
+  const completed = await fs.readFile(Log.file(), "utf8")
+  expect(completed).toContain("before close")
+  expect(completed).not.toContain("shutdown")
+  await Log.init({ print: false, writeTimeout: 100 })
+  first.emit("error", new Error("late"))
+  await expectRecovery(Log.file())
+  expect(watch.streams).toHaveLength(2)
+})
+
+test("a final write timeout does not reopen a sink during shutdown", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.log = tmp.path
+  using watch = observe(tmp.path)
+  await Log.init({ print: false, writeTimeout: 100 })
+  watch.streams[0].write = () => true
+  Log.Default.info("stalled final write")
+  expect(await settles(Log.shutdown(), 3000)).toBe(true)
+  expect(watch.streams).toHaveLength(1)
+  expect(Log.file().endsWith(".active.log")).toBe(false)
+})
+
+test("a full file queue releases both its record and byte budgets after flush", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.log = tmp.path
+  using watch = observe(tmp.path)
+  await Log.init({ print: false, rotate: false })
+  const target = watch.streams[0]
+  const write = target.write.bind(target)
+  let count = 0
+  target.write = (_chunk, callback) => {
+    count++
+    if (typeof callback === "function") callback(null)
+    return true
+  }
+  for (let i = 0; i < 10_000; i++) Log.Default.info("short")
+  await Log.flush()
+  expect(count).toBe(8192)
+  count = 0
+  const chunk = "x".repeat(mb)
+  for (let i = 0; i < 70; i++) Log.Default.info(chunk)
+  await Log.flush()
+  // The prefix and newline also count against the 64 MiB budget.
+  expect(count).toBe(63)
+  target.write = write
+  await expectRecovery(Log.file())
 })
