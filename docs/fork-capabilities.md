@@ -74,7 +74,7 @@ The dated notes that entries carried through 2026-11-26 (178 notes and one super
 | FC-051 | Revert and prompt admission exclude each other per session; TUI undo awaits its revert              | Fork fix of upstream revert/prompt ordering                      | A turn admitted during a revert is never hidden and later deleted                        |
 | FC-052 | Build provenance: `MIMOCODE_BUILD` define from the build scripts, `build=` on the startup log line       | Fork addition to upstream build defines and startup log          | Tie a running process to the commit it was built from after the binary is rebuilt        |
 | FC-053 | Config providers on `@ai-sdk/xai` (`Provider.getLanguage` fallback, `sdkKey`) and `@ai-sdk/openai` reasoning options | Fork fix of upstream config-provider routing | Route `@ai-sdk/xai` config providers to Responses under the `xai` key; force reasoning only for declared reasoning models |
-| FC-054 | Log sink writes, opens and closes in `util/log.ts` | Fork hardening of the upstream log queue | A sink that stops answering is abandoned after `writeTimeout`; the queue, flush and shutdown never wait on it forever |
+| FC-054 | Log sink writes, opens and closes in `util/log.ts` | Fork hardening of the upstream log queue | Bound the file queue and I/O waits. Recover from failed or stalled streams without replaying uncertain writes. |
 | FC-055 | `@ai-sdk/google` 3.0.73 `thinkingLevel` patch and `GOOGLE_SDK_EFFORTS` in `provider/transform.ts` | Fork patch of the dependency upstream pins unpatched | Send a declared Gemini `xhigh` through the direct Google SDKs; gateways fronting Gemini keep four levels; retire when upstream pins `@ai-sdk/google` >= 3.0.146 and allows `xhigh` |
 | FC-056 | file-hook artifact import in `plugin/index.ts` (`importFromDisk`) | Fork fix for compiled Windows binaries; upstream imports the artifact directly | Keep hook artifacts next to their hook and import them from on-disk code until Bun's embedded resolver sees new files |
 | FC-057 | GPT-6.2 Responses developer prefix on OpenAI OAuth and Copilot | Fork adaptation of Responses request construction | Send the final prefix once in `input` for matching API model IDs |
@@ -3377,12 +3377,28 @@ own source list remains the complete watch surface.
   `append` waits for `stream.write`'s callback; `open` waits for the stream's
   `open` or `error` event, and rotation, reinitialization and `Log.shutdown`
   wait for `close`. None of these waits is bounded.
-- Observable contract: a write, open or close that has not settled within
-  `writeTimeout` (5 s by default; `Log.init` option) stops holding the queue.
-  A stalled write abandons its stream and keeps appending to the same file
-  through a new one. A stalled close destroys the stream and continues. A
-  stalled open counts as a failed sink, which drops records as an unusable log
-  directory does. Writes that settle in time behave exactly as upstream's.
+- Observable contract: `Log.init` sets `writeTimeout` (5 s by default) for
+  each write, open and close. Write failures, unexpected errors or closes,
+  and timeouts retire the affected stream. Later records can reopen the
+  active file even if the initial open or a replacement failed. Only a
+  successful write resets the failure count. After three consecutive
+  failures, new records trigger retries with exponential backoff from 250 ms
+  to 5 s. Idle loggers do no retry work. Shutdown stops accepting records
+  and drains earlier writes before archiving. Late callbacks and events from
+  a retired stream cannot replace or close the current one. A partial
+  rotation reuses its archive path across retries and shutdown, so a copy
+  followed by a failed removal cannot accumulate duplicate archives.
+- The file queue holds up to 8,192 records or 64 MiB of UTF-8 payloads,
+  whichever limit is reached first. The logger drops records over budget
+  or processed during backoff. It never replays a submitted write with an
+  uncertain result. `flush` waits for queued work and cannot recover lost
+  records. Only print mode sends log lines to stderr.
+- Diagnostics are best effort. At most once per minute the logger writes a
+  snapshot in `Global.Path.state` as `log-sink-main.json` or
+  `log-sink-worker.json`. Processes sharing a role and state directory
+  replace the same snapshot. It contains time, PID, incident count, reason
+  and an optional allowlisted error code. Record contents, paths and raw
+  exception messages stay out of the snapshot.
 - Evidence: on Linux CI an instrumented dispatch (run 44972702047) caught
   `append` waiting on a `stream.write` callback that never arrived. The stream
   was open, with 76 bytes buffered and no drain pending, and about 26,000
@@ -3402,17 +3418,20 @@ own source list remains the complete watch surface.
   during the bus tests. The regular shards keep the isolated suite.
 - Upstream relationship: fork hardening of shared upstream code; `dev/compat`
   inherits it.
-- Watch surfaces: `append`, `open`, `close`, `rotate` and `closeCurrent` in
+- Watch surfaces: `write`, `append`, `perform`, `abandon`, `report`, `open`,
+  `close`, `rotate`, `shutdown` and `closeCurrent` in
   `packages/cli/src/util/log.ts`, and the flush budget in
   `packages/cli/test/lib/effect.ts`.
 - Tests/evidence: `packages/cli/test/util/log.test.ts` "a write whose callback
   never arrives does not hold the queue" withholds one callback and requires
   the queue, later records and the reopened file to proceed. "a stream that
   never closes does not hold reinitialization or shutdown" covers close.
-  With the write bound disabled, the first case fails on its assertion.
-- Exit condition: retire when upstream bounds the sink, or when Bun's file
-  stream is shown to deliver every callback, demonstrated by shard-level CI
-  with the bound removed and `bus-integration` back in its hash shard.
+  The same suite verifies recovery from write and open failures, stale
+  events, queue limits, persistent outages, diagnostic redaction and a real
+  Windows byte-range lock on a temporary file.
+- Exit condition: retire when upstream provides equivalent recovery and
+  bounded waits and buffering, verified with the fault tests and shard-level
+  CI including `bus-integration` in its hash shard.
 
 ## FC-055 — a declared Gemini `xhigh` thinking level reaches the request
 

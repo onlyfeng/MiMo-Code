@@ -1,6 +1,6 @@
 import path from "path"
 import fs from "fs/promises"
-import { createWriteStream } from "fs"
+import { createWriteStream, type WriteStream } from "fs"
 import { Global } from "../global"
 import { Flag } from "../flag/flag"
 import z from "zod"
@@ -62,29 +62,41 @@ export interface Options {
 // record, flush and shutdown queues behind the one in progress, so a sink that
 // stops answering is abandoned after this long instead of holding the queue.
 const WRITE_TIMEOUT = 5_000
+// Bound both closures and payloads retained behind a stalled write. Leave room
+// for a full rotation's worth of queued records.
+const MAX_QUEUED_BYTES = 64 * 1024 * 1024
+const MAX_QUEUED_RECORDS = 8192
+const MAX_RETRY_DELAY = 5_000
 let writeTimeout = WRITE_TIMEOUT
 
 let logpath = ""
 export function file() {
   return logpath
 }
-let stream: ReturnType<typeof createWriteStream> | undefined
+type Sink = { stream: WriteStream; interrupt?: () => void }
+let sink: Sink | undefined
 let written = 0
 let rotation = true
 let sequence = 0
+let pendingArchive: string | undefined
 let pending = Promise.resolve()
-let printing = false
+let mode: "file" | "print" | undefined
+let queuedBytes = 0
+let queuedRecords = 0
+let failures = 0
+let retryAt = 0
 
 function stamp() {
   return new Date().toISOString().replace(/[:.]/g, "")
 }
 
 export async function init(options: Options) {
+  const previous = mode
+  mode = options.print ? "print" : "file"
   await enqueue(async () => {
-    await closeCurrent()
+    if (previous === "file") await closeCurrent()
     if (options.level) level = options.level
     rotation = options.rotate ?? !Flag.MIMOCODE_DISABLE_LOG_ROTATION
-    printing = options.print
     writeTimeout = options.writeTimeout ?? WRITE_TIMEOUT
     const role = (process.env.MIMOCODE_PROCESS_ROLE ?? "main").replace(/[^a-zA-Z0-9._-]/g, "-")
     await cleanup(Global.Path.log, { pid: process.pid, role })
@@ -96,20 +108,76 @@ export async function init(options: Options) {
       Global.Path.log,
       `${options.dev ? "dev" : stamp()}-${role}-${process.pid}-${crypto.randomUUID().slice(0, 8)}.active.log`,
     )
-    await open(logpath)
     written = 0
     sequence = 0
+    pendingArchive = undefined
+    failures = 0
+    retryAt = 0
+    await open()
   })
 }
 
-// Log failures are swallowed: a file failure happens while logging to a file,
-// which is exactly when stderr belongs to the rendered TUI screen, and print
-// mode can only fail on the very stderr a report would need. The listener stays
-// because an unhandled stream "error" event would crash the process.
 function swallow() {}
 
+// stderr belongs to the TUI. Keep one best-effort snapshot per role outside
+// the log directory. Neither record contents nor arbitrary errors are safe.
+let nextReport = 0
+let reporting = false
+let incidents = 0
+function report(reason: string, error?: unknown) {
+  incidents++
+  const now = performance.now()
+  if (reporting || now < nextReport) return
+  nextReport = now + 60_000
+  const code = error instanceof Error && "code" in error ? error.code : undefined
+  const snapshot = JSON.stringify({
+    time: new Date().toISOString(),
+    pid: process.pid,
+    incidents,
+    reason,
+    code:
+      typeof code === "string" && /^(EIO|EBUSY|EACCES|EPERM|ENOSPC|ENOENT|ENOTDIR|EMFILE|EROFS)$/.test(code)
+        ? code
+        : undefined,
+  })
+  const role = process.env.MIMOCODE_PROCESS_ROLE === "worker" ? "worker" : "main"
+  const file = path.join(Global.Path.state, `log-sink-${role}.json`)
+  reporting = true
+  const temp = `${file}.${crypto.randomUUID()}.tmp`
+  void fs
+    .writeFile(temp, snapshot, { mode: 0o600, flag: "wx" })
+    .then(() => fs.rename(temp, file))
+    .catch(() => fs.unlink(temp).catch(swallow))
+    .finally(() => {
+      reporting = false
+    })
+}
+
 function write(msg: string) {
-  void enqueue(() => append(msg))
+  // Capture the destination at admission. A shutdown stops new records right
+  // away, while writes ahead of it may still recover and drain in order.
+  if (!mode) return
+  if (mode === "print") {
+    void enqueue(() => {
+      process.stderr.write(msg)
+    })
+    return
+  }
+  const size = Buffer.byteLength(msg)
+  if (queuedRecords >= MAX_QUEUED_RECORDS || queuedBytes + size > MAX_QUEUED_BYTES) {
+    report("queue-full")
+    return
+  }
+  queuedRecords++
+  queuedBytes += size
+  void enqueue(async () => {
+    try {
+      await append(msg, size)
+    } finally {
+      queuedRecords--
+      queuedBytes -= size
+    }
+  })
 }
 
 function enqueue(operation: () => void | Promise<void>) {
@@ -117,71 +185,96 @@ function enqueue(operation: () => void | Promise<void>) {
   return pending
 }
 
-async function append(msg: string) {
-  const size = Buffer.byteLength(msg)
-  if (rotation && written > 0 && written + size > MAX_FILE_SIZE) await rotate()
-  const target = stream
-  if (!target) {
-    // Only --print-logs may reach the terminal. Without a file sink (before
-    // init, after shutdown, or when the sink failed) records are dropped: the
-    // TUI shares stderr with the rendered screen, so leaking log lines there
-    // corrupts the display.
-    if (printing) process.stderr.write(msg)
-    return
-  }
-  const settled = await new Promise<boolean>((resolve, reject) => {
-    const timer = setTimeout(() => resolve(false), writeTimeout)
-    target.write(msg, (error) => {
+function failed(reason: string, error?: unknown) {
+  // Allow a replacement and one failed reopen before backing off. Only a
+  // successful write proves recovery: a locked file may open every time.
+  failures++
+  if (failures >= 3) retryAt = performance.now() + Math.min(MAX_RETRY_DELAY, 250 * 2 ** (failures - 3))
+  report(reason, error)
+}
+
+function abandon(target: Sink, reason: string, error?: unknown) {
+  if (sink !== target) return
+  sink = undefined
+  target.interrupt?.()
+  failed(reason, error)
+  target.stream.destroy()
+}
+
+// A stream can close or emit error without ever calling back. Only the
+// operation still in flight can settle its timer or retire its own stream.
+function perform(target: Sink, operation: "open" | "write", start: (done: (error?: Error | null) => void) => void) {
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => abandon(target, `${operation}-timeout`), writeTimeout)
+    function finish(ok: boolean) {
       clearTimeout(timer)
-      if (error) reject(error)
-      else resolve(true)
-    })
+      target.interrupt = undefined
+      resolve(ok)
+    }
+    const interrupt = () => finish(false)
+    target.interrupt = interrupt
+    try {
+      start((error) => {
+        if (target.interrupt !== interrupt) return
+        if (error) abandon(target, operation, error)
+        else finish(true)
+      })
+    } catch (error) {
+      abandon(target, operation, error)
+    }
   })
-  if (settled) {
-    written += size
-    return
+}
+
+async function append(msg: string, size: number) {
+  if (sink && !sink.stream.writable) abandon(sink, "unwritable")
+  if (performance.now() < retryAt) return
+  if (!sink) await open()
+  if (rotation && written > 0 && written + size > MAX_FILE_SIZE) await rotate()
+  const target = sink
+  if (!target) return
+  // A failed or timed-out write may still reach disk. Count it toward the
+  // rotation budget and never replay it on a replacement.
+  written += size
+  const settled = await perform(target, "write", (done) => target.stream.write(msg, done))
+  if (settled && sink === target) {
+    failures = 0
+    retryAt = 0
+  } else if (failures === 1 && mode === "file") {
+    await open()
   }
-  // The callback never came: give up on this stream and keep appending to the
-  // same file through a new one.
-  if (stream !== target) return
-  stream = undefined
-  target.destroy()
-  await open(logpath)
 }
 
 async function rotate() {
-  const previous = stream
-  if (!previous) return
-  await close(previous)
-  stream = undefined
-  const archived = logpath.replace(/\.active\.log$/, `.log.${stamp()}-${sequence++}`)
-  if (!(await move(logpath, archived))) {
-    written = 0
+  if (!sink) return
+  await close()
+  // The copy fallback may leave both files in place when unlink and truncate
+  // fail. Reuse its destination so retries cannot accumulate full archives.
+  pendingArchive ??= logpath.replace(/\.active\.log$/, `.log.${stamp()}-${sequence++}`)
+  if (!(await move(logpath, pendingArchive))) {
+    failed("rotate")
     return
   }
-  await open(logpath)
+  pendingArchive = undefined
   written = 0
+  await open()
   await cleanup(Global.Path.log)
 }
 
-async function open(targetPath: string) {
-  const target = createWriteStream(targetPath, { flags: "a" })
-  stream = target
-  target.on("error", swallow)
-  const opened = await new Promise<boolean>((resolve) => {
-    const timer = setTimeout(() => resolve(false), writeTimeout)
-    target.once("open", () => {
-      clearTimeout(timer)
-      resolve(true)
-    })
-    target.once("error", () => {
-      clearTimeout(timer)
-      resolve(false)
-    })
-  })
-  if (opened) return
-  if (stream === target) stream = undefined
-  target.destroy()
+async function open() {
+  let stream: WriteStream
+  try {
+    stream = createWriteStream(logpath, { flags: "a" })
+  } catch (error) {
+    failed("open", error)
+    return
+  }
+  const target: Sink = { stream }
+  sink = target
+  // Leave the error handler attached even after retirement. Late errors must
+  // neither escape the process nor invalidate the replacement.
+  stream.on("error", (error) => abandon(target, "error", error))
+  stream.once("close", () => abandon(target, "close"))
+  await perform(target, "open", (done) => stream.once("open", () => done()))
 }
 
 async function move(source: string, target: string) {
@@ -207,10 +300,13 @@ async function move(source: string, target: string) {
   )
 }
 
-function close(target: ReturnType<typeof createWriteStream>) {
-  return new Promise<void>((resolve) => {
-    if (target.closed) return resolve()
+async function close() {
+  const target = sink?.stream
+  sink = undefined
+  if (!target || target.closed) return
+  await new Promise<void>((resolve) => {
     const timer = setTimeout(() => {
+      report("close-timeout")
       target.destroy()
       resolve()
     }, writeTimeout)
@@ -218,7 +314,14 @@ function close(target: ReturnType<typeof createWriteStream>) {
       clearTimeout(timer)
       resolve()
     })
-    target.end()
+    try {
+      target.end()
+    } catch (error) {
+      clearTimeout(timer)
+      report("close", error)
+      target.destroy()
+      resolve()
+    }
   })
 }
 
@@ -227,17 +330,23 @@ export async function flush() {
 }
 
 export async function shutdown() {
-  await enqueue(closeCurrent)
+  const previous = mode
+  mode = undefined
+  await (previous === "file" ? enqueue(closeCurrent) : pending)
 }
 
 async function closeCurrent() {
-  const target = stream
-  if (!target) return
-  await close(target)
-  stream = undefined
+  await close()
   written = 0
   const completed = logpath.replace(/\.active\.log$/, ".log")
-  if (await move(logpath, completed)) logpath = completed
+  // Finish a partial rotation before giving the final file its completed name.
+  for (const target of pendingArchive ? [pendingArchive, completed] : [completed]) {
+    if (!(await move(logpath, target))) {
+      report("archive")
+      break
+    }
+    logpath = target
+  }
   await cleanup(Global.Path.log)
 }
 
