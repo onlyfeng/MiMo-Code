@@ -6750,12 +6750,14 @@ it.live("the session environment reminder rides once on the window's first user 
 
         const inputs = yield* llm.inputs
         expect(inputs).toHaveLength(2)
+        // Compare JSON-encoded paths on both sides, including Windows backslashes.
+        const directory = JSON.stringify(`- Session directory: ${Instance.directory}`).slice(1, -1)
         for (const input of inputs) {
           const messages = (input.messages ?? []) as { role: string; content: unknown }[]
           const system = JSON.stringify(messages.filter((m) => m.role === "system"))
           const rest = JSON.stringify(messages.filter((m) => m.role !== "system"))
           expect(system).not.toContain("Working directory:")
-          expect(rest.split(`- Session directory: ${Instance.directory}`)).toHaveLength(2)
+          expect(rest.split(directory)).toHaveLength(2)
         }
       }),
       { git: true, config: providerCfg },
