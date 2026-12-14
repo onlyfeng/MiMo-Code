@@ -1,4 +1,5 @@
 import { HostModelTransport } from "./host-transport"
+import * as Astra from "./astra"
 import { SseStats } from "./sse-stats"
 import z from "zod"
 import os from "os"
@@ -1407,7 +1408,7 @@ const layer: Layer.Layer<
               providerID: ProviderID.make(providerID),
               capabilities: {
                 temperature: model.temperature ?? existingModel?.capabilities.temperature ?? false,
-                reasoning: model.reasoning ?? existingModel?.capabilities.reasoning ?? false,
+                reasoning: model.reasoning ?? existingModel?.capabilities.reasoning ?? Astra.matches({ npm: apiNpm, id: apiID }),
                 attachment: model.attachment ?? existingModel?.capabilities.attachment ?? false,
                 toolcall: model.tool_call ?? existingModel?.capabilities.toolcall ?? true,
                 input: {
@@ -1760,7 +1761,7 @@ const layer: Layer.Layer<
 
         options["fetch"] = async (input: any, init?: BunFetchRequestInit) => {
           const fetchFn = customFetch ?? fetch
-          const opts = init ?? {}
+          const opts = Astra.request(input, init ?? {})
           const callerSignal = requestSignal(input, opts)
           const chunkAbortCtl =
             (typeof chunkTimeout === "number" && chunkTimeout > 0) || eventTimeout > 0 ? new AbortController() : undefined

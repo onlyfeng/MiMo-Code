@@ -32,6 +32,7 @@ The dated notes that entries still carried through 2026-11-26 (155 notes) and th
 | DC-NET-002      | Remote MCP URL and lifecycle tests                                                                                                         | Compat guarantee; no production fork                                         | Keep RFC1918 client creation unless policy changes explicitly                                                             |
 | DC-PLATFORM-001 | `ripgrep` and `archive` fallbacks                                                                                                          | Restricted-network/Windows adaptation under fixed-cwd path semantics         | Keep compat-only; preserve inherited relative-path resolution                                                             |
 | DC-MODEL-001    | Agent config, MaxMode, retry status, title path, SDK/OpenAPI                                                                               | Per-agent extension over shared bounded retry; title generation stays shared | Preserve opt-in, final-step bound, title isolation, and subagent status isolation                                         |
+| DC-PROVIDER-002 | Astra Responses options, SDK fetch, session prompts, clock tools, Actor, MaxMode, web and stateless proxy | GPT-6.3 Astra defaults and opt-in local Persistent | Preserve ordinary efforts, gateway compatibility and live main-session isolation |
 | DC-CONTEXT-001  | Model-visible text, request preflight, title/skills/memory, compaction, checkpoint coverage, chronology, and TUI context/revert projection | Bounded-content hardening around shared request construction                 | Preserve caps, snapshots, stable paths, effective-window preflight, positional coverage, chronology, and recovery routing |
 | DC-CONTEXT-002 | `compact_context`, CLI, prompt assembly, tool descriptions and schemas, skill catalog and search | Opt-in shorter model context | Compare both modes whenever an upstream change alters model-facing guidance or discovery |
 | DC-ACTOR-001    | Actor context, default-fork checkpoint, replace-agent, static-prefix overflow                                                              | Full-context extension beyond shared capture and actor identity scope        | Preserve frozen membership/system/cwd and fail unrecoverable prefixes                                                     |
@@ -44,6 +45,25 @@ The dated notes that entries still carried through 2026-11-26 (155 notes) and th
 | DC-RESOURCE-001 | `ripgrep` config, rg arguments and run timeout in `ripgrep.ts`, TUI `fps` and `rendererConfig` | Compat-only opt-in limits; unset keeps the inherited behavior | Preserve unset-means-inherited; retire for an equivalent upstream setting |
 
 Retired identifier: DC-PROVIDER-001 moved to shared FC-053 on 2026-11-07 and is not reused; its last compat entry is kept verbatim in [the compat history](dev-compat-registry-history.md#2026-11-07-inherit-fc-053-and-the-fc-008-ci-alignment).
+
+## DC-PROVIDER-002 — GPT-6.3 Astra on Responses providers
+
+The [Astra configuration guide](gpt-6.3-astra.md) covers model aliases, third-party
+gateways and the local clock. Match the API ID on `@ai-sdk/openai`. Keep the
+selected harness and custom Agent instructions. Supply the five ordinary efforts
+when catalog levels are absent and default to medium before user overrides.
+
+Only `variants.persistent.astraClock = "local"` opts into local Persistent.
+The pinned SDK filters `disabled`, so the fetch adapter restores that effort
+inside the selected model call. Recheck this adapter when upgrading the SDK.
+The main loop owns the budget and two permission-checked function tools.
+Include them in preflight and live MaxMode candidates. Keep temporary tools and
+reminders out of frozen Actor prefixes, title generation and auxiliary requests.
+The stateless proxy cannot execute this variant.
+
+Verify wire behavior, interruption and shared-SDK isolation in
+`test/session/astra.test.ts`, developer routing in `test/session/llm.test.ts`,
+and proxy rejection in `test/llm-server/streaming.test.ts` under `packages/cli`.
 
 ## DC-BUILD-001 — local build version
 

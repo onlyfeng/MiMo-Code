@@ -3,6 +3,7 @@ import { Bus } from "@/bus"
 import * as Session from "./session"
 import { SessionID, MessageID, PartID } from "./schema"
 import { Provider } from "../provider"
+import * as Astra from "../provider/astra"
 import { MessageV2 } from "./message-v2"
 import z from "zod"
 import { Token } from "../util"
@@ -445,6 +446,7 @@ export const layer: Layer.Layer<
         modelAPIID: parentModel.api.id ?? "",
         modelFamily: parentModel.family ?? "",
         harnessModel: parentModel.harness_model,
+        astraPrompt: Astra.matches(parentModel.api) || undefined,
         agent: parentAgent.name,
         agentID: requestUser.info.agentID ?? "main",
         harness: promptConfig.harness,

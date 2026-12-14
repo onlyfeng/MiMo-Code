@@ -3,6 +3,7 @@ import { mergeDeep, unique } from "remeda"
 import type { JSONSchema7, JSONSchema7Definition } from "@ai-sdk/provider"
 import type { JSONSchema } from "zod/v4/core"
 import type * as Provider from "./provider"
+import * as Astra from "./astra"
 import type * as ModelsDev from "./models"
 import { Flag } from "@/flag/flag"
 import {
@@ -1216,15 +1217,16 @@ export function structuredOutputOptions(model: Provider.Model) {
 }
 
 /**
- * The model's selectable reasoning levels: exactly the effort levels models.dev declares
+ * The model's selectable reasoning levels come from models.dev
  * (`capabilities.efforts`), each mapped to its SDK's request shape. A reasoning model with no
  * declared levels — undeclared, always-on, toggle-only or budget-only — offers none; user config
- * adds levels through `configuredVariants`.
+ * adds levels through `configuredVariants`. A custom Astra deployment without a catalog entry
+ * gets its five Responses levels. An explicit empty list still takes precedence.
  */
 export function variants(model: Provider.Model): Record<string, Record<string, any>> {
   if (!model.capabilities.reasoning) return {}
   const out: Record<string, Record<string, any>> = {}
-  for (const effort of model.capabilities.efforts ?? []) {
+  for (const effort of model.capabilities.efforts ?? (Astra.matches(model.api) ? Astra.efforts : [])) {
     const params = effortOptions(model, effort)
     if (params) out[effort] = params
   }
@@ -1353,6 +1355,18 @@ export function configuredVariants(
   for (const [key, value] of Object.entries(merged)) {
     if (value.disabled) continue
     const { disabled: _, ...params } = value
+    if (params.astraClock != null) {
+      if (
+        key === "persistent" &&
+        params.astraClock === "local" &&
+        Astra.matches(model.api) &&
+        model.capabilities.reasoning &&
+        model.capabilities.toolcall
+      ) {
+        out[key] = { ...responsesEffort("disabled"), ...params, reasoningEffort: "disabled" }
+      }
+      continue
+    }
     const filled = Object.keys(params).length ? params : EFFORT_LEVELS.has(key) ? effortOptions(model, key) : undefined
     if (filled) out[key] = filled
   }
@@ -1449,6 +1463,10 @@ export function options(input: {
   // Reasoning transport for Responses-API models; the effort itself is left to
   // the vendor default unless a variant or config sets it.
   Object.assign(result, responsesReasoningTransport(input.model))
+  if (input.model.capabilities.reasoning && Astra.matches(input.model.api)) {
+    result.reasoningEffort = "medium"
+    result.systemMessageMode = "developer"
+  }
 
   if (input.model.api.id.includes("gpt-5")) {
     if (input.model.providerID.startsWith("opencode")) {

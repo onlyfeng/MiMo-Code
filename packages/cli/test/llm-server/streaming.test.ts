@@ -25,6 +25,13 @@ async function withUpstream<T>(
     await using tmp = await tmpdir({
       config: {
         provider: {
+          relay: {
+            npm: "@ai-sdk/openai",
+            options: { apiKey: "unused", baseURL: `http://127.0.0.1:${upstream.port}/v1` },
+            models: {
+              alias: { id: "gpt-6.3-astra", variants: { persistent: { astraClock: "local" } } },
+            },
+          },
           test: {
             name: "Test",
             npm: "@ai-sdk/openai-compatible",
@@ -419,6 +426,21 @@ describe("what actually reaches the provider", () => {
     const body = (await res.json()) as { error: { message: string } }
     expect(body.error.message).toContain("ludicrous")
     expect(body.error.message).toContain("high")
+  })
+
+  test("a stateless caller cannot request Astra's session clock", async () => {
+    const res = await withUpstream(
+      () => sse([frame({ content: "unused" })]),
+      async ({ app, token }) => app.fetch(chatRequest(token, {
+        model: "relay/alias",
+        messages: [{ role: "user", content: "hi" }],
+        reasoning_effort: "persistent",
+      })),
+    )
+    expect(res.status).toBe(400)
+    expect(await res.json()).toMatchObject({
+      error: { message: expect.stringMatching(/persistent.*supported: low, medium, high, xhigh, max$/) },
+    })
   })
 
   test("configured model options reach the wire, and stay overridable", async () => {

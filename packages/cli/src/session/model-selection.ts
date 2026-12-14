@@ -1,6 +1,7 @@
 import { Effect } from "effect"
 import type { Agent } from "@/agent/agent"
 import type { Provider } from "@/provider"
+import * as Astra from "@/provider/astra"
 import type { ModelID, ProviderID } from "@/provider/schema"
 
 type Model = { providerID: ProviderID; modelID: ModelID; variant?: string }
@@ -58,8 +59,8 @@ export function unknownVariantMessage(error: UnknownVariantError) {
     : `Model "${name}" defines no variants, so variant "${error.variant}" cannot apply. Omit variant, or choose a model that lists variants in \`actor models\`.`
 }
 
-const variantKeys = (model: { variants?: Readonly<Record<string, unknown>> } | undefined) =>
-  Object.keys(model?.variants ?? {})
+export const actorVariants = (model: Provider.Model | undefined) =>
+  model ? Object.keys(model.variants ?? {}).filter((variant) => !Astra.local(model, variant)) : []
 
 export const spawnVariant = Effect.fn("SessionModelSelection.spawnVariant")(function* (
   provider: Pick<Provider.Interface, "getModel" | "resolveModelRef">,
@@ -79,7 +80,7 @@ export const spawnVariant = Effect.fn("SessionModelSelection.spawnVariant")(func
       : provider.getModel(input.model.providerID, input.model.modelID).pipe(Effect.catchDefect(() => Effect.succeed(undefined)))
 
   if (input.explicit) {
-    const keys = variantKeys(yield* listed())
+    const keys = actorVariants(yield* listed())
     if (!keys.includes(input.explicit)) {
       return yield* Effect.fail(
         new UnknownVariantError(input.model.providerID, input.model.modelID, input.explicit, keys),
@@ -96,22 +97,17 @@ export const spawnVariant = Effect.fn("SessionModelSelection.spawnVariant")(func
         )
       : input.agent.model
     if (agentModel?.providerID === input.model.providerID && agentModel.modelID === input.model.modelID) {
-      const keys = variantKeys(yield* listed())
+      const keys = actorVariants(yield* listed())
       return keys.includes(agentVariant) ? agentVariant : undefined
     }
   }
 
   if (!input.parentVariant) return undefined
-  if (
-    input.parentModel.providerID === input.model.providerID &&
-    input.parentModel.modelID === input.model.modelID
-  ) {
-    return input.parentVariant
-  }
-  const parentModel = yield* listed()
-  return parentModel?.variants && Object.hasOwn(parentModel.variants, input.parentVariant)
-    ? input.parentVariant
-    : undefined
+  const same = input.parentModel.providerID === input.model.providerID && input.parentModel.modelID === input.model.modelID
+  if (same && input.parentVariant !== "persistent") return input.parentVariant
+  const target = yield* listed()
+  if (target && Astra.local(target, input.parentVariant)) return undefined
+  return same || (target?.variants && Object.hasOwn(target.variants, input.parentVariant)) ? input.parentVariant : undefined
 })
 
 export * as SessionModelSelection from "./model-selection"

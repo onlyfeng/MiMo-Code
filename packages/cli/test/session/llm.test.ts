@@ -357,6 +357,9 @@ describe("session.llm.stream", () => {
   for (const [route, apiID] of [
     ["api", "gpt-6.2-sol"],
     ["oauth", "gpt-6.2-astra"],
+    ["oauth", "gpt-6.3-astra"],
+    ["api", "gpt-6.3-astra"],
+    ["chat", "gpt-6.3-astra"],
     ["copilot", "gpt-6.2-sol"],
     ["legacy-oauth", "gpt-6.1-sol"],
     ["chat", "gpt-6.2-astra"],

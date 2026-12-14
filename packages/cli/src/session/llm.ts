@@ -4,7 +4,8 @@ import { bindHostError, inheritHostError } from "@/error/host-registry"
 import path from "path"
 import { Provider, ProviderError } from "@/provider"
 import { openCodeGoSessionHeaders } from "@/provider/opencode-go"
-import { prefersDeveloperPrefix } from "@/provider/openai-responses"
+import { isAstra63, prefersDeveloperPrefix } from "@/provider/openai-responses"
+import * as Astra from "@/provider/astra"
 import { Log } from "@/util"
 import { errorMessage } from "@/util/error"
 import { Context, Duration, Effect, Layer, Record, Cause } from "effect"
@@ -222,6 +223,8 @@ export type StreamInput = {
   compactContext?: boolean
   messages: ModelMessage[]
   small?: boolean
+  /** Set only for a live step with a local deadline and its request-scoped clock tools. */
+  astraPersistent?: boolean
   tools: Record<string, Tool>
   activeTools?: string[]
   retries?: number
@@ -485,9 +488,26 @@ const live: Layer.Layer<
           compactContext: input.compactContext,
         }))
 
+      const selected = input.user.model.variant
+      if (
+        selected === "persistent" &&
+        isAstra63(input.model.api.id) &&
+        !input.model.variants?.persistent &&
+        !input.small &&
+        !input.ephemeral
+      ) {
+        return yield* Effect.fail(new MessageV2.ModelError({
+          message: 'Astra Persistent requires @ai-sdk/openai Responses, reasoning and tools. Set variants.persistent.astraClock to "local" to enable it.',
+        }))
+      }
+      const localClock = Astra.local(input.model, selected)
+      const persistent = localClock && input.astraPersistent && !input.small && !input.ephemeral
+      if (persistent && !language.provider.endsWith(".responses")) {
+        return yield* Effect.fail(new MessageV2.ModelError({ message: "Astra local Persistent requires OpenAI Responses" }))
+      }
       const variant =
-        !input.small && input.model.variants && input.user.model.variant
-          ? input.model.variants[input.user.model.variant]
+        !input.small && (!localClock || persistent) && selected
+          ? input.model.variants?.[selected] ?? {}
           : {}
       const base = input.small
         ? ProviderTransform.smallOptions(input.model)
@@ -502,6 +522,12 @@ const live: Layer.Layer<
         mergeDeep(input.agent.options),
         mergeDeep(variant),
       )
+      if (persistent) {
+        delete options.astraClock
+        delete options.reasoningEffortUpdate
+        // The SDK drops disabled. The request-scoped adapter applies it after encoding.
+        delete options.reasoningEffort
+      }
       const isWorkflow = language instanceof GitLabWorkflowLanguageModel
       // Workflow connectors mutate shared session/tool-executor state and may
       // ask permissions. They have no safe isolated title adapter.
@@ -863,7 +889,9 @@ const live: Layer.Layer<
               }, async () => {
                 const forwardRaw = params.includeRawChunks === true
                 params.includeRawChunks = true
-                const result = await Promise.resolve().then(doStream).catch((error: unknown) => {
+                const result = await Promise.resolve().then(() =>
+                  persistent ? Astra.dispatch(input.model.api.id, doStream) : doStream(),
+                ).catch((error: unknown) => {
                   bindHostError(error, { providerID: input.model.providerID })
                   throw error
                 })

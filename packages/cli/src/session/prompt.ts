@@ -42,6 +42,8 @@ import { DEFAULT_TIMEOUT_MS, WAIT_TIMEOUT_HINT } from "@/actor/waiter"
 import { parseReturnHeader } from "@/actor/return-header"
 import { runTurn } from "@/actor/turn"
 import { Provider } from "../provider"
+import * as Astra from "../provider/astra"
+import * as AstraClock from "./astra-clock"
 import { ModelID, ProviderID } from "../provider/schema"
 import {
   type Tool as AITool,
@@ -904,6 +906,7 @@ export const layer = Layer.effect(
           modelAPIID: model.api.id ?? "",
           modelFamily: model.family ?? "",
           harnessModel: model.harness_model,
+          astraPrompt: Astra.matches(model.api) || undefined,
           agent: ag.name,
           agentID: captureUser.info.agentID ?? "main",
           harness: capturePrompt.harness,
@@ -2004,6 +2007,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     const resolveTools = Effect.fn("SessionPrompt.resolveTools")(function* (input: {
       agent: Agent.Info
       model: Provider.Model
+      turnTools?: Tool.Def[]
       session: Session.Info
       tools?: Record<string, boolean>
       processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "toolGate" | "executeTool" | "registerTool">
@@ -2225,7 +2229,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // existing permission-only discovery exception must survive dispatch;
       // explicit user.tools:false remains in disabledTools above.
       for (const id of Permission.disabled(
-        definitions.map((item) => item.id),
+        [...definitions, ...(input.turnTools ?? [])].map((item) => item.id),
         effectivePermission,
       ))
         if (id !== MCP_TOOL_SEARCH_ID) disabledTools.add(id)
@@ -2265,7 +2269,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           (item) => !TOOL_SCRIPT_EXCLUDED.has(item.id) && (!whitelist || whitelist.has(item.id)),
         ) ||
           Object.keys(execMcp.current).some((id) => !whitelist || whitelist.has(id)))
-      for (const item of definitions) {
+      // A clock belongs to one live turn. It can use the normal execution gate and
+      // hooks, but must never enter exec's catalog or a frozen actor's tool snapshot.
+      const turnTools = (input.turnTools ?? []).filter((item) =>
+        (!input.agent.toolAllowlist || input.agent.toolAllowlist.includes(item.id)) &&
+        (!whitelist || whitelist.has(item.id)) &&
+        !disabledTools.has(item.id) &&
+        !definitions.some((other) => other.id === item.id) &&
+        !mcpTools.some(([name]) => name === item.id),
+      )
+      for (const item of [...definitions, ...turnTools]) {
         const schema = ProviderTransform.schema(input.model, z.toJSONSchema(item.parameters))
         input.processor.registerTool(item.id)
         tools[item.id] = tool({
@@ -2392,11 +2405,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         })
         if (item.nativeParameters)
           Object.assign(tools[item.id], { nativeInputSchema: z.toJSONSchema(item.nativeParameters) })
-        if (item.id !== MCP_TOOL_SEARCH_ID && (!useGPTTools || GPT_TOP_LEVEL_TOOLS.has(item.id)))
+        if (!turnTools.includes(item) && item.id !== MCP_TOOL_SEARCH_ID && (!useGPTTools || GPT_TOP_LEVEL_TOOLS.has(item.id)))
           activeTools.add(item.id)
       }
 
       const localToolNames = new Set(Object.keys(tools))
+      for (const item of turnTools) localToolNames.delete(item.id)
       const readiness: McpReadiness = mcp.readiness
         ? yield* mcp.readiness()
         : { configured: false, servers: [] }
@@ -2796,6 +2810,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       return {
         tools,
         snapshotTools,
+        turnToolIDs: turnTools.map((item) => item.id),
         effectivePermission,
         activeTools: [...activeTools].filter((name) => tools[name]),
         skillSearchReachable,
@@ -4842,6 +4857,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         // fresh user turn starts clean.
         let textToolCallRetries = 0
         let runFirstUserID: MessageID | undefined
+        let astraTime: AstraClock.Timing | undefined
         const resolvedAgentID = agentID ?? "main"
         const hintToken: MainHintToken = resolvedAgentID === "main" && turnSource === "user"
           ? openMainHintToken(sessionID, ctx.directory)
@@ -6708,10 +6724,21 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   return "break" as const
                 }
 
+                const persistent = resolvedAgentID === "main" && !session.parentID && !forkCtx &&
+                  Astra.local(model, lastUser.model.variant)
+                astraTime = persistent ? AstraClock.step(astraTime, Date.now()) : undefined
+                const timing = astraTime
+                const turnTools = timing
+                  ? yield* AstraClock.tools(timing, awaitNewInput({ sessionID, agentID: resolvedAgentID })).pipe(
+                      Effect.provideService(Agent.Service, agents),
+                      Effect.provideService(Truncate.Service, truncate),
+                    )
+                  : undefined
                 const resolvedTools = yield* resolveTools({
                   agent,
                   session,
                   model,
+                  turnTools,
                   tools: lastUser.tools,
                   processor: handle,
                   bypassAgentCheck,
@@ -6865,6 +6892,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                                     added: [
                                       measured.tail.map((message) => message.parts),
                                       LLM.turnContextMessages(processArgs.user),
+                                      ...(timing ? [AstraClock.reminder(timing)] : []),
                                       ...(isLastStep ? [MAX_STEPS] : []),
                                     ],
                                   },
@@ -7001,7 +7029,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     return result
                   })
 
-                const dispatchSyntheticMessages: ModelMessage[] = isLastStep ? [{ role: "user", content: MAX_STEPS }] : []
+                const dispatchSyntheticMessages: ModelMessage[] = []
+                if (timing) dispatchSyntheticMessages.push({ role: "system", content: AstraClock.reminder(timing) })
+                if (isLastStep) dispatchSyntheticMessages.push({ role: "user", content: MAX_STEPS })
 
                 // Full-context actors use the frozen parent request prefix resolved above.
                 // Main also has contextMode="full", but has no forkCtx and stays on the
@@ -7249,6 +7279,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   modelAPIID: model.api.id ?? "",
                   modelFamily: model.family ?? "",
                   harnessModel: model.harness_model,
+                  astraPrompt: Astra.matches(model.api) || undefined,
                   agent: agent.name,
                   agentID: lastUser.agentID ?? "main",
                   harness: sessionPrompt.harness,
@@ -7394,7 +7425,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   messages: [...modelMsgs, ...dispatchSyntheticMessages],
                   mergeTurnContextIntoLastUser: true,
                   tools,
-                  activeTools,
+                  activeTools: [...activeTools, ...resolvedTools.turnToolIDs],
+                  astraPersistent: persistent,
                   model,
                   toolChoice: isLastStep ? ("none" as const) : format.type === "json_schema" ? ("required" as const) : undefined,
                   agentID: lastUser.agentID,

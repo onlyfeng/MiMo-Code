@@ -5,6 +5,8 @@ import { InstanceState } from "@/effect"
 import PROMPT_DEFAULT from "./prompt/default.txt"
 import PROMPT_COMPACT from "./prompt/default.compact.txt"
 import PROMPT_GPT from "./prompt/gpt.txt"
+import PROMPT_ASTRA from "./prompt/astra-6.3.txt"
+import * as Astra from "../provider/astra"
 import { Provider } from "@/provider"
 import { sortVisionModels } from "@/provider/provider"
 import type { Agent } from "@/agent/agent"
@@ -26,9 +28,12 @@ const compactGpt = gptPrompt(
   "  1) The main agent must read the loaded instructions completely before taking task actions. If a host supplies a skill location, expand any root alias and read the file through its owning environment. For an orchestrator reference, call `skills.list` with `{\"authority\":{\"kind\":\"orchestrator\"}}`, select the matching package, and pass its `main_resource` to `skills.read`. For another non-filesystem reference, use its indicated tool or provider. If a read is truncated or paginated, continue until EOF.",
 )
 
-export function provider(_model: Provider.Model, harness?: HarnessMode, compact = false) {
-  if (usesCodexMode(harness)) return [compact ? compactGpt : fullGpt]
-  return [compact ? PROMPT_COMPACT : PROMPT_DEFAULT]
+export function provider(model: Provider.Model, harness?: HarnessMode, compact = false) {
+  const astra = Astra.matches(model.api)
+  const base = usesCodexMode(harness)
+    ? (compact ? compactGpt : fullGpt).replace("{{model_name}}", astra ? "GPT-6.3 Astra" : "GPT-5")
+    : compact ? PROMPT_COMPACT : PROMPT_DEFAULT
+  return astra ? [base, PROMPT_ASTRA] : [base]
 }
 
 export function agent(agent: Agent.Info, model: Provider.Model, harness?: HarnessMode, compact = false) {

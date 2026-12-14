@@ -64,6 +64,7 @@ export type MaxStepInput = {
   model: Provider.Model
   sessionID: string
   parentSessionID?: string
+  astraPersistent?: boolean
   permission?: Permission.Ruleset
   /** Custom system additions (same array passed to handle.process). */
   system: string[]
@@ -162,6 +163,7 @@ export const runCandidate = (input: MaxStepInput, index: number): Effect.Effect<
     // bus noise from N parallel candidates.
     const stream = input.llm.stream({
       user: input.user,
+      astraPersistent: input.astraPersistent,
       sessionID: input.sessionID,
       parentSessionID: input.parentSessionID,
       model: input.model,
@@ -406,6 +408,7 @@ export const runMaxStep = (input: MaxStepInput): Effect.Effect<SessionProcessor.
       yield* setStatus(undefined)
       return yield* input.handle.process({
         user: input.user,
+        astraPersistent: input.astraPersistent,
         agent: input.agent,
         permission: input.permission,
         sessionID: input.sessionID,

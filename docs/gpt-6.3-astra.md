@@ -1,0 +1,71 @@
+# 在 MiMo-Code 中使用 GPT-6.3 Astra
+
+本分支支持通过 `@ai-sdk/openai` 调用第三方 OpenAI Responses API。提供方 ID 和本地模型名可以自定。MiMo 按实际发给网关的模型 ID 匹配 `gpt-6.3-astra` 和 `gpt-6.3-astra-fast`，也接受带 `openai/` 前缀的名称。先使用包含本功能的构建，再修改配置。
+
+## 已经配置好 Astra 的用户
+
+在现有模型的 `variants` 对象中加入下面这个成员。保留已有的普通档位、网关地址、凭据和上下文限制。
+
+```json
+{
+  "persistent": { "astraClock": "local" }
+}
+```
+
+启用后重启 MiMo。在 TUI 选择模型后用 `/variants` 选中 `persistent`，也可以用默认快捷键 `Ctrl+T` 轮换档位。选回任意固定档位即可退出持续模式。等待过程中可以直接发新消息或停止当前任务。
+
+如果曾安装会自行改写请求的插件，请检查它是否会在已有 `variants.persistent` 时跳过注入。只让一个实现负责时钟和请求改写。回退旧版 MiMo 前，先移除这个配置成员，以便原插件恢复工作。
+
+## 新增第三方提供方
+
+将以下示例合入 `mimocode.json` 或 `mimocode.jsonc`，用实际的 Responses API 基址替换示例地址，并在启动进程的环境中设置 `TEST_API_KEY`。配置了提供方白名单时也要加入对应的 ID。示例用 `test/alias` 选择模型，请求体里的模型名仍为 `gpt-6.3-astra`。
+
+```json
+{
+  "provider": {
+    "test": {
+      "npm": "@ai-sdk/openai",
+      "options": {
+        "baseURL": "https://gateway.example/v1",
+        "apiKey": "{env:TEST_API_KEY}"
+      },
+      "models": {
+        "alias": {
+          "id": "gpt-6.3-astra",
+          "reasoning": true,
+          "tool_call": true,
+          "limit": { "context": 1050000, "input": 922000, "output": 128000 },
+          "options": { "store": false },
+          "variants": {
+            "persistent": { "astraClock": "local" }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+示例窗口仅供参考，按网关实际限制填写。需要更早压缩时可以将 `limit.input` 调低到 `272000`。本分支保留用户设置，不会将订阅线路的窗口限制强加给第三方提供方。
+
+```sh
+mimo run --model test/alias --variant xhigh "检查项目中最近的改动"
+mimo run --model test/alias --variant persistent "运行测试，跟进到测试结束并汇报失败原因"
+```
+
+在仓库根目录也可以用 `bun dev run` 代替 `mimo run`，直接试用此分支。持续执行可能产生多次计费请求，实际用量取决于任务和网关。
+
+## 可用档位和运行范围
+
+- 未指定推理强度时，普通请求默认使用 `medium`，已有模型、Agent 和档位配置优先。缺少目录档位的自定义模型会提供 `low`、`medium`、`high`、`xhigh`、`max`。显式的目录档位和 `disabled: true` 仍然有效。
+- `persistent` 需要网关支持 `POST /responses`、`reasoning.effort = "disabled"`、developer 消息和普通函数调用。MiMo 通过本机实现时间工具，无需网关提供托管的 `clock` 工具。只支持 Chat Completions 的 `@ai-sdk/openai-compatible` 线路不能使用此功能。
+- 主会话在请求末尾携带一份动态时间提示。起始预算为 24 小时，经过 12 小时后在下一步续期。时间提示最多每秒更新一次，使用 UTC。模型可按任务目标提前结束，用户给定的更短时限和停止指令优先。该预算不保证运行时长，也不会启动后台定时任务。
+- `clock_curr_time` 读取本机时间和截止时间。`clock_sleep` 接受 1 至 43,200,000 毫秒的整数 `duration_ms`。新输入会唤醒等待，取消会中止等待。工具遵守会话权限和 Agent 工具白名单。可在 `permission` 中将 `clock_sleep` 设为 `"deny"`。
+- 截止时间属于正在运行的主会话循环。同轮工具回传和等待期间的插话会沿用预算。新一轮独立运行或进程重启会重新计时。历史记录保留实际工具调用和结果，动态提示不会写入历史或子代理前缀。
+- 子代理、标题、网页辅助请求和 MaxMode 判官不使用主会话的本机时钟。无状态的 `/v1/chat/completions` 转发服务拒绝将本机 `persistent` 当作普通推理档位使用。
+
+## 实现参考
+
+本实现参考 OpenCode 的 [Astra 档位](https://github.com/anomalyco/opencode/pull/70452)、[会话指令](https://github.com/anomalyco/opencode/pull/70814)、[预算和提醒](https://github.com/anomalyco/opencode/pull/70824)、[专用提示词](https://github.com/anomalyco/opencode/pull/70836) 和 [输入窗口策略](https://github.com/anomalyco/opencode/pull/70839)，以及 Codex 源码 `9596d6e4` 的 `codex-rs/core/src/session/time_reminder.rs` 和 `codex-rs/core/src/context/world_state/persistent_mode.rs`。
+
+在 `packages/cli` 下执行 `bun test ./test/session/astra.test.ts` 可用本机 Responses 测试服务验证请求、工具执行、插话、停止和会话隔离，无需外部 API 密钥。

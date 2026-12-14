@@ -771,7 +771,7 @@ export const ActorTool = Tool.define(
           const limit = op.limit ?? 50
           const shown = ordered.slice(0, limit)
           const lines = shown.map((m) => {
-            const variants = Object.keys(m.variants ?? {})
+            const variants = SessionModelSelection.actorVariants(m)
             return `${m.providerID}/${m.id}${m.capabilities.input.image ? " (vision)" : ""}${variants.length > 0 ? ` [variants: ${variants.join(", ")}]` : ""}`
           })
           const header = op.vision ? "Configured vision-capable model candidates" : "Configured model candidates"

@@ -22,6 +22,7 @@ type Profile = {
   modelAPIID: string
   modelFamily: string
   harnessModel?: string
+  astraPrompt?: boolean
   agent: string
   agentID: string
   harness: string

@@ -4,6 +4,7 @@ import { mergeDeep, pipe } from "remeda"
 import type { ContentfulStatusCode } from "hono/utils/http-status"
 import { AppRuntime } from "@/effect/app-runtime"
 import { Provider, ProviderTransform } from "@/provider"
+import * as Astra from "@/provider/astra"
 import { Plugin } from "@/plugin"
 import { Log } from "@/util"
 import {
@@ -105,8 +106,9 @@ export function resolveLanguageModel(ref: string, allowlist: ModelScope) {
 function variantFor(model: Provider.Model, effort: string) {
   const available = model.variants ?? {}
   const variant = available[effort]
-  if (variant) return variant
-  const names = Object.keys(available)
+  // This stateless endpoint has no session loop to own a clock or execute its tools.
+  if (variant && !Astra.local(model, effort)) return variant
+  const names = Object.keys(available).filter((name) => !Astra.local(model, name))
   throw new RequestError(
     400,
     names.length === 0
