@@ -173,6 +173,7 @@ describe("session.system", () => {
 
     expect(gpt).toEqual([subagent.prompt])
     expect(claude).toEqual(gpt)
+    expect(SystemPrompt.agent(subagent, ProviderTest.model(), "codex", true, ["question"])).toEqual(gpt)
   })
 
   test("vision capability guidance depends only on the model's image capability", async () => {

@@ -42,6 +42,45 @@ const config = (url: string) => ({
 const toolNames = (body: Record<string, unknown>) =>
   z.array(z.object({ name: z.string().optional() })).parse(body.tools).map((item) => item.name)
 
+for (const compact of [false, true]) {
+  it.live(`Astra question guidance follows the visible tools across turns (compact=${compact})`, () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const sessions = yield* Session.Service
+        const prompt = yield* SessionPrompt.Service
+        for (const harness of ["default", "codex"] as const) {
+          const session = yield* sessions.create({ title: "Decisions" })
+          yield* Effect.addFinalizer(() => prompt.cancel(session.id))
+          for (const enabled of [true, false, true]) {
+            yield* llm.text("done")
+            yield* prompt.prompt({
+              sessionID: session.id, agent: "build", model: ref, harness,
+              tools: { question: enabled },
+              parts: [{ type: "text", text: "Check the options." }],
+            })
+            const { body } = (yield* llm.hits).at(-1)!
+            const tool = z.array(z.object({ name: z.string().optional(), description: z.string().optional() }))
+              .parse(body.tools).find((item) => item.name === "question")
+            expect(!!tool).toBe(enabled)
+            const system = z.array(z.object({ role: z.string(), content: z.unknown() })).parse(body.input)
+              .filter((item) => item.role === "developer" || item.role === "system")
+              .map((item) => item.content).join("\n")
+            expect(system).toContain("Recheck challenges against evidence")
+            if (!enabled) {
+              expect(system).not.toContain("`question` tool")
+              continue
+            }
+            expect(system.match(/use the `question` tool/g)).toHaveLength(1)
+            expect(system).toContain("at the end of a turn")
+            expect(system).toContain("codebase or context")
+            expect(tool?.description).toContain("at the end of a turn")
+          }
+        }
+      }), { config: (url) => ({ ...config(url), compact_context: compact }) },
+    ),
+  )
+}
+
 it.live("Astra local clock runs through a third-party Responses tool loop and leaves ordinary requests", () =>
   provideTmpdirServer(
     Effect.fnUntraced(function* ({ llm }) {

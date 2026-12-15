@@ -126,6 +126,9 @@ describe("session.prompt plan reminder dedup", () => {
               const entry = reminders(userMsgs[0])
               expect(entry).toHaveLength(1)
               expect(entry[0].type === "text" && entry[0].text.includes("Plan mode is active")).toBe(true)
+              expect(entry[0].type === "text" && entry[0].text).toContain("only the user can resolve")
+              expect(entry[0].type === "text" && entry[0].text).toContain("Use `question` when available")
+              expect(entry[0].type === "text" && entry[0].text).toContain("Use `plan_exit` for plan approval")
 
               // Continuation turn ran two steps (tool call + final text) but
               // must carry exactly one short reminder.
@@ -133,6 +136,7 @@ describe("session.prompt plan reminder dedup", () => {
               const cont = reminders(userMsgs[1])
               expect(cont).toHaveLength(1)
               expect(cont[0].type === "text" && cont[0].text.includes("Plan mode is still active")).toBe(true)
+              expect(cont[0].type === "text" && cont[0].text).toContain("only the user can resolve")
 
               yield* sessions.remove(session.id)
             }),

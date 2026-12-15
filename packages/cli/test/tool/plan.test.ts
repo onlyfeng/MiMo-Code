@@ -132,6 +132,8 @@ describe("tool.plan", () => {
         expect(result.metadata).toMatchObject({ switched: false, feedback: "" })
         expect(result.output).toContain("stay in plan mode")
         expect(result.output).toContain("question tool")
+        expect(result.output).toContain("when available")
+        expect(result.output).toContain("context")
         expect(result.output).toContain("do NOT start implementing")
       }),
     ),

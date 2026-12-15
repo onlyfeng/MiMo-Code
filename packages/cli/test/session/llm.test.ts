@@ -1092,6 +1092,7 @@ export default async () => ({ "chat.params": async () => {
         const capture = await request
         const tools = capture.body.tools as Array<{ function?: { name?: string } }> | undefined
         expect(tools?.some((item) => item.function?.name === "question")).toBe(true)
+        expect(JSON.stringify(capture.body.messages)).toContain("use the `question` tool")
       },
     })
   })

@@ -315,18 +315,14 @@ function appendTurnContextBeforeLastMessage(messages: ModelMessage[], user: Mess
   ]
 }
 
+type SystemInput = Pick<
+  StreamInput,
+  "agent" | "model" | "system" | "user" | "sessionID" | "agentID" | "compactContext" | "ephemeral" | "activeTools"
+>
+
 export interface Interface {
   readonly stream: (input: StreamInput) => Stream.Stream<Event, unknown>
-  readonly buildSystemArray: (input: {
-    agent: Agent.Info
-    model: Provider.Model
-    system: string[]
-    user: MessageV2.User
-    sessionID: string
-    agentID?: string
-    compactContext?: boolean
-    ephemeral?: boolean
-  }) => Effect.Effect<string[]>
+  readonly buildSystemArray: (input: SystemInput) => Effect.Effect<string[]>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/LLM") {}
@@ -354,16 +350,7 @@ const live: Layer.Layer<
     const actorReg = yield* ActorRegistry.Service
     const memory = yield* Memory.Service
 
-    const buildSystemArray = Effect.fn("LLM.buildSystemArray")(function* (input: {
-      agent: Agent.Info
-      model: Provider.Model
-      system: string[]
-      user: MessageV2.User
-      sessionID: string
-      agentID?: string
-      compactContext?: boolean
-      ephemeral?: boolean
-    }) {
+    const buildSystemArray = Effect.fn("LLM.buildSystemArray")(function* (input: SystemInput) {
       // Checkpoint ownership intentionally fails open for an unregistered actor so
       // main/peer work never silently loses durable memory. Keep that judgement for
       // memory instructions, but do not reuse its fail-open result for identity
@@ -396,7 +383,7 @@ const live: Layer.Layer<
           // the same leading position as the agent prompt it replaces.
           ...(replaceAgent && input.user.system
             ? [input.user.system]
-            : SystemPrompt.agent(input.agent, input.model, input.user.harness, compact)),
+            : SystemPrompt.agent(input.agent, input.model, input.user.harness, compact, input.activeTools)),
         ]
           .filter((x) => x)
           .join("\n"),
@@ -486,6 +473,7 @@ const live: Layer.Layer<
           agentID: input.agentID,
           ephemeral: input.ephemeral,
           compactContext: input.compactContext,
+          activeTools: input.toolChoice === "none" ? [] : Object.keys(filterActiveTools(resolveTools(input), input.activeTools)),
         }))
 
       const selected = input.user.model.variant

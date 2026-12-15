@@ -75,7 +75,7 @@ export const PlanExitTool = Tool.define(
             return {
               title: "Staying in plan mode",
               output:
-                "User chose to stay in plan mode and continue refining the plan. Plan mode is still active — do NOT start implementing. Use the question tool to ask the user which aspects of the plan they want to refine or change, then update the plan file accordingly and call plan_exit again when ready.",
+                "User chose to stay in plan mode, so do NOT start implementing. Check the context for requested changes. If the direction is still unclear, use the question tool when available to clarify it. Refine the plan file and call plan_exit again when ready.",
               metadata: { switched: false, feedback: "" },
             }
           }
