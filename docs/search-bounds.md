@@ -1,10 +1,10 @@
-# 在测试分支限制 Grep 和 Glob 的搜索范围
+# 限制 Grep 和 Glob 的搜索范围
 
-本分支提供可选的 `ripgrep.bounds`。它控制内置 `grep` 和 `glob` 可以从哪些目录开始递归，以及遍历时跳过哪些目录。已有的 `ripgrep.threads` 和 `ripgrep.timeout` 继续限制单个进程的线程数和运行时间。省略 `bounds` 时保留原有搜索行为。
+本分支沿用 `dev/compat` 的 `ripgrep.bounds`。它控制内置 `grep` 和 `glob` 可以从哪些目录开始递归，以及遍历时跳过哪些目录。已有的 `ripgrep.threads` 和 `ripgrep.timeout` 继续限制单个进程的线程数和运行时间。省略 `bounds` 时保留原有搜索行为。
 
 ## 配置示例
 
-将所需字段合入测试版本的配置。示例路径相对 Git 工作树根目录解析。非 Git 项目使用实例启动目录。也可以在各台机器的配置里写本机绝对路径。
+先安装支持这项配置的版本。如果只想限制当前项目，可将所需字段合入项目的 `.mimocode/mimocode.jsonc`。示例路径相对 Git 工作树根目录解析。非 Git 项目使用实例启动目录。也可以在各台机器的配置里写本机绝对路径。
 
 ```json
 {
@@ -45,12 +45,14 @@
 
 ## 从项目插件迁移
 
-1. 先更新测试构建。在独立配置里填入项目的受管根、允许的子目录和缓存目录。只在需要限制的环境中启用，避免将机器路径提交到共享项目。
+1. 先更新程序。在独立配置里填入项目的受管根、允许的子目录和缓存目录。只在需要限制的环境中启用，避免将机器路径提交到共享项目。
 2. 在隔离副本中停用旧搜索插件和配套热加载脚本。用上表的典型请求、真实链接和跨目录检索核对结果。确认拒绝时模型能看到 `ripgrep.bounds`，允许的检索仍走原有审批。
-3. 旧版本和在途会话仍依赖原插件时，保留这两份文件。插件先于工具执行，保留期间两套规则都可能生效。等所有使用该项目的进程都具备内置能力，再一起退役旧插件和热加载脚本。回退时先恢复旧规则，再移除配置。
+3. 旧版本和在途会话仍依赖原插件时，保留这两份文件。插件先于工具执行，保留期间两套规则都可能生效。等所有使用该项目的进程都已升级并加载相应规则，再一起退役旧插件和热加载脚本。回退时先恢复旧规则，再移除配置。
 
-在 `packages/cli` 运行以下测试可覆盖实际文件系统和本地 Responses 工具调用。
+在 `packages/cli` 运行以下测试可覆盖实际文件系统和本地模拟模型的工具调用。
 
 ```sh
-bun test test/tool/search-bounds.test.ts test/tool/grep.test.ts test/tool/glob.test.ts test/session/astra.test.ts
+bun test test/tool/search-bounds.test.ts test/tool/grep.test.ts test/tool/glob.test.ts test/session/search-bounds.test.ts
 ```
+
+在同一目录运行 `bun test test/session/astra.test.ts`，可用本地 Responses 服务验证 [Astra 的 `persistent` 档位](gpt-6.3-astra.md)。测试会先让 Glob 搜索受限目录，再让 Grep 指定文件，检查同一轮的每次请求都保留 `clock_sleep` 工具和 `reasoning.effort = "disabled"`。
