@@ -1,4 +1,4 @@
-import { Cause, Duration, Effect, Layer, Schedule, Semaphore, Context, Stream } from "effect"
+import { Cause, Duration, Effect, Fiber, Layer, Schedule, Semaphore, Context, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import path from "path"
 import z from "zod"
@@ -39,7 +39,7 @@ const limit = 2 * 1024 * 1024
  * status and counts but carries an empty patch, as a binary row does. Patches
  * are full-context, so their size follows the files' size, not the change's:
  * one session diff over generated trees reached 7,000 files and 278 MB, and a
- * summary rebuilds it on every step.
+ * caller can still request patch text explicitly.
  */
 export const PATCH_FILE_BYTES = 1024 * 1024
 export const PATCH_TOTAL_BYTES = 8 * 1024 * 1024
@@ -64,8 +64,23 @@ export interface Interface {
   readonly restore: (snapshot: string) => Effect.Effect<void>
   readonly revert: (patches: Patch[]) => Effect.Effect<void>
   readonly diff: (hash: string) => Effect.Effect<string>
-  readonly diffFull: (from: string, to: string) => Effect.Effect<FileDiff[]>
+  readonly diffFull: (from: string, to: string, options?: DiffFullOptions) => Effect.Effect<FileDiff[]>
 }
+
+export interface DiffFullOptions {
+  /** false = per-file stats only, every `patch` is "". Default true. */
+  readonly patches?: boolean
+  /** Byte bound on the patch text read from git. Default MAX_PATCH_BYTES. */
+  readonly maxPatchBytes?: number
+}
+
+// Full-context patches carry whole files, so a branch switch or reset in the work tree
+// turns one range into hundreds of MB. Past either bound only the stats are returned.
+export const MAX_PATCH_FILES = 500
+export const MAX_PATCH_CHANGED_LINES = 200_000
+// A few large files each changed by one line pass both bounds above, yet full context still
+// carries every one of them whole; the output is streamed and dropped past this many bytes.
+export const MAX_PATCH_BYTES = 16 * 1024 * 1024
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Snapshot") {}
 
@@ -129,6 +144,41 @@ export const layer: Layer.Layer<
               code: ChildProcessSpawner.ExitCode(1),
               text: "",
               stderr: err instanceof Error ? err.message : String(err),
+            }),
+          ),
+        )
+
+        // Like `git`, but stops reading stdout past `maxBytes`: the child is killed when the scope
+        // closes and `truncated` is set, so an oversized diff never lands in memory whole.
+        const gitCapped = Effect.fnUntraced(
+          function* (cmd: string[], maxBytes: number, opts?: { cwd?: string }) {
+            const handle = yield* spawner.spawn(ChildProcess.make("git", cmd, { cwd: opts?.cwd, extendEnv: true }))
+            const stderr = yield* Effect.forkScoped(Stream.mkString(Stream.decodeText(handle.stderr)))
+            let size = 0
+            let truncated = false
+            const text = yield* Stream.mkString(
+              Stream.decodeText(
+                handle.stdout.pipe(
+                  Stream.takeWhile((chunk) => {
+                    size += chunk.byteLength
+                    if (size > maxBytes) truncated = true
+                    return !truncated
+                  }),
+                ),
+              ),
+            )
+            if (truncated) return { size, code: ChildProcessSpawner.ExitCode(0), text: "", stderr: "", truncated }
+            const code = yield* handle.exitCode
+            return { size, code, text, stderr: yield* Fiber.join(stderr), truncated }
+          },
+          Effect.scoped,
+          Effect.catch((err) =>
+            Effect.succeed({
+              code: ChildProcessSpawner.ExitCode(1),
+              text: "",
+              stderr: err instanceof Error ? err.message : String(err),
+              size: 0,
+              truncated: false,
             }),
           ),
         )
@@ -526,7 +576,7 @@ export const layer: Layer.Layer<
           )
         })
 
-        const diffFull = Effect.fnUntraced(function* (from: string, to: string) {
+        const diffFull = Effect.fnUntraced(function* (from: string, to: string, options?: DiffFullOptions) {
           return yield* locked(
             Effect.gen(function* () {
               type Row = {
@@ -614,6 +664,20 @@ export const layer: Layer.Layer<
                 rows.push(...filtered)
               }
 
+              const changed = rows.reduce((sum, r) => sum + r.additions + r.deletions, 0)
+              const oversized = rows.length > MAX_PATCH_FILES || changed > MAX_PATCH_CHANGED_LINES
+              if (oversized && options?.patches !== false) {
+                log.info("snapshot diff too large for patches, returning stats only", {
+                  from,
+                  to,
+                  files: rows.length,
+                  changed,
+                })
+              }
+              if (options?.patches === false || oversized) {
+                return rows.map(({ file, status, additions, deletions }) => ({ file, status, additions, deletions, patch: "" }))
+              }
+
               const candidates = rows.filter((row) => !row.binary)
               const ids = new Set(candidates.flatMap((row) => entries.get(row.file)?.blobs ?? []))
               const sizes = new Map<string, number>()
@@ -646,15 +710,26 @@ export const layer: Layer.Layer<
               }
 
               const patches = new Map<string, string>()
+              // All change kinds and path batches share one output budget.
+              const maxBytes = options?.maxPatchBytes ?? MAX_PATCH_BYTES
+              let remaining = maxBytes
               const patchBatch = Effect.fnUntraced(function* (files: string[], filter: string) {
-                const diff = yield* git(
+                if (remaining < 0) return
+                const diff = yield* gitCapped(
                   [
                     ...quote,
                     "--literal-pathspecs",
                     ...args(["diff", ...PATCH_DIFF_FLAGS, `--diff-filter=${filter}`, from, to, "--", ...files]),
                   ],
+                  remaining,
                   { cwd: state.worktree },
                 )
+                remaining -= diff.size
+                if (diff.truncated) {
+                  patches.clear()
+                  log.info("snapshot patch text exceeds byte bound, returning stats only", { from, to, maxBytes })
+                  return
+                }
                 if (diff.code !== 0)
                   log.warn("failed to generate snapshot patches", {
                     from,
@@ -737,8 +812,8 @@ export const layer: Layer.Layer<
       diff: Effect.fn("Snapshot.diff")(function* (hash: string) {
         return yield* InstanceState.useEffect(state, (s) => s.diff(hash))
       }),
-      diffFull: Effect.fn("Snapshot.diffFull")(function* (from: string, to: string) {
-        return yield* InstanceState.useEffect(state, (s) => s.diffFull(from, to))
+      diffFull: Effect.fn("Snapshot.diffFull")(function* (from: string, to: string, options?: DiffFullOptions) {
+        return yield* InstanceState.useEffect(state, (s) => s.diffFull(from, to, options))
       }),
     })
   }),

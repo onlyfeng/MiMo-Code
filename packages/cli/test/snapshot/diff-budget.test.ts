@@ -26,6 +26,28 @@ const diffAround = Effect.fnUntraced(function* (change: Effect.Effect<void>) {
 
 describe("Snapshot.diffFull patch budgets", () => {
   it.live(
+    "added and modified batches share the output cap and discard partial patches together",
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const snapshot = yield* Snapshot.Service
+          yield* write(dir, "existing.txt", "old\n")
+          const before = yield* snapshot.track()
+          const body = "x".repeat(3000) + "\n"
+          yield* write(dir, "added.txt", body)
+          yield* write(dir, "existing.txt", body)
+          const after = yield* snapshot.track()
+          const full = yield* snapshot.diffFull(before!, after!)
+          expect(full.map((row) => row.status).sort()).toEqual(["added", "modified"])
+          expect(full.every((row) => row.patch.includes(body.trim()))).toBe(true)
+          const capped = yield* snapshot.diffFull(before!, after!, { maxPatchBytes: 4096 })
+          expect(capped).toEqual(full.map((row) => ({ ...row, patch: "" })))
+        }),
+      { git: true },
+    ),
+  )
+
+  it.live(
     "a file past the per-file budget keeps its counts without a patch",
     provideTmpdirInstance(
       (dir) =>

@@ -2330,7 +2330,7 @@ export class Session2 extends HeyApiClient {
   /**
    * Get message diff
    *
-   * Get the file changes (diff) that resulted from a specific user message in the session.
+   * Get the file changes (diff) that resulted from a specific user message in the session. Per-file stats by default; pass patches=true for patch text.
    */
   public diff<ThrowOnError extends boolean = false>(
     parameters: {
@@ -2338,6 +2338,7 @@ export class Session2 extends HeyApiClient {
       directory?: string
       workspace?: string
       messageID?: string
+      patches?: "true" | "false"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2350,6 +2351,7 @@ export class Session2 extends HeyApiClient {
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
             { in: "query", key: "messageID" },
+            { in: "query", key: "patches" },
           ],
         },
       ],
