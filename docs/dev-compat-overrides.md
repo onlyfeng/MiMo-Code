@@ -793,7 +793,9 @@ unchanged until a user sets them.
   the server preview; subagent variants come from persisted messages. A
   successfully resolved or persisted absence of a named variant is rendered as
   `variant: none` instead of inventing a provider default. Metadata shrinks
-  before established footer controls on narrow terminals. The same prompt
+  before established footer controls on narrow terminals. The Astra test
+  branch truncates the middle of an oversized label so a long variant such
+  as `persistent` stays legible in the home prompt. The same prompt
   submits `language.intl()` as `titleLocale`; presentation metadata does not
   guess or alter that locale.
 - Source surfaces:

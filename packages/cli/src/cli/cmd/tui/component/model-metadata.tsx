@@ -6,7 +6,7 @@ export function ModelMetadata(props: {
   detailColor: RGBA
 }) {
   return (
-    <text flexShrink={1} overflow="hidden" wrapMode="none" fg={props.detailColor}>
+    <text flexShrink={1} overflow="hidden" wrapMode="none" truncate fg={props.detailColor}>
       · <span style={{ fg: props.aliasColor }}>{props.metadata.alias}</span> · {props.metadata.detail}
     </text>
   )
