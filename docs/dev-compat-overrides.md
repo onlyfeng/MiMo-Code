@@ -85,9 +85,8 @@ entry point, user agent and persisted session using build-time definitions.
 
 ## DC-RESOURCE-001 — opt-in local resource limits
 
-Commit `90aac15f` adds two opt-in settings for machines that run many TUI
-sessions at once. Both are unset by default, so the inherited behavior is
-unchanged until a user sets them.
+The local resource settings are opt-in. Leaving them unset preserves the
+behavior inherited from main.
 
 - Status: active
 - Canonical owner: `dev/compat` local resource limits
@@ -105,32 +104,39 @@ unchanged until a user sets them.
     `Effect.serviceOption(Config.Service)`; without a Config service, as in unit
     tests, ripgrep keeps its defaults. The no-rg listing fallback of
     DC-PLATFORM-001 is not affected.
+  - [`ripgrep.bounds`](search-bounds.md) limits the built-in Grep and Glob
+    tools. Check both lexical and physical directories relative to the worktree
+    or non-Git instance, keep external-directory approval on the resolved path,
+    and let Grep target an existing regular file. Pass excluded directory names
+    after the caller’s filters so rg skips those subtrees during traversal.
+    A listing with exclusions requires rg. File pickers and internal lookups
+    keep their original behavior.
   - `fps` in the TUI config sets both opentui rates: `targetFps`, which drives
     continuous animation, and `maxFps`, which throttles on-demand redraws such
     as streaming output. A plain terminal keeps its fixed rates unless `fps` is
     lower.
-- Delta: these settings bound per-process parallel reads, run time and render
-  rate. The Astra test branch additionally offers [search bounds](search-bounds.md)
-  through `ripgrep.bounds`. The built-in Grep and Glob tools check the requested
-  and physical directory in `src/tool/search-bounds.ts`. Keep the worktree
-  anchor, named file access, external-directory approvals and negative directory
-  globs following the caller's filters. Other ripgrep consumers retain their
-  existing scope. Verify `test/tool/search-bounds.test.ts` on Windows and POSIX
-  and `test/session/astra.test.ts` with the local Responses server.
+- Delta: these settings bound parallel reads, run time, search scope and render
+  rate. Search rules apply independently of the provider and model.
 - Compatibility: the main config is strict, so a binary without this entry
   rejects a config that sets `ripgrep`, both at startup and on a later model
   refresh. Install a binary that has the entry before adding the key. A binary
   without `fps` warns and ignores the whole TUI config file that sets it.
+  Older builds with only thread and time limits may ignore `bounds`. Verify
+  the resolved settings and behavior before retiring project hooks.
 - Source surfaces: `packages/cli/src/config/config.ts` (`ripgrep` block),
   `packages/cli/src/file/ripgrep.ts` (limit helpers, `filesArgs`, `searchArgs`
-  and the `files`/`search` timeout), `packages/cli/src/cli/cmd/tui/config/tui-schema.ts`
+  and the `files`/`search` timeout), `packages/cli/src/tool/search-bounds.ts`,
+  `packages/cli/src/tool/grep.ts`, `packages/cli/src/tool/glob.ts`,
+  `packages/cli/src/cli/cmd/tui/config/tui-schema.ts`
   (`fps`), `packages/cli/src/cli/cmd/tui/util/frame-rate.ts`,
   `packages/cli/src/cli/cmd/tui/app.tsx` (`rendererConfig`) and the generated
   `packages/sdk/src/v2/gen/types.gen.ts`.
 - Test surfaces: `packages/cli/test/file/ripgrep-limits.test.ts`,
+  `packages/cli/test/tool/search-bounds.test.ts`,
+  `packages/cli/test/session/search-bounds.test.ts`,
   `packages/cli/test/cli/tui/frame-rate.test.ts` and the `fps` case in
   `packages/cli/test/config/tui.test.ts`.
-- Required decision: preserve unset-means-inherited for both settings. Review
+- Required decision: preserve unset-means-inherited for all settings. Review
   `filesArgs`/`searchArgs` when upstream changes rg arguments and
   `rendererConfig` when it changes renderer options. If upstream adds its own
   ripgrep limits or TUI frame-rate option, adopt it and retire this entry.
