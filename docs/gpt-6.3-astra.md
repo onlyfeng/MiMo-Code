@@ -61,10 +61,23 @@ mimo run --model test/alias --variant persistent "运行测试，跟进到测试
 - `persistent` 需要网关支持 `POST /responses`、`reasoning.effort = "disabled"`、developer 消息和普通函数调用。MiMo 通过本机实现时间工具，无需网关提供托管的 `clock` 工具。只支持 Chat Completions 的 `@ai-sdk/openai-compatible` 线路不能使用此功能。
 - 主会话在请求末尾携带一份动态时间提示。起始预算为 24 小时，经过 12 小时后在下一步续期。时间提示最多每秒更新一次，使用 UTC。模型可按任务目标提前结束，用户给定的更短时限和停止指令优先。该预算不保证运行时长，也不会启动后台定时任务。
 - `clock_curr_time` 读取本机时间和截止时间。`clock_sleep` 接受 1 至 43,200,000 毫秒的整数 `duration_ms`。新输入会唤醒等待，取消会中止等待。工具遵守会话权限和 Agent 工具白名单。可在 `permission` 中将 `clock_sleep` 设为 `"deny"`。
-- 截止时间属于正在运行的主会话循环。同轮工具回传和等待期间的插话会沿用预算。新一轮独立运行或进程重启会重新计时。历史记录保留实际工具调用和结果，动态提示不会写入历史或子代理前缀。
+- 内置提示词会引导模型先检查代码和上下文。确实需要用户决定且当前请求可调用 `question` 时，模型会收到使用该工具的指引，包括在回合结束时。自定义 Agent 提示词保持原样，计划审批仍由 `plan_exit` 处理。
 - 子代理、标题、网页辅助请求和 MaxMode 判官不使用主会话的本机时钟。无状态的 `/v1/chat/completions` 转发服务拒绝将本机 `persistent` 当作普通推理档位使用。
 
 持续任务频繁检索大型工作区时，可按项目配置 [Grep 和 Glob 的搜索范围](search-bounds.md)。搜索限制独立于模型和档位。
+
+## 恢复中断的任务
+
+进程意外退出后，重新打开原会话。若 TUI 提示有可恢复的回合，执行 `/recover`。使用原数据库并以本机 `persistent` 恢复同一轮主任务时，MiMo 会沿用已保存的截止时间，即使模型从未调用过时钟。停机期间时间照常流逝，已到续期点的预算会在恢复时更新。重新打开会话本身不会启动任务，也不会重放中断的等待。
+
+- 工具回传、运行中插话和同一模型自动压缩后的内部续跑沿用本轮预算。任务完成、明确停止或改用普通档位执行后会清除预算。独立的新一轮任务和分叉会话单独计时。
+- 数据库迁移会新增本地表 `session_astra_budget`，只记录会话、当前用户消息和截止时间。历史记录保留实际工具调用和结果。动态时间提示不会写入消息历史或子代理前缀。
+
+## 订阅线路和附件
+
+MiMo 的默认 OpenAI OAuth 路线使用 Codex Responses。OpenCode [按订阅区分模型能力](https://github.com/anomalyco/opencode/pull/70811) 的目录分别列出 `openai-codex` 和 `openai-chatgpt`。本分支保留现有模型目录和自定义提供方配置。使用订阅登录时，请将默认 OpenAI 线路与第三方网关配置分开。
+
+本地测试中，`@ai-sdk/openai` 3.0.113 的 Responses 适配器能把文本、JPEG、PNG、GIF、WebP 和 PDF 转为请求内容。虽然 Codex 目录列出了音频，适配器在发送前就会拒绝音频文件。该测试只验证请求转换，账号权限和服务端接受的格式仍取决于实际线路。
 
 ## 排查运行问题
 
@@ -74,6 +87,6 @@ mimo run --model test/alias --variant persistent "运行测试，跟进到测试
 
 ## 实现参考
 
-本实现参考 OpenCode 的 [Astra 档位](https://github.com/anomalyco/opencode/pull/70452)、[会话指令](https://github.com/anomalyco/opencode/pull/70814)、[预算和提醒](https://github.com/anomalyco/opencode/pull/70824)、[专用提示词](https://github.com/anomalyco/opencode/pull/70836) 和 [输入窗口策略](https://github.com/anomalyco/opencode/pull/70839)，以及 Codex 源码 `9596d6e4` 的 `codex-rs/core/src/session/time_reminder.rs` 和 `codex-rs/core/src/context/world_state/persistent_mode.rs`。
+本实现参考 OpenCode 的 [Astra 档位](https://github.com/anomalyco/opencode/pull/70452)、[会话指令](https://github.com/anomalyco/opencode/pull/70814)、[预算和提醒](https://github.com/anomalyco/opencode/pull/70824)、[专用提示词](https://github.com/anomalyco/opencode/pull/70836)、[输入窗口策略](https://github.com/anomalyco/opencode/pull/70839) 和 [交互式决策](https://github.com/anomalyco/opencode/pull/71301)，以及 Codex 源码 `9596d6e4` 的 `codex-rs/core/src/session/time_reminder.rs` 和 `codex-rs/core/src/context/world_state/persistent_mode.rs`。
 
-在 `packages/cli` 下执行 `bun test ./test/session/astra.test.ts` 可用本机 Responses 测试服务验证请求、工具执行、插话、停止和会话隔离，无需外部 API 密钥。
+在 `packages/cli` 下执行 `bun test --timeout 120000 ./test/session/astra.test.ts` 可用本机 Responses 测试服务验证工具可见性、插话、停止、跨进程恢复、自动压缩和会话隔离，无需外部 API 密钥。

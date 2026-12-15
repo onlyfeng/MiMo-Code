@@ -28,7 +28,7 @@ The dated notes that entries still carried through 2026-11-26 (155 notes) and th
 | DC-NET-002      | Remote MCP URL and lifecycle tests                                                                                                         | Compat guarantee; no production fork                                         | Keep RFC1918 client creation unless policy changes explicitly                                                             |
 | DC-PLATFORM-001 | `ripgrep` and `archive` fallbacks                                                                                                          | Restricted-network/Windows adaptation under fixed-cwd path semantics         | Keep compat-only; preserve inherited relative-path resolution                                                             |
 | DC-MODEL-001    | Agent config, MaxMode, retry status, title path, SDK/OpenAPI                                                                               | Per-agent extension over shared bounded retry; title generation stays shared | Preserve opt-in, final-step bound, title isolation, and subagent status isolation                                         |
-| DC-PROVIDER-002 | Astra Responses options, SDK fetch, session prompts, clock tools, Actor, MaxMode, web and stateless proxy | GPT-6.3 Astra defaults and opt-in local Persistent | Preserve ordinary efforts, gateway compatibility and live main-session isolation |
+| DC-PROVIDER-002 | Astra Responses options, SDK fetch, session prompts, clock tools, recovery, compaction, Actor, MaxMode, web and stateless proxy | GPT-6.3 Astra defaults and opt-in local Persistent | Preserve ordinary efforts, gateway compatibility and per-turn main-session isolation |
 | DC-CONTEXT-001  | Model-visible text, request preflight, title/skills/memory, compaction, checkpoint coverage, chronology, and TUI context/revert projection | Bounded-content hardening around shared request construction                 | Preserve caps, snapshots, stable paths, effective-window preflight, positional coverage, chronology, and recovery routing |
 | DC-CONTEXT-002 | `compact_context`, CLI, prompt assembly, tool descriptions and schemas, skill catalog and search | Opt-in shorter model context | Compare both modes whenever an upstream change alters model-facing guidance or discovery |
 | DC-ACTOR-001    | Actor context, default-fork checkpoint, replace-agent, static-prefix overflow                                                              | Full-context extension beyond shared capture and actor identity scope        | Preserve frozen membership/system/cwd and fail unrecoverable prefixes                                                     |
@@ -59,7 +59,14 @@ The stateless proxy cannot execute this variant. For a live local request, the
 session processor explains explicit HTTP 400 rejections of disabled reasoning
 after retry handling. Preserve the gateway error and the user's variant.
 
-Verify wire behavior, interruption and shared-SDK isolation in
+Recover the deadline from `session_astra_budget` only for the same interrupted
+main turn. Transfer its parent on committed internal continuations, including
+automatic compaction on the same model. Clear it on completion, explicit stop
+or exit from local Persistent. Keep clock ticks out of durable messages.
+Only add the built-in decision guidance when the request exposes `question`.
+Keep custom prompts intact and reserve `plan_exit` for plan approval.
+
+Verify wire behavior, question visibility, process restart and shared-SDK isolation in
 `test/session/astra.test.ts`, developer routing in `test/session/llm.test.ts`,
 and proxy rejection in `test/llm-server/streaming.test.ts` under `packages/cli`.
 
