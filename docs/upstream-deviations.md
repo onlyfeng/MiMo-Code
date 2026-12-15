@@ -17,14 +17,14 @@ This record covers both this registry and
 
 - Status: active
 - Canonical owner: fork `main`; inherited unchanged by `dev/compat`
-- Last reviewed: 2026-12-10
-- Upstream: `044040f973cdcfbc0dc56ca89e68e1930e305ddc`
-- Prior reviewed upstream: `f53b01fd5761cc6ea2e03efad9145e324e398c9f` ([2026-12-08 record](upstream-sync-2026-12-08-f53b01fd.md))
-- Review completion: C01–C03 cover the Python toolchain, localized discovery and Office workspace setup in upstream #2907. FC-011 adapts the DOCX project-lock example. [Synchronization record](upstream-sync-2026-12-10-044040f9.md).
-- Main behavior (runtime/tests): `771f8f56993e47a822b7498a002723231a9f4994`
-- Inherited compat behavior: `34cc762b01991b7596cf45381ea4ac2954d87075`
+- Last reviewed: 2026-12-15
+- Upstream: `0f3c9de4f3ce355ebd19115b317f4a29b45acc39`
+- Prior reviewed upstream: `044040f973cdcfbc0dc56ca89e68e1930e305ddc` ([2026-12-10 record](upstream-sync-2026-12-10-044040f9.md))
+- Review completion: C01–C05 cover stats-only summaries, patch budgets, persisted ranges and migration, HTTP/SDK opt-in and revert in upstream #2918. FC-048 incorporates the shared bounds and keeps the indexed anchors and queue. [Synchronization record](upstream-sync-2026-12-15-0f3c9de4.md).
+- Main behavior (runtime/tests): `0df60ed4e6aa79f7bd277a96e8b519550a6c7846`
+- Inherited compat behavior: `6ab7838d713f8f1ed8178c8debe61da511f3ef75`
 - Bundled guidance content: `771f8f56993e47a822b7498a002723231a9f4994` (Python, DOCX and PPTX skills).
-- Prior fork `main` tip is `e7562e55492b963ca0b03ad3ec26570dc69a3733`. Prior fork `dev/compat` tip is `59354a24325209a6e693bac79c7d06fef3ab2b6a`.
+- Prior fork `main` tip is `fc39d577bb35d07a145b6722606586c7f82898a5`. Prior fork `dev/compat` tip is `d7cae45e3a1c47da659954d8adcfc15dab196248`.
 - Complete code-difference audit: [2026-09-15 implementation closure](fork-difference-closure-2026-09-15.md), with fixed Git trees, per-file ownership, completed F01–F11 decisions and retained boundaries.
 - Original audit baseline: [2026-09-15 findings](fork-difference-audit-2026-09-15.md); its 529 file pairs, source snapshots and pre-implementation findings remain historical.
 - History: [fork-registry-history.md](fork-registry-history.md)
