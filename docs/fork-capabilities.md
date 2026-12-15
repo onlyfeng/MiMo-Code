@@ -3100,12 +3100,21 @@ own source list remains the complete watch surface.
   - One summary runs per session at a time. A request that arrives while one
     runs is queued; the running summary makes one more pass for every queued
     message and then frees the slot. The call that only queued returns at once.
+  - A step stores and broadcasts per-file counts with empty patches. The
+    session and turn share one computation when their anchors match. Only
+    `patches=true` requests text through the session diff route. Session reads
+    use the recorded range when its mirror still matches. A legacy reader can
+    still use the bare array. Cached stats never overwrite that array or the
+    range. Decode persisted paths once and keep fresh Git paths literal.
   - In `diffFull`, a row whose before and after blobs together exceed
     `PATCH_FILE_BYTES` (1 MiB), or that no longer fits `PATCH_TOTAL_BYTES`
     (8 MiB) after earlier rows, keeps its file, status and counts but carries
     an empty patch, as a binary row does. The log line is `snapshot diff past
-    its patch budget; rows without patches keep their counts`. When the size
-    pass fails, every row is patched as before.
+    its patch budget; rows without patches keep their counts`. A failed size
+    lookup leaves the row eligible under the other caps. More than 500 files
+    or 200,000 changed lines suppresses all patches. The Git output cap
+    (16 MiB by default) spans all batches. Crossing it discards earlier
+    batches too. Stats-only requests skip blob lookup and patch generation.
 - Motivation: every step finish forks a summary. Each one hydrated the session's
   whole main slice to find two snapshot hashes (13,433 messages, about 0.5 GB on
   a coordinator session), and rebuilt a full-context diff from the session's
@@ -3116,7 +3125,7 @@ own source list remains the complete watch surface.
 - Known limits: rows past the budgets show counts without patch text in the
   session and message diff views. Revert does not read patch text; it uses patch
   parts and snapshots.
-- Upstream relationship: upstream #2902 generates patch text with Git. Fork `main` applies its existing blob budgets before requesting native patches, queries anchors from the part table and serializes summary work per session. `dev/compat` inherits this adaptation.
+- Upstream relationship: Upstream #2902 generates patch text with Git. #2918 adds stats-only summaries and opt-in patch reads with range and stream bounds. Fork `main` applies its existing blob budgets before requesting native patches, queries anchors from the part table and serializes summary work per session. `dev/compat` inherits this adaptation.
 - Watch surfaces: `summarize`, `computeDiff` and `diff` in `summary.ts`; the
   `summarize` callers in `processor.ts` (step finish) and `prompt.ts` (turn
   start); `diffFull` in `snapshot/index.ts` (raw blob IDs, size accounting and literal pathspecs grouped by change kind) and `splitDiffSections` in `snapshot/patch-text.ts`; the order
@@ -3134,8 +3143,10 @@ own source list remains the complete watch surface.
   the budget is still patched", on real git. Taking the last
   step-start, dropping the turn or main-slice filter, removing the queue, or
   removing either budget each fails a case. Additional real-Git cases keep pathspec metacharacters literal and ensure a file/directory replacement cannot pull an oversized child into a patch batch.
+  The #2918 [sync record](upstream-sync-2026-12-15-0f3c9de4.md) covers mirror races,
+  legacy migration, SDK opt-in, multi-batch truncation and revert ranges.
 - Retirement condition: upstream stops hydrating the session per step and bounds
-  its summary diffs.
+  its summary diffs while preserving serialized updates, literal paths and per-file budgets.
 
 ## FC-049 — a stream held open by keep-alive comments still times out
 

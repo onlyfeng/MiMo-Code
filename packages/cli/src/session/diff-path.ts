@@ -16,3 +16,8 @@ export function decodeStoredDiff(row: Snapshot.FileDiff): Snapshot.FileDiff {
   const file = unquoteGitPath(row.file)
   return file === row.file ? row : { ...row, file }
 }
+
+export function decodeDiffStats(row: Snapshot.FileDiff): Snapshot.FileDiff {
+  const decoded = decodeStoredDiff(row)
+  return decoded.patch ? { ...decoded, patch: "" } : decoded
+}

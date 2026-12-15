@@ -153,6 +153,8 @@ describe("SessionSummary.summarize anchors and overlap", () => {
         expect(yield* summary.diff({ sessionID, messageID })).toEqual([row])
         expect(yield* summary.diff({ sessionID })).toEqual([row])
         expect(yield* sessions.diff(sessionID)).toEqual([row])
+        expect(yield* summary.diff({ sessionID, messageID, patches: true })).toEqual([row])
+        expect(yield* summary.diff({ sessionID, patches: true })).toEqual([row])
 
         const legacy = [{ ...row, file: String.raw`"\042name\042"` }]
         yield* storage.write(["session_diff", sessionID], legacy)
