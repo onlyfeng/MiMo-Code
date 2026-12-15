@@ -14,7 +14,7 @@ import { InstallationVersion } from "../installation/version"
 import { Database, NotFoundError, eq, and, gte, isNull, desc, like, inArray, lt, sql } from "../storage"
 import { SyncEvent } from "../sync"
 import type { SQL } from "../storage"
-import { PartTable, SessionTable, MessageTable } from "./session.sql"
+import { PartTable, SessionTable, MessageTable, SessionAstraBudgetTable } from "./session.sql"
 import { InboxTable } from "../inbox/inbox.sql"
 import { monotonicFactory } from "ulid"
 import { ExecutionOwnership } from "./execution-ownership"
@@ -737,6 +737,8 @@ export interface Interface {
   readonly commitUserMessageIfLatest: (input: {
     /** Recovery owns its original user while accepted queue inputs remain pending. */
     hideUnconsumedQueue?: boolean
+    /** Only an internal continuation can carry the budget of the user it replaces. */
+    continueAstraBudgetFrom?: MessageID
     shouldCommit?: () => boolean
     expectedUserID: MessageID | undefined
     message: MessageV2.User
@@ -1375,6 +1377,21 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
               .get()
             if (input.shouldCommit?.() === false || latest?.id !== input.expectedUserID) return false
             commitUserMessageInTransaction(tx, parsed.message, parsed.parts)
+            // Make the new parent recoverable even if the process stops before its first model step.
+            if (
+              input.continueAstraBudgetFrom &&
+              parsed.message.source === "hook" &&
+              (parsed.message.agentID ?? "main") === "main" &&
+              parsed.message.model.variant === "persistent"
+            ) {
+              tx.update(SessionAstraBudgetTable)
+                .set({ user_id: parsed.message.id })
+                .where(and(
+                  eq(SessionAstraBudgetTable.session_id, parsed.message.sessionID),
+                  eq(SessionAstraBudgetTable.user_id, input.continueAstraBudgetFrom),
+                ))
+                .run()
+            }
             return true
           },
           { behavior: "immediate" },

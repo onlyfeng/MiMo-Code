@@ -10,9 +10,13 @@ import * as Astra from "../../src/provider/astra"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { Session } from "../../src/session"
 import * as Clock from "../../src/session/astra-clock"
+import { SessionCompaction } from "../../src/session/compaction"
 import { SessionModelSelection } from "../../src/session/model-selection"
 import { SessionPrompt } from "../../src/session/prompt"
+import { MessageID, SessionID } from "../../src/session/schema"
+import { SessionAstraBudgetTable as Budget, SessionPrefixSnapshotTable as Prefix } from "../../src/session/session.sql"
 import { SystemPrompt } from "../../src/session/system"
+import { Database, eq } from "../../src/storage"
 import { prepareWebModel } from "../../src/tool/web-model"
 import { provideTmpdirServer } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
@@ -139,6 +143,165 @@ it.live("Astra local clock runs through a third-party Responses tool loop and le
   ),
 )
 
+function deadlineOf(body: Record<string, unknown>) {
+  const deadlines = [...JSON.stringify(body.input).matchAll(/The task deadline is (.+?Z)\./g)]
+  expect(deadlines).toHaveLength(1)
+  return deadlines[0][1]
+}
+
+const savedBudget = (sessionID: SessionID) =>
+  Database.use((db) => db.select().from(Budget).where(eq(Budget.session_id, sessionID)).get())
+
+it.live("Astra renews durable deadlines and only transfers them with committed continuations", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* () {
+      const sessions = yield* Session.Service
+      const sessionID = (yield* sessions.create({ title: "Continuation" })).id
+      const start = Date.parse("2026-01-01T00:00:00Z")
+      const user = yield* sessions.commitUserMessage({
+        sessionID, id: MessageID.ascending(), role: "user", agent: "build",
+        time: { created: start }, model: { ...ref, variant: "persistent" },
+      }, [])
+      const initial = Clock.advance(sessionID, user.id, undefined, start)
+      const next = { ...user, id: MessageID.ascending(), source: "hook" as const }
+      const commit = (expectedUserID: MessageID) => sessions.commitUserMessageIfLatest({
+        expectedUserID, continueAstraBudgetFrom: user.id, message: next, parts: [],
+      })
+      expect(yield* commit(MessageID.ascending())).toBe(false)
+      expect(savedBudget(sessionID)?.user_id).toBe(user.id)
+      expect(yield* commit(user.id)).toBe(true)
+      expect(Clock.advance(sessionID, next.id, undefined, start + 1000).deadline).toBe(initial.deadline)
+      const noon = Date.parse("2026-01-01T12:00:00Z")
+      const renewed = Clock.advance(sessionID, next.id, undefined, noon)
+      expect(renewed.deadline).toBe(Date.parse("2026-01-02T12:00:00Z"))
+      expect(Clock.advance(sessionID, next.id, undefined, noon + 1).deadline).toBe(renewed.deadline)
+      yield* sessions.removeMessage({ sessionID, messageID: next.id })
+      expect(savedBudget(sessionID)).toBeUndefined()
+      Clock.advance(sessionID, user.id, undefined, noon)
+      yield* sessions.remove(sessionID)
+      expect(savedBudget(sessionID)).toBeUndefined()
+    }), { config },
+  ),
+)
+
+it.live("Astra keeps only the interrupted main turn's deadline and drops it on a mode change", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ llm }) {
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const sessionID = (yield* sessions.create({ title: "Budget owner" })).id
+      const input = { sessionID, agent: "build", model: ref, parts: [{ type: "text" as const, text: "Work." }] }
+      for (let turn = 0; turn < 2; turn++) {
+        const previous = savedBudget(sessionID)
+        yield* llm.error(400, { error: { message: "invalid request", type: "invalid_request_error" } })
+        const result = yield* prompt.prompt({ ...input, variant: "persistent" })
+        if (result.info.role !== "assistant") throw new Error("expected an assistant")
+        const deadline = deadlineOf((yield* llm.hits).at(-1)!.body)
+        expect(savedBudget(sessionID)).toEqual({
+          session_id: sessionID, user_id: result.info.parentID, deadline: Date.parse(deadline),
+        })
+        expect(previous?.deadline).not.toBe(Date.parse(deadline))
+        const frozen = Database.use((db) => db.select().from(Prefix).where(eq(Prefix.session_id, sessionID)).all())
+        expect(frozen.length).toBeGreaterThan(0)
+        expect(JSON.stringify(frozen)).not.toContain(deadline)
+        expect(JSON.stringify(frozen)).not.toContain("clock_curr_time")
+      }
+      const fork = yield* sessions.fork({ sessionID })
+      expect(savedBudget(fork.id)).toBeUndefined()
+      yield* llm.text("ordinary")
+      yield* prompt.prompt({ ...input, variant: "max" })
+      expect(savedBudget(sessionID)).toBeUndefined()
+      expect((yield* llm.hits).at(-1)!.body.reasoning).toMatchObject({ effort: "max" })
+    }), { config },
+  ),
+)
+
+it.live("Astra restores the deadline in a new process after a hard stop during dispatch", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ dir, llm }) {
+      const id = SessionID.descending()
+      const start = (mode: "start" | "resume") => Effect.gen(function* () {
+        const child = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "../fixture/astra-restart.ts"), mode, dir, id], {
+          env: { ...process.env, MIMOCODE_DB: path.join(dir, "astra.db") },
+          stdout: "ignore",
+          stderr: "pipe",
+        })
+        const errors = new Response(child.stderr).text()
+        const stop = Effect.promise(async () => {
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+          await child.exited
+        })
+        yield* Effect.addFinalizer(() => stop)
+        const done = Effect.promise(async () => {
+          const code = await child.exited
+          if (code !== 0) throw new Error(`${mode} exited ${code}: ${await errors}`)
+        })
+        return { stop, done }
+      })
+      yield* llm.hang
+      const first = yield* start("start")
+      yield* llm.wait(1).pipe(Effect.raceFirst(first.done), Effect.timeout("30 seconds"))
+      yield* first.stop
+      yield* llm.text("finished")
+      const resumed = yield* start("resume")
+      yield* resumed.done.pipe(Effect.timeout("30 seconds"))
+      const hits = yield* llm.hits
+      expect(hits).toHaveLength(2)
+      expect(deadlineOf(hits[1].body)).toBe(deadlineOf(hits[0].body))
+      expect(hits[1].body.reasoning).toMatchObject({ effort: "disabled" })
+    }), { config, git: true },
+  ), 90_000,
+)
+
+for (const compact of [false, true]) {
+  it.live(`Astra restores an interrupted budget without a clock call (compaction=${compact})`, () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const sessions = yield* Session.Service
+        const prompt = yield* SessionPrompt.Service
+        const sessionID = (yield* sessions.create({ title: "Interrupted work" })).id
+        yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+        const input = { sessionID, agent: "build", model: ref, variant: "persistent" }
+        yield* llm.error(400, { error: { message: "request rejected", type: "invalid_request_error" } })
+        const failed = yield* prompt.prompt({ ...input, parts: [{ type: "text", text: "Continue my task." }] })
+        expect(failed.info).toMatchObject({ role: "assistant", error: { name: "APIError" } })
+        const deadline = deadlineOf((yield* llm.hits)[0].body)
+        if (compact) {
+          const compaction = yield* SessionCompaction.Service
+          const parentID = yield* compaction.create({ sessionID, agent: "build", model: ref, auto: true })
+          yield* llm.text("Summary of work")
+          const messages = yield* sessions.messages({ sessionID })
+          expect(yield* compaction.process({ sessionID, parentID, messages, auto: true })).toBe("continue")
+          const summary = (yield* llm.hits).at(-1)!.body
+          expect(JSON.stringify(summary)).not.toContain("<persistent_mode>")
+          expect(JSON.stringify(summary)).not.toContain("clock_curr_time")
+          expect(summary.reasoning).not.toMatchObject({ effort: "disabled" })
+        }
+        yield* llm.text("finished")
+        if (compact) {
+          const continuation = (yield* sessions.messages({ sessionID })).at(-1)!
+          expect(continuation.info).toMatchObject({ role: "user", source: "hook" })
+          yield* prompt.loop({ sessionID })
+        } else {
+          expect(yield* prompt.recovery({ sessionID })).toMatchObject([{ kind: "assistant", assistantMessageID: failed.info.id }])
+          yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
+        }
+        const resumed = (yield* llm.hits).at(-1)!.body
+        expect(resumed.reasoning).toMatchObject({ effort: "disabled" })
+        expect(toolNames(resumed)).toContain("clock_curr_time")
+        expect(deadlineOf(resumed)).toBe(deadline)
+        expect(savedBudget(sessionID)).toBeUndefined()
+        const history = JSON.stringify(yield* sessions.messages({ sessionID }))
+        expect(history).not.toContain(deadline)
+        expect(history).not.toContain("<current_time_reminder>")
+        yield* llm.text("new task")
+        yield* prompt.prompt({ ...input, parts: [{ type: "text", text: "Start another task." }] })
+        expect(deadlineOf((yield* llm.hits).at(-1)!.body)).not.toBe(deadline)
+      }), { config },
+    ),
+  )
+}
+
 for (const action of ["steer", "stop"] as const) {
   it.live(`a running Astra clock wait responds to session ${action}`, () =>
     provideTmpdirServer(
@@ -164,9 +327,11 @@ for (const action of ["steer", "stop"] as const) {
           }
         }).pipe(Effect.timeout("5 seconds"))
         if (action === "stop") {
+          expect(savedBudget(sessionID)).toBeDefined()
           yield* prompt.cancel(sessionID)
           yield* Fiber.await(run).pipe(Effect.timeout("5 seconds"))
           expect(yield* llm.hits).toHaveLength(1)
+          expect(savedBudget(sessionID)).toBeUndefined()
           return
         }
         yield* prompt.promptAsync({
@@ -403,6 +568,9 @@ test("Astra renews a 24 hour budget after 12 hours and coalesces rapid time read
   const noon = Date.parse("2026-01-01T12:00:00Z")
   expect(Clock.step(first, noon - 1).deadline).toBe(first.deadline)
   expect(new Date(Clock.step(first, noon).deadline).toISOString()).toBe("2026-01-02T12:00:00.000Z")
+  for (const deadline of [Number.NaN, first.deadline + 1, first.deadline - 0.5, start - 1]) {
+    expect(Clock.step({ now: start, deadline }, start)).toEqual(first)
+  }
 })
 
 testEffect(Layer.empty).effect("Astra waiting observes new input and abort independently", () =>

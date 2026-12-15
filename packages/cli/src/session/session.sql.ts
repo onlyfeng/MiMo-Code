@@ -116,6 +116,23 @@ export const MessageTable = sqliteTable(
   ],
 )
 
+// Local recovery state only. Never replay it as a message or a frozen system prefix.
+export const SessionAstraBudgetTable = sqliteTable(
+  "session_astra_budget",
+  {
+    session_id: text()
+      .$type<SessionID>()
+      .primaryKey()
+      .references(() => SessionTable.id, { onDelete: "cascade" }),
+    user_id: text()
+      .$type<MessageID>()
+      .notNull()
+      .references(() => MessageTable.id, { onDelete: "cascade" }),
+    deadline: integer().notNull(),
+  },
+  (table) => [index("session_astra_budget_user_idx").on(table.user_id)],
+)
+
 export const PartTable = sqliteTable(
   "part",
   {

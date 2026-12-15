@@ -916,6 +916,11 @@ export const layer: Layer.Layer<
             { enabled: true },
           )).enabled
         ) {
+          // The boundary carries only provider/model IDs. Keep the local clock
+          // on the resumed main turn without enabling it on the summary call.
+          const persistent =
+            !parentSession.parentID && (input.agentID ?? "main") === "main" &&
+            sameModelAsRequest && Astra.local(parentModel, requestUser.info.model.variant)
           const continueMsg: MessageV2.User = {
             id: MessageID.ascending(),
             role: "user",
@@ -923,7 +928,7 @@ export const layer: Layer.Layer<
             agentID: input.agentID ?? undefined,
             time: { created: Date.now() },
             agent: userMessage.agent,
-            model: userMessage.model,
+            model: persistent ? requestUser.info.model : userMessage.model,
             format: requestUser.info.format,
             tools: requestUser.info.tools,
             task_id: requestUser.info.task_id ?? userMessage.task_id,
@@ -936,6 +941,7 @@ export const layer: Layer.Layer<
             "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed."
           const created = yield* session.commitUserMessageIfLatest({
             hideUnconsumedQueue: input.onUserCommitted != null,
+            continueAstraBudgetFrom: persistent ? requestUser.info.id : undefined,
             expectedUserID: arrival.anchor,
             message: continueMsg,
             parts: [

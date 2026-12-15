@@ -1,6 +1,9 @@
 import { Clock, Effect } from "effect"
 import z from "zod"
+import { and, Database, eq } from "../storage"
 import * as Tool from "../tool/tool"
+import type { MessageID, SessionID } from "./schema"
+import { SessionAstraBudgetTable as Budget } from "./session.sql"
 
 const hour = 3_600_000
 const renewal = 12 * hour
@@ -11,12 +14,44 @@ export interface Timing {
   deadline: number
 }
 
-// Keep this state on the running turn. Retries reuse the same step, and neither a
-// queued steer nor a checkpoint rebuild starts a new budget in the run loop.
 export function step(previous: Timing | undefined, now: number): Timing {
-  if (!previous || now >= previous.deadline - renewal) return { now, deadline: now + budget }
+  if (
+    !previous ||
+    !Number.isSafeInteger(previous.deadline) ||
+    previous.deadline > now + budget ||
+    now >= previous.deadline - renewal
+  ) return { now, deadline: now + budget }
   if (now >= previous.now && now < previous.now + 1_000) return previous
   return { now, deadline: previous.deadline }
+}
+
+export type Turn = Timing & { userID: MessageID }
+
+function restore(sessionID: SessionID, userID: MessageID, now: number): Turn | undefined {
+  const row = Database.use((db) =>
+    db.select({ deadline: Budget.deadline }).from(Budget)
+      .where(and(eq(Budget.session_id, sessionID), eq(Budget.user_id, userID))).get(),
+  )
+  return row && { userID, now, deadline: row.deadline }
+}
+
+// The live loop carries a steer across user IDs. A new loop can only recover
+// the exact parent it was admitted to run. Clock ticks stay in memory.
+export function advance(sessionID: SessionID, userID: MessageID, previous: Turn | undefined, now: number): Turn {
+  const current = previous ?? restore(sessionID, userID, now)
+  const timing = step(current, now)
+  if (current?.userID !== userID || current.deadline !== timing.deadline) {
+    const row = { user_id: userID, deadline: timing.deadline }
+    Database.use((db) =>
+      db.insert(Budget).values({ session_id: sessionID, ...row })
+        .onConflictDoUpdate({ target: Budget.session_id, set: row }).run(),
+    )
+  }
+  return { ...timing, userID }
+}
+
+export function clear(sessionID: SessionID) {
+  Database.use((db) => db.delete(Budget).where(eq(Budget.session_id, sessionID)).run())
 }
 
 export function reminder(time: Timing) {

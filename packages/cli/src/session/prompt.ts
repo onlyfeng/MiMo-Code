@@ -4852,7 +4852,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
         // fresh user turn starts clean.
         let textToolCallRetries = 0
         let runFirstUserID: MessageID | undefined
-        let astraTime: AstraClock.Timing | undefined
+        let astraTime: AstraClock.Turn | undefined
+        const cancelEpoch = CancelEpoch.current(sessionID)
         const resolvedAgentID = agentID ?? "main"
         const hintToken: MainHintToken = resolvedAgentID === "main" && turnSource === "user"
           ? openMainHintToken(sessionID, ctx.directory)
@@ -4891,6 +4892,12 @@ End your turn by requesting a necessary clarification or by submitting the finis
         // included — matching session.userQuery.post semantics.
         const firePostSession = (exit: Exit.Exit<MessageV2.WithParts, unknown>) =>
           Effect.gen(function* () {
+            // Only the owning loop may discard its budget. An engine reload
+            // interrupts the fiber without an explicit session stop.
+            if (astraTime) {
+              const completed = Exit.isSuccess(exit) && exit.value.info.role === "assistant" && !exit.value.info.error
+              if (completed || cancelled || CancelEpoch.current(sessionID) !== cancelEpoch) AstraClock.clear(sessionID)
+            }
             const sliceMsgs = yield* MessageV2.filterCompactedEffect(sessionID, {
               contextFrom: session.contextFrom,
               contextWatermark: session.contextWatermark,
@@ -5198,7 +5205,11 @@ End your turn by requesting a necessary clarification or by submitting the finis
               }
             : undefined
         const commitContinuation = (input: Parameters<typeof sessions.commitUserMessageIfLatest>[0]) =>
-          sessions.commitUserMessageIfLatest({ ...input, hideUnconsumedQueue: Boolean(recovery) }).pipe(
+          sessions.commitUserMessageIfLatest({
+            ...input,
+            hideUnconsumedQueue: Boolean(recovery),
+            continueAstraBudgetFrom: input.expectedUserID,
+          }).pipe(
             Effect.map((created) => {
               if (created) recoveryCommitted(input.expectedUserID)?.(input.message)
               return created
@@ -6719,9 +6730,11 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   return "break" as const
                 }
 
-                const persistent = resolvedAgentID === "main" && !session.parentID && !forkCtx &&
-                  Astra.local(model, lastUser.model.variant)
-                astraTime = persistent ? AstraClock.step(astraTime, Date.now()) : undefined
+                const primary = resolvedAgentID === "main" && !session.parentID && !forkCtx
+                const persistent = primary && Astra.local(model, lastUser.model.variant)
+                const leaving = astraTime || lastAssistant?.variant === "persistent" || lastUser.model.variant === "persistent"
+                if (primary && !persistent && leaving) AstraClock.clear(sessionID)
+                astraTime = persistent ? AstraClock.advance(sessionID, lastUser.id, astraTime, Date.now()) : undefined
                 const timing = astraTime
                 const turnTools = timing
                   ? yield* AstraClock.tools(timing, awaitNewInput({ sessionID, agentID: resolvedAgentID })).pipe(
@@ -8445,6 +8458,11 @@ End your turn by requesting a necessary clarification or by submitting the finis
       const validate = Effect.gen(function* () {
         if (ResumeTestHooks.beforeAdmissionRecheck) yield* ResumeTestHooks.beforeAdmissionRecheck()
         yield* guard
+        // startOwned has claimed this session. Settle a crashed process's inbox
+        // claim before removing an empty assistant, or its hidden parent loses
+        // the delivery anchor that made it visible to recoveryCandidates.
+        if (input.actorID === "main" && inboxControllerRef.current)
+          yield* inboxControllerRef.current.reconcileOnBoot(input.sessionID)
         if (yield* resumeInputPending(input.sessionID)) return yield* Effect.fail(new Session.BusyError(input.sessionID))
         // A model override is resolved before the candidate is settled: a model
         // that cannot be resolved must not leave the turn abandoned with no
