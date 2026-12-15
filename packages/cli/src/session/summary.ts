@@ -7,12 +7,36 @@ import * as Session from "./session"
 import { MessageV2 } from "./message-v2"
 import { MessageTable, PartTable } from "./session.sql"
 import { SessionID, MessageID } from "./schema"
-import { decodeStoredDiff, encodeStoredDiff } from "./diff-path"
+import { decodeDiffStats, decodeStoredDiff, encodeStoredDiff } from "./diff-path"
 
 export interface Interface {
   readonly summarize: (input: { sessionID: SessionID; messageID: MessageID }) => Effect.Effect<void>
-  readonly diff: (input: { sessionID: SessionID; messageID?: MessageID }) => Effect.Effect<Snapshot.FileDiff[]>
-  readonly computeDiff: (input: { messages: MessageV2.WithParts[] }) => Effect.Effect<Snapshot.FileDiff[]>
+  /** Stats by default (every `patch` is ""); `patches: true` fills in patch text. */
+  readonly diff: (input: {
+    sessionID: SessionID
+    messageID?: MessageID
+    patches?: boolean
+  }) => Effect.Effect<Snapshot.FileDiff[]>
+  readonly computeDiff: (input: {
+    messages: MessageV2.WithParts[]
+    patches?: boolean
+  }) => Effect.Effect<Snapshot.FileDiff[]>
+  /** Stores and broadcasts the session-level stats for `messages`, with the snapshot pair they came from. */
+  readonly recordSessionDiff: (input: {
+    sessionID: SessionID
+    messages: MessageV2.WithParts[]
+  }) => Effect.Effect<Snapshot.FileDiff[]>
+}
+
+/** The snapshot pair a diff over `messages` spans: first step-start to last step-finish. */
+export type SnapshotRange = Session.SnapshotRange
+
+export function diffTotals(diffs: readonly Snapshot.FileDiff[]) {
+  return {
+    additions: diffs.reduce((sum, x) => sum + x.additions, 0),
+    deletions: diffs.reduce((sum, x) => sum + x.deletions, 0),
+    files: diffs.length,
+  }
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionSummary") {}
@@ -57,6 +81,12 @@ function anchor(input: {
   return snapshot
 }
 
+function anchorRange(sessionID: SessionID, turn?: { userID: MessageID; created: number }): SnapshotRange | undefined {
+  const from = anchor({ sessionID, type: "step-start", order: "first", turn })
+  const to = anchor({ sessionID, type: "step-finish", order: "last", turn })
+  return from && to ? { from, to } : undefined
+}
+
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -65,28 +95,27 @@ export const layer = Layer.effect(
     const storage = yield* Storage.Service
     const bus = yield* Bus.Service
 
-    const computeDiff = Effect.fn("SessionSummary.computeDiff")(function* (input: { messages: MessageV2.WithParts[] }) {
-      let from: string | undefined
-      let to: string | undefined
-      for (const item of input.messages) {
-        if (!from) {
-          for (const part of item.parts) {
-            if (part.type === "step-start" && part.snapshot) {
-              from = part.snapshot
-              break
-            }
-          }
-        }
-        for (const part of item.parts) {
-          if (part.type === "step-finish" && part.snapshot) to = part.snapshot
-        }
-      }
-      if (from && to) return yield* snapshot.diffFull(from, to)
+    const computeDiff = Effect.fn("SessionSummary.computeDiff")(function* (input: {
+      messages: MessageV2.WithParts[]
+      patches?: boolean
+    }) {
+      const range = snapshotRange(input.messages)
+      if (range) return yield* snapshot.diffFull(range.from, range.to, { patches: input.patches })
       return []
     })
 
-    const rangeDiff = (from: string | undefined, to: string | undefined) =>
-      from && to ? snapshot.diffFull(from, to) : Effect.succeed<Snapshot.FileDiff[]>([])
+    const stats = (range: SnapshotRange | undefined) =>
+      range ? snapshot.diffFull(range.from, range.to, { patches: false }) : Effect.succeed<Snapshot.FileDiff[]>([])
+
+    const recordRange = Effect.fnUntraced(function* (sessionID: SessionID, range: SnapshotRange | undefined) {
+      const diffs = yield* stats(range)
+      yield* Session.writeDiffRecord(storage, sessionID, { diffs: diffs.map(encodeStoredDiff), range })
+      yield* bus.publish(Session.Event.Diff, { sessionID, diff: diffs })
+      return diffs
+    })
+
+    const recordSessionDiff: Interface["recordSessionDiff"] = (input) =>
+      recordRange(input.sessionID, snapshotRange(input.messages))
 
     // Every step finish summarizes, and used to hydrate the session's whole main
     // slice to find two snapshot hashes. On a long-lived session that was ~0.5 GB
@@ -102,26 +131,15 @@ export const layer = Layer.effect(
             .get(),
         ),
       )
-      if (!any) return false
+      if (!any) return
 
-      const diffs = yield* rangeDiff(
-        anchor({ sessionID, type: "step-start", order: "first" }),
-        anchor({ sessionID, type: "step-finish", order: "last" }),
-      )
-      yield* sessions.setSummary({
-        sessionID,
-        summary: {
-          additions: diffs.reduce((sum, x) => sum + x.additions, 0),
-          deletions: diffs.reduce((sum, x) => sum + x.deletions, 0),
-          files: diffs.length,
-        },
-      })
-      yield* storage.write(["session_diff", sessionID], diffs.map(encodeStoredDiff)).pipe(Effect.ignore)
-      yield* bus.publish(Session.Event.Diff, { sessionID, diff: diffs })
-      return true
+      const range = anchorRange(sessionID)
+      const diffs = yield* recordRange(sessionID, range)
+      yield* sessions.setSummary({ sessionID, summary: diffTotals(diffs) })
+      return { range, diffs }
     })
 
-    const summarizeTurn = Effect.fnUntraced(function* (sessionID: SessionID, messageID: MessageID) {
+    const summarizeTurn = Effect.fnUntraced(function* (sessionID: SessionID, messageID: MessageID, whole: Session.DiffRecord) {
       const target = yield* Effect.sync(() =>
         Database.use((db) =>
           db
@@ -142,10 +160,10 @@ export const layer = Layer.effect(
       )
       if (!target || target.role !== "user") return
       const turn = { userID: messageID, created: target.created }
-      const msgDiffs = yield* rangeDiff(
-        anchor({ sessionID, type: "step-start", order: "first", turn }),
-        anchor({ sessionID, type: "step-finish", order: "last", turn }),
-      )
+      const own = anchorRange(sessionID, turn)
+      const msgDiffs = own && whole.range?.from === own.from && whole.range.to === own.to
+        ? whole.diffs
+        : yield* stats(own)
       yield* sessions.patchMessageMetadata({
         sessionID,
         messageID,
@@ -174,32 +192,80 @@ export const layer = Layer.effect(
         while (pending.size > 0) {
           const messageIDs = [...pending]
           pending.clear()
-          if (!(yield* summarizeSession(input.sessionID))) return
-          for (const messageID of messageIDs) yield* summarizeTurn(input.sessionID, messageID)
+          const whole = yield* summarizeSession(input.sessionID)
+          if (!whole) return
+          for (const messageID of messageIDs) yield* summarizeTurn(input.sessionID, messageID, whole)
         }
       }).pipe(Effect.ensuring(Effect.sync(() => queued.delete(input.sessionID))))
     })
 
-    const diff = Effect.fn("SessionSummary.diff")(function* (input: { sessionID: SessionID; messageID?: MessageID }) {
+    // Summaries hold stats only; patches are computed on request for the same snapshot pair the
+    // stats were taken from (bounded by Snapshot.MAX_PATCH_*). Pruned snapshots compute to nothing,
+    // so the stored stats are kept as the answer.
+    const withPatches = Effect.fnUntraced(function* (
+      stored: Snapshot.FileDiff[] | undefined,
+      range: SnapshotRange | undefined,
+    ) {
+      if (!range) return stored ?? []
+      const computed = yield* snapshot.diffFull(range.from, range.to)
+      return computed.length > 0 || !stored ? computed : stored
+    })
+
+    const diff = Effect.fn("SessionSummary.diff")(function* (input: {
+      sessionID: SessionID
+      messageID?: MessageID
+      patches?: boolean
+    }) {
+      // Decode only persisted paths. Git's NUL-delimited paths are already literal.
       if (input.messageID) {
         const all = yield* sessions.messages({ sessionID: input.sessionID, agentID: "*" })
         const target = all.find((item) => item.info.id === input.messageID)
         if (!target || target.info.role !== "user") return []
-        if (target.info.summary?.diffs) return target.info.summary.diffs.map(decodeStoredDiff)
-        return yield* computeDiff({
-          messages: all.filter(
-            (item) =>
-              item.info.id === input.messageID ||
-              (item.info.role === "assistant" && item.info.parentID === input.messageID),
-          ),
-        })
+        const stored = target.info.summary?.diffs
+        if (stored && !input.patches) return stored.map(decodeDiffStats)
+        if (stored && !lacksPatches(stored)) return stored.map(decodeStoredDiff)
+        const turn = all.filter(
+          (item) =>
+            item.info.id === input.messageID ||
+            (item.info.role === "assistant" && item.info.parentID === input.messageID),
+        )
+        const range = snapshotRange(turn)
+        if (!input.patches) return yield* stats(range)
+        return yield* withPatches(stored?.map(decodeStoredDiff), range)
       }
-      return yield* sessions.diff(input.sessionID)
+      if (!input.patches) return yield* sessions.diff(input.sessionID)
+      const record = yield* Session.readDiffRecord(storage, input.sessionID, { patches: true })
+      const stored = record.diffs.map(decodeStoredDiff)
+      return lacksPatches(stored) ? yield* withPatches(stored, record.range) : stored
     })
 
-    return Service.of({ summarize, diff, computeDiff })
+    return Service.of({ summarize, diff, computeDiff, recordSessionDiff })
   }),
 )
+
+export function snapshotRange(messages: readonly MessageV2.WithParts[]): SnapshotRange | undefined {
+  let from: string | undefined
+  let to: string | undefined
+  for (const item of messages) {
+    if (!from) {
+      for (const part of item.parts) {
+        if (part.type === "step-start" && part.snapshot) {
+          from = part.snapshot
+          break
+        }
+      }
+    }
+    for (const part of item.parts) {
+      if (part.type === "step-finish" && part.snapshot) to = part.snapshot
+    }
+  }
+  return from && to ? { from, to } : undefined
+}
+
+/** Stats-only entries: a text change recorded without its patch. */
+function lacksPatches(diffs: readonly Snapshot.FileDiff[]): boolean {
+  return diffs.some((item) => item.patch === "" && item.additions + item.deletions > 0)
+}
 
 export const defaultLayer = Layer.suspend(() =>
   layer.pipe(

@@ -63,9 +63,9 @@ for (const change of ["task binding", "user removal"] as const)
         yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined).pipe(Effect.ignore))
         // The actual summary producer reads the old User, then performs its real
         // storage write. Only hold that existing asynchronous boundary before return.
-        const write: Storage.Interface["write"] = (key, content) =>
+        const writeWithStat: Storage.Interface["writeWithStat"] = (key, content) =>
           storage
-            .write(key, content)
+            .writeWithStat(key, content)
             .pipe(
               Effect.tap(() =>
                 key[0] === "session_diff" && key[1] === session.id
@@ -77,7 +77,7 @@ for (const change of ["task binding", "user removal"] as const)
           summary.summarize({ sessionID: session.id, messageID: user.id }),
         ).pipe(
           Effect.provide(
-            SessionSummary.layer.pipe(Layer.provide(Layer.succeed(Storage.Service, { ...storage, write }))),
+            SessionSummary.layer.pipe(Layer.provide(Layer.succeed(Storage.Service, { ...storage, writeWithStat }))),
           ),
           Effect.forkScoped,
         )

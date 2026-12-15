@@ -5528,6 +5528,10 @@ export type SessionDiffData = {
     directory?: string
     workspace?: string
     messageID?: string
+    /**
+     * Include patch text (default false: per-file stats with empty patch)
+     */
+    patches?: "true" | "false"
   }
   url: "/session/{sessionID}/diff"
 }
