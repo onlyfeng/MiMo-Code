@@ -10,15 +10,11 @@ registry/history commit does not advance either behavior reference below.
 
 ## Current review record
 
-- Last reviewed on 2026-12-10. Audited `f53b01fd5761cc6ea2e03efad9145e324e398c9f..044040f973cdcfbc0dc56ca89e68e1930e305ddc`, upstream pull request #2907.
-
-- Scope covers C01–C03 (N=3). [Synchronization record](upstream-sync-2026-12-10-044040f9.md).
-
-- Starting main was `e7562e55492b963ca0b03ad3ec26570dc69a3733`. Starting compat was `59354a24325209a6e693bac79c7d06fef3ab2b6a`. The tested source snapshots are `771f8f56993e47a822b7498a002723231a9f4994` on main and `34cc762b01991b7596cf45381ea4ac2954d87075` on compat.
-
-- Compat inherits the Python and Office skills and localized discovery text from main. The full and compact skill catalogs both fingerprint the manifest description, and the exact-name search can load the full skill in compact mode (DC-CONTEXT-001/002).
-
-- The source snapshots passed local validation. GitHub rejected the workflow dispatch because Actions was disabled. [Synchronization record](upstream-sync-2026-12-10-044040f9.md).
+- Last reviewed on 2026-12-15. Audited `044040f973cdcfbc0dc56ca89e68e1930e305ddc..0f3c9de4f3ce355ebd19115b317f4a29b45acc39`, upstream pull request #2918.
+- Scope covers C01–C05 (N=5). [Synchronization record](upstream-sync-2026-12-15-0f3c9de4.md).
+- Starting main was `fc39d577bb35d07a145b6722606586c7f82898a5`. Starting compat was `d7cae45e3a1c47da659954d8adcfc15dab196248`. The tested source snapshots are `0df60ed4e6aa79f7bd277a96e8b519550a6c7846` on main and `6ab7838d713f8f1ed8178c8debe61da511f3ef75` on compat.
+- Compat inherits stats-only summaries, range-aware patch requests and scoped undo from main. The regenerated SDK keeps checkpoint coverage and model overrides (DC-CONTEXT-001, DC-MODEL-001). Session ownership and cross-process delivery remain in force (DC-SESSION-001).
+- The [synchronization record](upstream-sync-2026-12-15-0f3c9de4.md) separates local validation from hosted CI.
 
 Earlier review records and dated propagation notes (75 sections, dated 2026-09-09 to 2026-11-06) moved verbatim to [the compat history](dev-compat-registry-history.md#2026-11-07-registry-normalization). They record past decisions; the DC entries below and the current review record above are the live contract.
 
