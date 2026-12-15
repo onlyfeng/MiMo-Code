@@ -59,7 +59,9 @@ inside the selected model call. Recheck this adapter when upgrading the SDK.
 The main loop owns the budget and two permission-checked function tools.
 Include them in preflight and live MaxMode candidates. Keep temporary tools and
 reminders out of frozen Actor prefixes, title generation and auxiliary requests.
-The stateless proxy cannot execute this variant.
+The stateless proxy cannot execute this variant. For a live local request, the
+session processor explains explicit HTTP 400 rejections of disabled reasoning
+after retry handling. Preserve the gateway error and the user's variant.
 
 Verify wire behavior, interruption and shared-SDK isolation in
 `test/session/astra.test.ts`, developer routing in `test/session/llm.test.ts`,

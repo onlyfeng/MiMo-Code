@@ -999,13 +999,24 @@ export const layer: Layer.Layer<
         yield* session.updateMessage(ctx.assistantMessage)
       })
 
-      const halt = Effect.fn("SessionProcessor.halt")(function* (e: unknown) {
+      const halt = Effect.fn("SessionProcessor.halt")(function* (e: unknown, stream?: LLM.StreamInput) {
         slog.error("process", { error: errorMessage(e), stack: e instanceof Error ? e.stack : undefined })
         const error = parse(e)
         if (MessageV2.ContextOverflowError.isInstance(error)) {
           ctx.needsOverflowHandling = true
           yield* bus.publish(Session.Event.Error, { sessionID: ctx.sessionID, error })
           return
+        }
+        // Explain a route mismatch only after the retry decision. Keep the original
+        // response and the selected variant so a later turn can use the same route.
+        if (
+          stream?.astraPersistent &&
+          MessageV2.APIError.isInstance(error) &&
+          error.data.statusCode === 400 &&
+          /\bunsupported reasoning effort\s*:?\s*["']?disabled\b/i.test(error.data.message)
+        ) {
+          error.data.message +=
+            '\nAstra Persistent requires a Responses route that accepts reasoning.effort="disabled". Check the gateway route or choose a fixed effort in /variants.'
         }
         ctx.assistantMessage.error = error
         yield* bus.publish(Session.Event.Error, {
@@ -1323,7 +1334,7 @@ export const layer: Layer.Layer<
                     return
                   }
                 }
-                yield* halt(e)
+                yield* halt(e, streamInput)
               }),
             ),
             Effect.ensuring(cleanup()),

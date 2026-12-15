@@ -64,6 +64,12 @@ mimo run --model test/alias --variant persistent "运行测试，跟进到测试
 - 截止时间属于正在运行的主会话循环。同轮工具回传和等待期间的插话会沿用预算。新一轮独立运行或进程重启会重新计时。历史记录保留实际工具调用和结果，动态提示不会写入历史或子代理前缀。
 - 子代理、标题、网页辅助请求和 MaxMode 判官不使用主会话的本机时钟。无状态的 `/v1/chat/completions` 转发服务拒绝将本机 `persistent` 当作普通推理档位使用。
 
+## 排查运行问题
+
+- 先核对正在运行的构建和会话档位。旧版插件的工具叫 `astra_clock_now`、`astra_clock_sleep`，实际调用 `clock_curr_time` 或 `clock_sleep` 并返回截止时间可验证本机时钟。没有调用时钟的任务也能使用持续模式。
+- 网关返回 HTTP 400 并明确拒绝 `disabled` 时，MiMo 保留原始错误和所选档位。检查这一条 Responses 路由是否支持该值。需要临时继续时，用 `/variants` 手动选择固定档位。部分路由支持时，同一模型可能间歇性成功。
+- 本地预检提示当前请求过大时，先检查 `compaction.max_context` 和可用窗口。压缩仅能移除可丢弃的历史。当前任务、系统指令和工具描述仍超限时，缩小本轮输入、关掉不用的工具，或在确认线路容量后调整窗口。时钟续期不会扩大上下文。
+
 ## 实现参考
 
 本实现参考 OpenCode 的 [Astra 档位](https://github.com/anomalyco/opencode/pull/70452)、[会话指令](https://github.com/anomalyco/opencode/pull/70814)、[预算和提醒](https://github.com/anomalyco/opencode/pull/70824)、[专用提示词](https://github.com/anomalyco/opencode/pull/70836) 和 [输入窗口策略](https://github.com/anomalyco/opencode/pull/70839)，以及 Codex 源码 `9596d6e4` 的 `codex-rs/core/src/session/time_reminder.rs` 和 `codex-rs/core/src/context/world_state/persistent_mode.rs`。

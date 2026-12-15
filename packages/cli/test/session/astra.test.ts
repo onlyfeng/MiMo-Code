@@ -190,6 +190,41 @@ it.live("simultaneous Astra sessions share one SDK and isolate their efforts, cl
   ),
 )
 
+it.live("Astra identifies disabled effort rejection without downgrading or relabeling ordinary errors", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ llm }) {
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      for (const [variant, message, explain] of [
+        ["persistent", 'unsupported reasoning effort: "disabled"', true],
+        ["persistent", "invalid tool parameters", false],
+        ["max", 'unsupported reasoning effort: "disabled"', false],
+      ] as const) {
+        const session = yield* sessions.create({ title: "Rejected effort" })
+        yield* Effect.addFinalizer(() => prompt.cancel(session.id))
+        yield* llm.error(400, { error: { message, type: "invalid_request_error" } })
+        const result = yield* prompt.prompt({
+          sessionID: session.id, agent: "build", model: ref, variant,
+          parts: [{ type: "text", text: "Check this route." }],
+        })
+        if (result.info.role !== "assistant") throw new Error("expected an assistant reply")
+        const error = result.info.error
+        if (error?.name !== "APIError") throw new Error("expected an HTTP error")
+        expect(result.info.variant).toBe(variant)
+        expect(error.data.statusCode).toBe(400)
+        expect(error.data.isRetryable).toBe(false)
+        expect(error.data.message).toContain(message)
+        expect(error.data.message.includes("Astra Persistent")).toBe(explain)
+        if (explain) expect(error.data.message).toContain("/variants")
+      }
+      const hits = yield* llm.hits
+      expect(hits.map(({ body }) => body.reasoning)).toMatchObject([
+        { effort: "disabled" }, { effort: "disabled" }, { effort: "max" },
+      ])
+    }), { config },
+  ),
+)
+
 it.live("missing config and Chat Completions reject an explicit Persistent selection before sending", () =>
   provideTmpdirServer(
     Effect.fnUntraced(function* ({ llm }) {
