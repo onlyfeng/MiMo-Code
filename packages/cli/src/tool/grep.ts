@@ -5,6 +5,7 @@ import { AppFileSystem } from "@mimo-ai/shared/filesystem"
 import { Ripgrep } from "../file/ripgrep"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { SessionCwd } from "./session-cwd"
+import { searchBounds } from "./search-bounds"
 import DESCRIPTION from "./grep.txt"
 import * as Tool from "./tool"
 
@@ -49,7 +50,8 @@ export const GrepTool = Tool.define(
           })
 
           const effectiveCwd = SessionCwd.get(ctx.sessionID)
-          const search = AppFileSystem.resolve(
+          const scope = yield* searchBounds(params.path, params.include)
+          const search = scope?.path ?? AppFileSystem.resolve(
             path.isAbsolute(params.path ?? effectiveCwd)
               ? (params.path ?? effectiveCwd)
               : path.join(effectiveCwd, params.path ?? "."),
@@ -65,6 +67,7 @@ export const GrepTool = Tool.define(
             cwd,
             pattern: params.pattern,
             glob: params.include ? [params.include] : undefined,
+            excludeDirs: scope?.excludeDirs,
             file,
             signal: ctx.abort,
           })

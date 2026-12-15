@@ -64,6 +64,8 @@ mimo run --model test/alias --variant persistent "运行测试，跟进到测试
 - 截止时间属于正在运行的主会话循环。同轮工具回传和等待期间的插话会沿用预算。新一轮独立运行或进程重启会重新计时。历史记录保留实际工具调用和结果，动态提示不会写入历史或子代理前缀。
 - 子代理、标题、网页辅助请求和 MaxMode 判官不使用主会话的本机时钟。无状态的 `/v1/chat/completions` 转发服务拒绝将本机 `persistent` 当作普通推理档位使用。
 
+持续任务频繁检索大型工作区时，可按项目配置 [Grep 和 Glob 的搜索范围](search-bounds.md)。搜索限制独立于模型和档位。
+
 ## 排查运行问题
 
 - 先核对正在运行的构建和会话档位。旧版插件的工具叫 `astra_clock_now`、`astra_clock_sleep`，实际调用 `clock_curr_time` 或 `clock_sleep` 并返回截止时间可验证本机时钟。没有调用时钟的任务也能使用持续模式。

@@ -42,7 +42,7 @@ The dated notes that entries still carried through 2026-11-26 (155 notes) and th
 | DC-WEBFETCH-001 | `webfetch` config, WebFetch route chain, destination classification, hosted fetch models | Compat-only extension; main has no hosted fetch and no `webfetch` config | Preserve direct-first default, private targets direct-only, result-block proof, digest labelling and chained failure reasons |
 | DC-SESSION-001 | `ExecutionOwnership`, `SessionRunState` entries, `preparePrompt`, inbox `maybeKick`/wake poller/`reconcileOnBoot`, `actor send`, `sweepAbandonedZombies`, TUI `claimSession` | Compat-only extension; main assumes one process per database | Keep one live driver per session; never adopt across sessions; gate any new lane start, run entry or boot-time recovery of other processes' state |
 | DC-BUILD-001 | Local version in the CLI, user agent and persisted session | Compat extends FC-052's embedded build time | Keep the same timestamp for the lifetime of a local binary |
-| DC-RESOURCE-001 | `ripgrep` config, rg arguments and run timeout in `ripgrep.ts`, TUI `fps` and `rendererConfig` | Compat-only opt-in limits; unset keeps the inherited behavior | Preserve unset-means-inherited; retire for an equivalent upstream setting |
+| DC-RESOURCE-001 | `ripgrep` config, Grep and Glob search scope, rg arguments and run timeout in `ripgrep.ts`, TUI `fps` and `rendererConfig` | Compat-only opt-in limits; unset keeps the inherited behavior | Preserve unset-means-inherited; retire for an equivalent upstream setting |
 
 Retired identifier: DC-PROVIDER-001 moved to shared FC-053 on 2026-11-07 and is not reused; its last compat entry is kept verbatim in [the compat history](dev-compat-registry-history.md#2026-11-07-inherit-fc-053-and-the-fc-008-ci-alignment).
 
@@ -110,8 +110,13 @@ unchanged until a user sets them.
     as streaming output. A plain terminal keeps its fixed rates unless `fps` is
     lower.
 - Delta: these settings bound per-process parallel reads, run time and render
-  rate. They are not a path filter; search-scope policy stays with project
-  plugins and ignore files.
+  rate. The Astra test branch additionally offers [search bounds](search-bounds.md)
+  through `ripgrep.bounds`. The built-in Grep and Glob tools check the requested
+  and physical directory in `src/tool/search-bounds.ts`. Keep the worktree
+  anchor, named file access, external-directory approvals and negative directory
+  globs following the caller's filters. Other ripgrep consumers retain their
+  existing scope. Verify `test/tool/search-bounds.test.ts` on Windows and POSIX
+  and `test/session/astra.test.ts` with the local Responses server.
 - Compatibility: the main config is strict, so a binary without this entry
   rejects a config that sets `ripgrep`, both at startup and on a later model
   refresh. Install a binary that has the entry before adding the key. A binary

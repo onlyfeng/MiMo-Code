@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import path from "node:path"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import z from "zod"
@@ -187,6 +188,36 @@ it.live("simultaneous Astra sessions share one SDK and isolate their efforts, cl
       expect(toolNames(b).filter((name) => name?.startsWith("clock_"))).toEqual([])
       expect(JSON.stringify(b.input)).not.toContain("<persistent_mode>")
     }), { config },
+  ),
+)
+
+it.live("Persistent can narrow a rejected directory search to an exact file in the same turn", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ dir, llm }) {
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const session = yield* sessions.create({ title: "Bounded search" })
+      yield* Effect.addFinalizer(() => prompt.cancel(session.id))
+      yield* Effect.promise(() => Bun.write(path.join(dir, "data", "example.txt"), "needle 42\n"))
+      yield* llm.tool("glob", { path: "data", pattern: "*.txt" })
+      yield* llm.tool("grep", { path: "data/example.txt", pattern: "needle" })
+      yield* llm.text("done")
+      yield* prompt.prompt({
+        sessionID: session.id, agent: "build", model: ref, variant: "persistent", harness: "default",
+        parts: [{ type: "text", text: "Locate the example value." }],
+      })
+      const hits = yield* llm.hits
+      expect(hits).toHaveLength(3)
+      expect(JSON.stringify(hits[1].body.input)).toContain("ripgrep.bounds")
+      expect(JSON.stringify(hits[2].body.input)).toContain("needle 42")
+      for (const { body } of hits) {
+        expect(body.reasoning).toMatchObject({ effort: "disabled" })
+        expect(toolNames(body)).toContain("clock_sleep")
+      }
+    }), {
+      git: true,
+      config: (url) => ({ ...config(url), ripgrep: { bounds: { roots: [{ path: "data" }] } } }),
+    },
   ),
 )
 

@@ -455,6 +455,31 @@ const InfoSchema = Schema.Struct({
   ).annotate({ description: "Web fetch: gateway-hosted fetch models tried around the direct fetch." }),
   ripgrep: Schema.optional(
     Schema.Struct({
+      bounds: Schema.optional(
+        Schema.Struct({
+          roots: Schema.optional(
+            Schema.Array(
+              Schema.Struct({
+                path: Schema.String.check(Schema.isMinLength(1)),
+                minDepth: Schema.optional(NonNegativeInt).annotate({
+                  description: "Minimum subdirectory depth for traversal. Omit to allow only named files via grep.",
+                }),
+                filter: Schema.optional(Schema.Literals(["root", "always"])).annotate({
+                  description: "Require a positive file filter at the root only or at every permitted depth.",
+                }),
+              }),
+            ),
+          ).annotate({ description: "Managed trees. Paths are absolute or relative to the worktree. The closest rule wins." }),
+          exact: Schema.optional(Schema.Array(Schema.String.check(Schema.isMinLength(1)))).annotate({
+            description: "Reject searches starting in these directories. Their subdirectories remain available.",
+          }),
+          excludeDirs: Schema.optional(
+            Schema.Array(Schema.String.check(Schema.isPattern(/^(?!\.{1,2}$)[\p{L}\p{N}_. -]+$/u))),
+          ).annotate({
+            description: "Directory names to skip during traversal. Exact file paths remain available to grep.",
+          }),
+        }),
+      ).annotate({ description: "Optional search scope rules for the built-in grep and glob tools." }),
       threads: Schema.optional(PositiveInt).annotate({
         description:
           "Threads each ripgrep process may use (rg --threads). Unset lets ripgrep choose from the CPU count, up to 12.",
