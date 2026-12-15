@@ -7,6 +7,7 @@ import { AppFileSystem } from "@mimo-ai/shared/filesystem"
 import { Ripgrep } from "../file/ripgrep"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { SessionCwd } from "./session-cwd"
+import { searchBounds } from "./search-bounds"
 import DESCRIPTION from "./glob.txt"
 import * as Tool from "./tool"
 
@@ -40,7 +41,8 @@ export const GlobTool = Tool.define(
             },
           })
 
-          let search = params.path ?? SessionCwd.get(ctx.sessionID)
+          const scope = yield* searchBounds(params.path, params.pattern)
+          let search = scope?.path ?? params.path ?? SessionCwd.get(ctx.sessionID)
           search = path.isAbsolute(search) ? search : path.resolve(SessionCwd.get(ctx.sessionID), search)
           const info = yield* fs.stat(search).pipe(Effect.catch(() => Effect.succeed(undefined)))
           if (info?.type === "File") {
@@ -50,7 +52,7 @@ export const GlobTool = Tool.define(
 
           const limit = 100
           let truncated = false
-          const files = yield* rg.files({ cwd: search, glob: [params.pattern], signal: ctx.abort }).pipe(
+          const files = yield* rg.files({ cwd: search, glob: [params.pattern], excludeDirs: scope?.excludeDirs, signal: ctx.abort }).pipe(
             Stream.mapEffect((file) =>
               Effect.gen(function* () {
                 const full = path.resolve(search, file)

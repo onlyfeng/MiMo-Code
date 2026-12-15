@@ -117,6 +117,7 @@ export interface SearchResult {
 
 export interface FilesInput {
   cwd: string
+  excludeDirs?: string[]
   glob?: string[]
   hidden?: boolean
   follow?: boolean
@@ -126,6 +127,7 @@ export interface FilesInput {
 
 export interface SearchInput {
   cwd: string
+  excludeDirs?: string[]
   pattern: string
   glob?: string[]
   limit?: number
@@ -290,6 +292,7 @@ function filesArgs(input: FilesInput, limit: Limits) {
   if (input.glob) {
     for (const glob of input.glob) args.push(`--glob=${glob}`)
   }
+  for (const name of input.excludeDirs ?? []) args.push("--iglob=!**/" + name + "/")
   args.push(".")
   return args
 }
@@ -300,6 +303,7 @@ function searchArgs(input: SearchInput, limit: Limits) {
   if (input.glob) {
     for (const glob of input.glob) args.push(`--glob=${glob}`)
   }
+  for (const name of input.excludeDirs ?? []) args.push("--iglob=!**/" + name + "/")
   if (input.limit) args.push(`--max-count=${input.limit}`)
   args.push("--", input.pattern, ...(input.file ?? ["."]))
   return args
@@ -480,7 +484,7 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | ChildPro
                 yield* check(input.cwd)
                 const binary = yield* filepath.pipe(Effect.catch(() => Effect.succeed(undefined)))
                 if (!binary) {
-                  if (input.glob || input.follow || input.maxDepth !== undefined) {
+                  if (input.glob || input.excludeDirs?.length || input.follow || input.maxDepth !== undefined) {
                     return yield* Effect.fail(new Error(INSTALL_RIPGREP_MESSAGE))
                   }
                   if (yield* Effect.tryPromise(() => requiresRipgrepFallback(input.cwd))) {
