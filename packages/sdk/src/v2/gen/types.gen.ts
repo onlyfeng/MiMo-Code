@@ -3201,6 +3201,33 @@ export type Config = {
    */
   ripgrep?: {
     /**
+     * Optional search scope rules for the built-in grep and glob tools.
+     */
+    bounds?: {
+      /**
+       * Managed trees. Paths are absolute or relative to the worktree. The closest rule wins.
+       */
+      roots?: Array<{
+        path: string
+        /**
+         * Minimum subdirectory depth for traversal. Omit to allow only named files via grep.
+         */
+        minDepth?: number
+        /**
+         * Require a positive file filter at the root only or at every permitted depth.
+         */
+        filter?: "root" | "always"
+      }>
+      /**
+       * Reject searches starting in these directories. Their subdirectories remain available.
+       */
+      exact?: Array<string>
+      /**
+       * Directory names to skip during traversal. Exact file paths remain available to grep.
+       */
+      excludeDirs?: Array<string>
+    }
+    /**
      * Threads each ripgrep process may use (rg --threads). Unset lets ripgrep choose from the CPU count, up to 12.
      */
     threads?: number
