@@ -4305,8 +4305,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
       // Keep the input accepted, but release its callers and suppress duplicate wakes for this revision.
       const run = laneRuns.get(lane.sessionID)?.get(lane.agentID)
       if (run) run.blockedRevision = error.inputRevision ?? revision
-      // Include callers accepted between the scheduler snapshot and the failed transaction.
-      const pending = yield* (inboxControllerRef.current?.listAccepted(lane) ?? Effect.succeed([]))
+      // Use the transaction's batch. Later callers still await their own run.
+      const pending = error.receipts ?? (yield* (inboxControllerRef.current?.listAccepted(lane) ?? Effect.succeed([])))
       for (const receipt of pending) {
         const result = receiptResults.get(receipt.id)
         if (result) yield* Deferred.fail(result, error)

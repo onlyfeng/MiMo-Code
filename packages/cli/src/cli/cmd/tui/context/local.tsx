@@ -395,7 +395,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           // is the current one, without saving it. A message without one is no
           // choice, so the saved choice shows instead.
           resume(model: { providerID: string; modelID: string; variant?: string }, sessionID?: string) {
-            setResumed(model.variant ? { key: `${model.providerID}/${model.modelID}`, value: model.variant, sessionID } : undefined)
+            setResumed(model.variant != null
+              ? { key: `${model.providerID}/${model.modelID}`, value: model.variant || "default", sessionID }
+              : undefined)
           },
           cycle() {
             const variants = this.list()

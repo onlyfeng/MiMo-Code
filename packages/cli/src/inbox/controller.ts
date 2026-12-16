@@ -81,7 +81,7 @@ export interface KeyedOutcome {
 }
 
 type ClaimLane = Lane & { carryAstraBudget?: boolean }
-export type ClaimError = InstanceType<typeof MessageV2.ModelError> & { inputRevision?: number }
+export type ClaimError = InstanceType<typeof MessageV2.ModelError> & { inputRevision?: number; receipts?: Receipt[] }
 type Claim = Effect.Effect<
   { receipts: Receipt[]; claimFrontier: MessageID | undefined } | undefined,
   ClaimError
@@ -565,6 +565,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
         if (limit === 0) return undefined
         const identity = yield* ExecutionOwnership.captureIdentity
         let inputRevision: number | undefined
+        let receipts: Receipt[] | undefined
         const commit = () => Database.transaction((db) => {
           ExecutionOwnership.assertOwnership(db, lane.sessionID, identity)
           if (stopping.has(lane.sessionID)) return undefined
@@ -598,6 +599,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
             eq(InboxTable.epoch, epoch),
           )).orderBy(InboxTable.id).limit(limit).all().map(toReceipt)
           if (eligible.length === 0) return undefined
+          receipts = eligible
           let claimFrontier = laneState?.consumed_frontier ?? undefined
           for (const row of owned) {
             claimFrontier = laterMessage(db, claimFrontier, row.claim_frontier ?? undefined)
@@ -638,7 +640,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
           try: commit,
           catch: (cause) => Object.assign(new MessageV2.ModelError({
             message: "Could not claim the pending input. Check local storage before retrying.",
-          }, { cause }), { inputRevision }),
+          }, { cause }), { inputRevision, receipts }),
         }).pipe(Effect.tapError((error) =>
           bus.publish(Session.Event.Error, { sessionID: lane.sessionID, error: error.toObject() }),
         ))

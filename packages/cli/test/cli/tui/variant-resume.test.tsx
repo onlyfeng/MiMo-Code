@@ -336,6 +336,19 @@ describe("resuming a session's variant (FC-030)", () => {
     }
   }, 20000)
 
+  test("a recorded Default overrides the saved Persistent choice only in the resumed session", async () => {
+    await saveChoice({ "test/other-model": "persistent" })
+    const h = await mountAfterLoad([{ model: { ...RESUMED, variant: "" } }])
+    try {
+      await wait(() => resumed(h))
+      expect(h.local.model.variant.selected()).toBe("default")
+      expect(h.local.model.variant.forRequest()).toBe("")
+      await unchanged({ "test/other-model": "persistent" })
+    } finally {
+      h.destroy()
+    }
+  }, 20000)
+
   test("a last message without a variant keeps the saved choice", async () => {
     await saveChoice({ "test/other-model": "high" })
     // The last user message is the kind a delivery leaves: no variant, after a
