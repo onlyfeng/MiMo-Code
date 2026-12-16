@@ -775,7 +775,7 @@ export interface Interface {
   readonly lastMainMessageID: (sessionID: SessionID) => Effect.Effect<MessageID | undefined>
 }
 
-function transferAstraBudget(tx: Database.TxOrDb, sessionID: SessionID, from: MessageID, to: MessageID) {
+export function transferAstraBudget(tx: Database.TxOrDb, sessionID: SessionID, from: MessageID, to: MessageID) {
   for (const table of [SessionAstraBudgetTable, SessionAstraResponseTable]) {
     tx.update(table)
       .set({ user_id: to })

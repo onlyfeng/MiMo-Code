@@ -433,6 +433,39 @@ it.live("a late hosted answer over the context threshold does not start compacti
   }), { config }),
 )
 
+it.live("a truncated hosted answer over the threshold keeps its cutoff and cannot reopen the turn", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Late truncation" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const cutoff = deadline(-1)
+    yield* llm.push(response([cutoff, message("Saved text.")], { inputTokens: 270000, length: true }))
+    const stopped = yield* prompt.prompt({ ...base, sessionID })
+    expect(stopped.info).toMatchObject({ finish: "error", error: { name: "ModelError" } })
+    expect(stopped.parts).toContainEqual(expect.objectContaining({ type: "text", text: "Saved text." }))
+    expect((yield* journal(sessionID))[0]?.output[0]).toEqual(cutoff)
+    expect(yield* prompt.recovery({ sessionID })).toEqual([])
+    expect(yield* llm.hits).toHaveLength(1)
+  }), { config }),
+)
+
+it.live("deadline-bound goal judges do not retry within the SDK", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const goal = yield* Goal.Service
+    const sessionID = (yield* sessions.create({ title: "Failed judge" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    yield* goal.set(sessionID, "Run the tests")
+    yield* llm.push(response([deadline(), message("Done.")]))
+    yield* llm.error(429, { error: { code: "rate_limit_exceeded", message: "Too many requests" } })
+    const result = yield* prompt.prompt({ ...base, sessionID })
+    expect(result.info).toMatchObject({ finish: "stop" })
+    expect(yield* llm.hits).toHaveLength(2)
+  }), { config }),
+)
+
 it.live("a hosted answer that arrives after the deadline does not start a goal judge", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
     const sessions = yield* Session.Service

@@ -95,7 +95,7 @@ export interface Interface {
     msgs: MessageV2.WithParts[]
     model: { providerID: ProviderID; modelID: ModelID }
     expiresAt?: number
-  }) => Effect.Effect<Verdict | undefined>
+  }) => Effect.Effect<Verdict | undefined, Error>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionGoal") {}
@@ -192,6 +192,8 @@ export const layer = Layer.effect(
       const structuredOutput = ProviderTransform.structuredOutputOptions(resolved)
 
       const params = {
+        // SDK retries would bypass the turn cutoff checked before dispatch.
+        ...(input.expiresAt != null && { maxRetries: 0 }),
         experimental_telemetry: {
           isEnabled: cfg.experimental?.openTelemetry,
           tracer,
@@ -213,7 +215,7 @@ export const layer = Layer.effect(
 
       if (input.expiresAt != null && Date.now() >= input.expiresAt) return undefined
       if (isOpenaiOauth) {
-        return yield* Effect.promise(async () => {
+        return yield* Effect.tryPromise(async () => {
           const result = streamObject({
             ...params,
             providerOptions: ProviderTransform.providerOptions(resolved, {
@@ -230,7 +232,7 @@ export const layer = Layer.effect(
         })
       }
 
-      return yield* Effect.promise(() => generateObject(params).then((r) => Verdict.parse(r.object)))
+      return yield* Effect.tryPromise(() => generateObject(params).then((r) => Verdict.parse(r.object)))
     })
 
     return Service.of({ set, get, clear, bumpReact, evaluate })

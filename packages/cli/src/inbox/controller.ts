@@ -80,6 +80,8 @@ export interface KeyedOutcome {
   revived?: boolean
 }
 
+type ClaimLane = Lane & { astraBudgetOwner?: MessageID }
+
 export interface Interface {
   readonly accept: (
     input: AcceptInput,
@@ -88,7 +90,7 @@ export interface Interface {
   readonly getReceipt: (receiptId: string) => Effect.Effect<Receipt, ReceiptNotFound>
   readonly listAccepted: (lane: Lane) => Effect.Effect<Receipt[]>
   readonly claimNext: (
-    lane: Lane,
+    lane: ClaimLane,
     runId: number,
     expectedEpoch?: number,
   ) => Effect.Effect<{ receipts: Receipt[]; claimFrontier: MessageID | undefined } | undefined>
@@ -99,7 +101,7 @@ export interface Interface {
     expectedRunId?: number,
   ) => Effect.Effect<void>
   readonly extendClaim: (
-    lane: Lane,
+    lane: ClaimLane,
     runId: number,
     expectedEpoch?: number,
     limit?: number,
@@ -551,7 +553,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
       return rows.map(toReceipt).sort((a, b) => compareUtf8Bytes(a.id, b.id))
     })
 
-    const claim = (lane: Lane, runId: number, expectedEpoch: number | undefined, requireOwner: boolean, limit = MAX_CLAIM_PER_STEP) =>
+    const claim = (lane: ClaimLane, runId: number, expectedEpoch: number | undefined, requireOwner: boolean, limit = MAX_CLAIM_PER_STEP) =>
       Effect.gen(function* () {
         if (limit === 0) return undefined
         const identity = yield* ExecutionOwnership.captureIdentity
@@ -606,6 +608,9 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
             eq(InboxTable.epoch, epoch),
           )).returning().all()
           if (rows.length === 0) return undefined
+          // A restart can resume the last claimed steer before the next model step.
+          if (lane.agentID === "main" && lane.astraBudgetOwner)
+            Session.transferAstraBudget(db, lane.sessionID, lane.astraBudgetOwner, eligible[eligible.length - 1].inputMessageID)
           // Registered inside the transaction so no reconciliation can run between the
           // commit and the registration; a rollback leaves an entry that settling removes.
           liveClaimRuns.add(claimRunKey(lane.sessionID, lane.agentID, runId))
@@ -625,7 +630,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
         return batch
       })
 
-    const claimNext = Effect.fn("Inbox.claimNext")(function* (lane: Lane, runId: number, expectedEpoch?: number) {
+    const claimNext = Effect.fn("Inbox.claimNext")(function* (lane: ClaimLane, runId: number, expectedEpoch?: number) {
       return yield* claim(lane, runId, expectedEpoch, false)
     })
 
@@ -704,7 +709,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
       for (const row of rows) yield* publish(toReceipt(row))
     })
 
-    const extendClaim = Effect.fn("Inbox.extendClaim")(function* (lane: Lane, runId: number, expectedEpoch?: number, limit?: number) {
+    const extendClaim = Effect.fn("Inbox.extendClaim")(function* (lane: ClaimLane, runId: number, expectedEpoch?: number, limit?: number) {
       return yield* claim(lane, runId, expectedEpoch, true, limit)
     })
 

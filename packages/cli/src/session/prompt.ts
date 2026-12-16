@@ -5742,9 +5742,13 @@ End your turn by requesting a necessary clarification or by submitting the finis
         const writeModelError = Effect.fn("SessionPrompt.writeModelError")(function* (input: {
           assistant: MessageV2.Assistant
           reason: string
+          astraDeadline?: boolean
         }) {
           if (input.assistant.error) return
-          input.assistant.error = new MessageV2.ModelError({ message: input.reason }).toObject()
+          input.assistant.error = new MessageV2.ModelError({
+            message: input.reason,
+            ...(input.astraDeadline && { metadata: { astraDeadline: "true" } }),
+          }).toObject()
           yield* sessions.updateMessage(input.assistant)
           yield* bus.publish(Session.Event.Error, {
             sessionID: input.assistant.sessionID,
@@ -5988,7 +5992,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
           // in DB), agentID === "explore-1" => only explore-1's slice.
           if (!recovery && inboxControllerRef.current) {
             const controller = inboxControllerRef.current
-            const lane = { sessionID, agentID: resolvedAgentID }
+            const lane = { sessionID, agentID: resolvedAgentID, astraBudgetOwner: hostedUser ?? astraTime?.userID }
             const extended = claimOwner.receipts.length === 0
               ? yield* controller.claimNext(lane, claimOwner.runId)
               : yield* controller.extendClaim(lane, claimOwner.runId, claimOwner.receipts[0]?.epoch,
@@ -7591,8 +7595,16 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 // The first hosted response can establish the cutoff during this step.
                 astraExpiresAt = timing?.expiresAt ?? hosted?.cutoff
                 if (result === "superseded") return "continue" as const
-                if (result === "overflow" && astraExpiresAt != null && Date.now() >= astraExpiresAt)
+                if (result === "overflow" && astraExpiresAt != null && Date.now() >= astraExpiresAt) {
+                  if (handle.message.finish !== "stop") {
+                    // This completed step cannot be continued with a fresh budget.
+                    handle.message.finish = "error"
+                    yield* writeModelError({
+                      assistant: handle.message, reason: hosted ? AstraHosted.expired : AstraClock.expired, astraDeadline: true,
+                    })
+                  }
                   return "break" as const
+                }
 
                 if (handle.message.time.completed && !handle.message.error) {
                   yield* SessionPrefixSnapshot.advance({

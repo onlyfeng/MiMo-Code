@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer } from "effect"
 import { Bus } from "../../src/bus"
 import { Session as SessionNs } from "../../src/session"
+import * as Clock from "../../src/session/astra-clock"
+import { savedBudget, storage } from "../fixture/astra-storage"
 import { MessageID, PartID } from "../../src/session/schema"
 import { MessageV2 } from "../../src/session/message-v2"
 import { SessionTable } from "../../src/session/session.sql"
@@ -518,9 +520,11 @@ describe("Inbox controller", () => {
           lane, message: b.message, parts: b.parts,
           type: "prompt",
         })
-        const extended = yield* tq.extendClaim(lane, 5)
+        const budget = yield* storage(() => Clock.advance(session.id, a.message.id, undefined, Date.now(), 60000))
+        const extended = yield* tq.extendClaim({ ...lane, astraBudgetOwner: a.message.id }, 5)
         expect(extended?.receipts).toHaveLength(1)
         expect(extended?.receipts[0]?.inputMessageID).toBe(b.message.id)
+        expect(yield* savedBudget(session.id)).toMatchObject({ user_id: b.message.id, expires_at: budget.expiresAt })
       }),
     ),
   )
