@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import z from "zod"
@@ -19,6 +20,7 @@ import { SystemPrompt } from "../../src/session/system"
 import { Database, eq } from "../../src/storage"
 import { prepareWebModel } from "../../src/tool/web-model"
 import { provideTmpdirServer } from "../fixture/fixture"
+import { astraProcess } from "../fixture/astra-process"
 import { testEffect } from "../lib/effect"
 import { TestLLMServer } from "../lib/llm-server"
 
@@ -45,6 +47,63 @@ const config = (url: string) => ({
 })
 const toolNames = (body: Record<string, unknown>) =>
   z.array(z.object({ name: z.string().optional() })).parse(body.tools).map((item) => item.name)
+
+const limited = (url: string, duration: number) => {
+  const settings = config(url)
+  const model = settings.provider.test.models.alias
+  return {
+    ...settings,
+    provider: { test: { ...settings.provider.test, models: {
+      alias: { ...model, variants: { persistent: { astraClock: "local", astraMaxDurationMs: duration } } },
+    } } },
+  }
+}
+
+it.live("Astra drops ineffective Persistent declarations and refuses stale selections before dispatch", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const provider = yield* Provider.Service
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    for (const id of ["disabled-only", "fixed", "unknown", "no-developer", "conflict", "invalid-limit", "unowned"]) {
+      const model = { ...ref, modelID: ModelID.make(id) }
+      const entry = yield* provider.getModel(model.providerID, model.modelID)
+      expect(entry.variants).not.toHaveProperty("persistent")
+      const sessionID = (yield* sessions.create({ title: "Stale clock" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      const input = { sessionID, agent: "build", parts: [{ type: "text" as const, text: "Check this." }] }
+      const result = yield* prompt.prompt({ ...input, model, variant: "persistent" })
+      expect(result.info).toMatchObject({
+        variant: "persistent",
+        error: { name: "ModelError", data: { message: expect.stringContaining("variants.persistent.astraClock") } },
+      })
+      if (id === "fixed") {
+        const stale = yield* prompt.prompt(input)
+        expect(stale.info).toMatchObject({ variant: "persistent", error: { name: "ModelError" } })
+      }
+    }
+    expect(yield* llm.hits).toHaveLength(0)
+    const other = yield* provider.getModel(ref.providerID, ModelID.make("other"))
+    expect(other.variants?.persistent).toEqual({ reasoningEffort: "high" })
+    const entry = yield* provider.getModel(ref.providerID, ModelID.make("disabled-only"))
+    const plugin = ProviderTransform.configuredVariants(entry, { persistent: { reasoningEffort: "disabled" } }, true)
+    expect(Astra.selection({ ...entry, variants: plugin }, "persistent")?.mode).toBe("plugin")
+  }), {
+    config: (url) => {
+      const settings = config(url)
+      const entry = (persistent: Record<string, unknown>) => ({ id: apiID, variants: { persistent } })
+      return { ...settings, provider: { test: { ...settings.provider.test, models: {
+        "disabled-only": entry({ reasoningEffort: "disabled" }),
+        fixed: entry({ reasoningEffort: "high" }),
+        unknown: entry({ mode: "local" }),
+        "no-developer": { ...entry({ astraClock: "local" }), options: { systemMessageMode: "system" } },
+        conflict: entry({ astraClock: "hosted", reasoningEffort: "disabled" }),
+        "invalid-limit": entry({ astraClock: "local", astraMaxDurationMs: -1 }),
+        unowned: entry({ astraClock: "plugin" }),
+        other: { ...entry({ reasoningEffort: "high" }), id: "other-model" },
+      } } } }
+    },
+  }),
+)
 
 for (const compact of [false, true]) {
   it.live(`Astra question guidance follows the visible tools across turns (compact=${compact})`, () =>
@@ -84,6 +143,64 @@ for (const compact of [false, true]) {
     ),
   )
 }
+
+it.live("the legacy clock plugin retains ownership only when it activates the request", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ dir, llm }) {
+    const plugin = path.join(dir, "clock-plugin.mjs")
+    yield* Effect.promise(() => Bun.write(plugin, `
+      const key = "x-mimocode-local-astra-persistent"
+      const time = { description: "Read the clock", args: {}, execute: async () => "ok" }
+      export default async () => ({
+        config(cfg) {
+          const route = cfg.provider.test
+          for (const model of Object.values(route.models)) model.variants = { persistent: { reasoningEffort: "disabled" } }
+          route.options.fetch = async (url, init) => {
+            const headers = new Headers(init.headers)
+            const body = JSON.parse(init.body)
+            if (headers.has(key)) {
+              headers.delete(key)
+              body.reasoning = { effort: "disabled" }
+              body.input.push({ role: "developer", content: "test clock" })
+            }
+            return fetch(url, { ...init, headers, body: JSON.stringify(body) })
+          }
+        },
+        tool: { astra_clock_now: time, astra_clock_sleep: time },
+        "chat.params": async () => {},
+        "chat.headers": async ({ model, message }, output) => {
+          if (model.id === "alias" && message.model.variant === "persistent") output.headers[key] = "active"
+        },
+      })
+    `))
+    const settings = config(llm.url)
+    yield* Effect.promise(() => Bun.write(path.join(dir, "mimocode.json"), JSON.stringify({
+      ...settings, plugin: [pathToFileURL(plugin).href],
+      provider: { test: { ...settings.provider.test, models: { alias: { id: apiID }, inactive: { id: apiID } } } },
+    })))
+    const provider = yield* Provider.Service
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const entry = yield* provider.getModel(ref.providerID, ref.modelID)
+    expect(Astra.selection(entry, "persistent")?.mode).toBe("plugin")
+    for (const modelID of [ref.modelID, ModelID.make("inactive")]) {
+      const sessionID = (yield* sessions.create({ title: "Clock owner" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      yield* llm.text("ok")
+      const result = yield* prompt.prompt({
+        sessionID, model: { ...ref, modelID }, agent: "build", variant: "persistent",
+        parts: [{ type: "text", text: "Inspect the request." }],
+      })
+      if (modelID === ref.modelID) expect(result.info).toMatchObject({ finish: "stop" })
+      else expect(result.info).toMatchObject({ error: { name: "ModelError" } })
+    }
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(1)
+    expect(hits[0].body.reasoning).toEqual({ effort: "disabled" })
+    expect(JSON.stringify(hits[0].body.input)).toContain("test clock")
+    expect(JSON.stringify(hits[0].body.input)).not.toContain("<persistent_mode>")
+    expect(toolNames(hits[0].body)).not.toContain("clock_sleep")
+  })),
+)
 
 it.live("Astra local clock runs through a third-party Responses tool loop and leaves ordinary requests", () =>
   provideTmpdirServer(
@@ -152,6 +269,150 @@ function deadlineOf(body: Record<string, unknown>) {
 const savedBudget = (sessionID: SessionID) =>
   Database.use((db) => db.select().from(Budget).where(eq(Budget.session_id, sessionID)).get())
 
+it.live("Astra keeps the complete previous request prefix through tools and identical retries", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Stable prefix" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    yield* llm.tool("clock_sleep", { duration_ms: 1100 })
+    yield* llm.error(429, { error: { code: "rate_limit_exceeded", message: "Temporarily rate limited" } })
+    yield* llm.tool("clock_curr_time", {})
+    yield* llm.text("done")
+    const result = yield* prompt.prompt({
+      sessionID, model: ref, variant: "persistent", agent: "build", parts: [{ type: "text", text: "Wait and check." }],
+    })
+    expect(result.info).toMatchObject({ finish: "stop" })
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(4)
+    const [one, two, retry, three] = hits.map(({ body }) => z.array(z.record(z.string(), z.unknown())).parse(body.input))
+    expect(two.slice(0, one.length)).toEqual(one)
+    expect(retry).toEqual(two)
+    expect(three.slice(0, two.length)).toEqual(two)
+    expect(two.at(-1)?.role).toBe("developer")
+    expect(String(two.at(-1)?.content)).toStartWith("<current_time_reminder>")
+    expect(String(two.at(-1)?.content).length).toBeLessThan(120)
+    expect(JSON.stringify(three).match(/<persistent_mode>/g)).toHaveLength(1)
+    expect(JSON.stringify(yield* sessions.messages({ sessionID }))).not.toContain("<current_time_reminder>")
+  }), { config }),
+)
+
+it.live("a local time limit clamps sleep, stops dispatch and allows an independent new turn", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Limited" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const input = { sessionID, agent: "build", model: ref, variant: "persistent",
+      parts: [{ type: "text" as const, text: "Wait for a signal." }] }
+    yield* llm.tool("clock_sleep", { duration_ms: 60000 })
+    yield* llm.text("new task")
+    const stopped = yield* prompt.prompt(input).pipe(Effect.timeout("8 seconds"))
+    expect(stopped.info).toMatchObject({ error: { name: "ModelError", data: { message: Clock.expired } } })
+    const [hit] = yield* llm.hits
+    const first = deadlineOf(hit.body)
+    expect(savedBudget(sessionID)?.expires_at).toBe(Date.parse(first))
+    const sleep = (yield* sessions.messages({ sessionID })).flatMap((msg) => msg.parts)
+      .find((part) => part.type === "tool" && part.tool === "clock_sleep")
+    if (sleep?.type !== "tool" || sleep.state.status !== "completed") throw new Error("No completed wait")
+    expect(JSON.parse(sleep.state.output)).toMatchObject({ reason: "deadline", deadline: first })
+    expect(yield* llm.hits).toHaveLength(1)
+    const next = yield* prompt.prompt(input)
+    expect(next.info).toMatchObject({ finish: "stop" })
+    expect(deadlineOf((yield* llm.hits)[1].body)).not.toBe(first)
+    expect(savedBudget(sessionID)).toBeUndefined()
+  }), { config: (url) => limited(url, 1500) }),
+)
+
+test("local reminders are bounded, reset on history, route and deadline changes, and preserve retries", () => {
+  const start = Date.parse("2026-01-01T00:00:00Z")
+  const messages = [{ role: "user" as const, content: "First" }]
+  const time = Clock.step(undefined, start)
+  const first = Clock.reminders(messages, time, "test/model")
+  const fast = [...messages, { role: "user" as const, content: "Second" }]
+  const rapid = Clock.reminders(fast, time, "test/model", first.state)
+  const third = Clock.reminders([...fast, ...messages], time, "test/model", rapid.state)
+  expect(third.messages.slice(0, rapid.messages.length)).toEqual(rapid.messages)
+  expect(third.added).toEqual([])
+  expect(Clock.reminders([...fast, ...messages], Clock.step(time, start + 2000), "test/model", third.state).messages)
+    .toEqual(third.messages)
+  const retry = Clock.reminders(messages, Clock.step(time, start + 5000), "test/model", first.state)
+  expect(retry.messages).toEqual(first.messages)
+  let previous = first
+  for (let i = 1; i <= 17; i++) {
+    messages.push({ role: "user", content: `More ${i}` })
+    previous = Clock.reminders(messages, Clock.step(time, start + i * 1000), "test/model", previous.state)
+    expect(previous.state.entries.length).toBeLessThanOrEqual(8)
+    expect(JSON.stringify(previous.messages).match(/<persistent_mode>/g)).toHaveLength(1)
+  }
+  const now = Clock.step(time, start + 18000)
+  const changed = messages.map((m, i) => i === 0 ? { ...m, content: "Updated" } : m)
+  for (const reset of [
+    Clock.reminders(changed, now, "test/model", previous.state),
+    Clock.reminders(messages.slice(-1), now, "test/model", previous.state),
+    Clock.reminders(messages, now, "test/other", previous.state),
+    Clock.reminders(messages, { ...now, deadline: time.deadline + 1 }, "test/model", previous.state),
+  ]) expect(reset.state.entries).toHaveLength(1)
+})
+
+test("a fixed local cap survives renewal, a shorter override and a later clock tick", () => {
+  const start = Date.parse("2026-01-01T00:00:00Z")
+  const hour = 3600000
+  const first = Clock.step(undefined, start, 30 * hour)
+  expect(first.deadline).toBe(start + 24 * hour)
+  const renewed = Clock.step(first, start + 12 * hour, 30 * hour)
+  expect(renewed.deadline).toBe(start + 30 * hour)
+  const tightened = Clock.step(renewed, start + 13 * hour, hour)
+  expect(tightened.deadline).toBe(start + 14 * hour)
+  expect(Clock.step(tightened, start + 30 * hour).deadline).toBe(tightened.deadline)
+})
+
+it.live("a backoff beyond a local time limit does not dispatch another request", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Limited backoff" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    yield* llm.error(429, { error: { code: "rate_limit_exceeded", message: "Temporarily rate limited." } })
+    yield* llm.text("Unexpected retry")
+    const result = yield* prompt.prompt({
+      sessionID, agent: "build", model: ref, variant: "persistent", parts: [{ type: "text", text: "Check time." }],
+    }).pipe(Effect.timeout("8 seconds"))
+    expect(result.info).toMatchObject({ error: { name: "APIError", data: { statusCode: 429 } } })
+    expect(yield* llm.hits).toHaveLength(1)
+  }), { config: (url) => ({
+    ...limited(url, 5000),
+    retry: {
+      request: { initialDelayMs: 60000, maxDelayMs: 60000, jitterRatio: 0 },
+      rateLimit: { initialDelayMs: 60000, maxDelayMs: 60000, jitterRatio: 0 },
+    },
+  }) }),
+)
+
+it.live("a full fork inherits Persistent but gets its own time limit", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Independent work" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const parts = [{ type: "text" as const, text: "Look at the project." }]
+    yield* llm.error(400, { error: { type: "invalid_request_error", message: "Request rejected." } })
+    yield* prompt.prompt({ sessionID, agent: "build", model: ref, variant: "persistent", parts })
+    const budget = savedBudget(sessionID)
+    expect(budget?.expires_at).toBeGreaterThan(Date.now())
+    const fork = yield* sessions.fork({ sessionID })
+    yield* Effect.addFinalizer(() => prompt.cancel(fork.id))
+    expect(savedBudget(fork.id)).toBeUndefined()
+    yield* llm.text("Done.")
+    const result = yield* prompt.prompt({ sessionID: fork.id, agent: "build", parts })
+    expect(result.info).toMatchObject({ finish: "stop", variant: "persistent" })
+    const next = (yield* llm.hits)[1].body
+    expect(Date.parse(deadlineOf(next))).toBeGreaterThan(budget!.expires_at!)
+    expect(savedBudget(sessionID)).toEqual(budget)
+    expect(savedBudget(fork.id)).toBeUndefined()
+  }), { config: (url) => limited(url, 60000) }),
+)
+
 it.live("Astra renews durable deadlines and only transfers them with committed continuations", () =>
   provideTmpdirServer(
     Effect.fnUntraced(function* () {
@@ -198,7 +459,7 @@ it.live("Astra keeps only the interrupted main turn's deadline and drops it on a
         if (result.info.role !== "assistant") throw new Error("expected an assistant")
         const deadline = deadlineOf((yield* llm.hits).at(-1)!.body)
         expect(savedBudget(sessionID)).toEqual({
-          session_id: sessionID, user_id: result.info.parentID, deadline: Date.parse(deadline),
+          session_id: sessionID, user_id: result.info.parentID, deadline: Date.parse(deadline), expires_at: null,
         })
         expect(previous?.deadline).not.toBe(Date.parse(deadline))
         const frozen = Database.use((db) => db.select().from(Prefix).where(eq(Prefix.session_id, sessionID)).all())
@@ -220,36 +481,19 @@ it.live("Astra restores the deadline in a new process after a hard stop during d
   provideTmpdirServer(
     Effect.fnUntraced(function* ({ dir, llm }) {
       const id = SessionID.descending()
-      const start = (mode: "start" | "resume") => Effect.gen(function* () {
-        const child = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "../fixture/astra-restart.ts"), mode, dir, id], {
-          env: { ...process.env, MIMOCODE_DB: path.join(dir, "astra.db") },
-          stdout: "ignore",
-          stderr: "pipe",
-        })
-        const errors = new Response(child.stderr).text()
-        const stop = Effect.promise(async () => {
-          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
-          await child.exited
-        })
-        yield* Effect.addFinalizer(() => stop)
-        const done = Effect.promise(async () => {
-          const code = await child.exited
-          if (code !== 0) throw new Error(`${mode} exited ${code}: ${await errors}`)
-        })
-        return { stop, done }
-      })
       yield* llm.hang
-      const first = yield* start("start")
+      const first = yield* astraProcess("start", dir, id)
       yield* llm.wait(1).pipe(Effect.raceFirst(first.done), Effect.timeout("30 seconds"))
       yield* first.stop
       yield* llm.text("finished")
-      const resumed = yield* start("resume")
+      const resumed = yield* astraProcess("resume", dir, id)
       yield* resumed.done.pipe(Effect.timeout("30 seconds"))
       const hits = yield* llm.hits
       expect(hits).toHaveLength(2)
       expect(deadlineOf(hits[1].body)).toBe(deadlineOf(hits[0].body))
+      expect(Date.parse(deadlineOf(hits[1].body)) - Date.now()).toBeLessThanOrEqual(3_600_000)
       expect(hits[1].body.reasoning).toMatchObject({ effort: "disabled" })
-    }), { config, git: true },
+    }), { config: (url) => limited(url, 3_600_000), git: true },
   ), 90_000,
 )
 

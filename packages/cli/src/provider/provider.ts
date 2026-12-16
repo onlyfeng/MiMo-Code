@@ -1358,6 +1358,9 @@ const layer: Layer.Layer<
 
         // load plugins first so config() hook runs before reading cfg.provider
         const plugins = yield* plugin.list()
+        const hasClockPlugin = plugins.some((hook) =>
+          hook["chat.headers"] && hook["chat.params"] && hook.tool?.astra_clock_now && hook.tool.astra_clock_sleep,
+        )
 
         // now read config providers - includes any modifications from plugin config() hook
         const configProviders = Object.entries(cfg.provider ?? {})
@@ -1473,7 +1476,9 @@ const layer: Layer.Layer<
               cachePromptTTL: model.cachePromptTTL ?? existingModel?.cachePromptTTL,
               variants: {},
             }
-            parsedModel.variants = ProviderTransform.configuredVariants(parsedModel, model.variants)
+            parsedModel.variants = ProviderTransform.configuredVariants(
+              parsedModel, model.variants, hasClockPlugin && typeof provider.options?.fetch === "function",
+            )
             parsed.models[modelID] = parsedModel
           }
           database[providerID] = parsed
@@ -1643,7 +1648,9 @@ const layer: Layer.Layer<
             )
               delete provider.models[modelID]
 
-            model.variants = ProviderTransform.configuredVariants(model, configProvider?.models?.[modelID]?.variants)
+            model.variants = ProviderTransform.configuredVariants(
+              model, configProvider?.models?.[modelID]?.variants, hasClockPlugin && typeof provider.options.fetch === "function",
+            )
           }
 
           if (Object.keys(provider.models).length === 0) {

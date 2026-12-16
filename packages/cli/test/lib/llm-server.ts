@@ -38,6 +38,7 @@ type Wait = {
 
 type Sse = {
   type: "sse"
+  responses?: boolean
   head: unknown[]
   tail: unknown[]
   wait?: PromiseLike<unknown>
@@ -592,6 +593,7 @@ export function httpError(status: number, body: unknown): Item {
 }
 
 export function raw(input: {
+  responses?: boolean
   chunks?: unknown[]
   head?: unknown[]
   tail?: unknown[]
@@ -602,6 +604,7 @@ export function raw(input: {
 }): Item {
   return {
     type: "sse",
+    responses: input.responses,
     head: input.head ?? input.chunks ?? [],
     tail: input.tail ?? [],
     wait: input.wait,
@@ -714,7 +717,7 @@ export class TestLLMServer extends Context.Service<TestLLMServer, TestLLMServer.
         hits = [...hits, current]
         yield* notify()
         if (next.type !== "sse") return fail(next)
-        if (mode === "responses") return send(responses(next, modelFrom(body)))
+        if (mode === "responses" && !next.responses) return send(responses(next, modelFrom(body)))
         if (next.reset) {
           return yield* reset(next)
         }

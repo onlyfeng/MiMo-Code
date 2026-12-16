@@ -8,6 +8,7 @@ import { useRoute } from "@tui/context/route"
 import { useDialog, type DialogContext } from "../../ui/dialog"
 import type { PromptInfo } from "@tui/component/prompt/history"
 import { strip } from "@tui/component/prompt/part"
+import * as Model from "@tui/util/model"
 
 export function DialogForkFromTimeline(props: { sessionID: string; onMove: (messageID?: string) => void }) {
   const sync = useSync()
@@ -21,18 +22,26 @@ export function DialogForkFromTimeline(props: { sessionID: string; onMove: (mess
 
   const options = createMemo((): DialogSelectOption<string | undefined>[] => {
     const messages = sync.data.message[props.sessionID]?.["main"] ?? []
-    const fullSession = {
-      title: "Full session",
-      value: undefined,
-      onSelect: async (dialog: DialogContext) => {
-        const forked = await sdk.client.session.fork({ sessionID: props.sessionID })
-        route.navigate({
-          sessionID: forked.data!.id,
-          type: "session",
-        })
-        dialog.clear()
-      },
-    } satisfies DialogSelectOption<string | undefined>
+    const last = messages.findLast((message) => message.role === "user")?.model
+    const side = last?.variant === "persistent"
+      ? Model.sideChatVariant(Model.get(sync.data.provider, last.providerID, last.modelID))
+      : undefined
+    const fork = async (dialog: DialogContext, variant?: string) => {
+      const forked = await sdk.client.session.fork({ sessionID: props.sessionID })
+      if (!forked.data) return
+      route.navigate({
+        type: "session",
+        sessionID: forked.data.id,
+        sideChat: last && variant ? { ...last, variant } : undefined,
+      })
+      dialog.clear()
+    }
+    const options: DialogSelectOption<string | undefined>[] = [
+      { title: "Full session", value: undefined, onSelect: (dialog) => fork(dialog) },
+    ]
+    if (side) options.push({
+      title: "Side chat (full session)", footer: side, value: "side-chat", onSelect: (dialog) => fork(dialog, side),
+    })
     const result = [] as DialogSelectOption<string | undefined>[]
     for (const message of messages) {
       if (message.role !== "user") continue
@@ -69,8 +78,8 @@ export function DialogForkFromTimeline(props: { sessionID: string; onMove: (mess
         },
       })
     }
-    return [fullSession, ...result.reverse()]
+    return [...options, ...result.reverse()]
   })
 
-  return <DialogSelect onMove={(option) => props.onMove(option.value)} title="Fork session" options={options()} />
+  return <DialogSelect onMove={(option) => props.onMove(option.value === "side-chat" ? undefined : option.value)} title="Fork session" options={options()} />
 }

@@ -44,6 +44,7 @@ import { runTurn } from "@/actor/turn"
 import { Provider } from "../provider"
 import * as Astra from "../provider/astra"
 import * as AstraClock from "./astra-clock"
+import * as AstraHosted from "./astra-hosted"
 import { ModelID, ProviderID } from "../provider/schema"
 import {
   type Tool as AITool,
@@ -3422,7 +3423,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
     }) {
       if (!model.variant) return undefined
       const full = yield* provider.getModel(model.providerID, model.modelID).pipe(Effect.catchDefect(() => Effect.void))
-      return full?.variants?.[model.variant] ? model.variant : undefined
+      return full && (full.variants?.[model.variant] || Astra.reserved(full, model.variant)) ? model.variant : undefined
     })
 
     // createUserMessage's agent-variant rule: an agent's configured variant
@@ -4853,6 +4854,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
         let textToolCallRetries = 0
         let runFirstUserID: MessageID | undefined
         let astraTime: AstraClock.Turn | undefined
+        let astraReminders: AstraClock.Reminders | undefined
+        let hostedUser: MessageID | undefined
         const cancelEpoch = CancelEpoch.current(sessionID)
         const resolvedAgentID = agentID ?? "main"
         const hintToken: MainHintToken = resolvedAgentID === "main" && turnSource === "user"
@@ -4894,9 +4897,12 @@ End your turn by requesting a necessary clarification or by submitting the finis
           Effect.gen(function* () {
             // Only the owning loop may discard its budget. An engine reload
             // interrupts the fiber without an explicit session stop.
-            if (astraTime) {
+            if (astraTime || hostedUser) {
               const completed = Exit.isSuccess(exit) && exit.value.info.role === "assistant" && !exit.value.info.error
-              if (completed || cancelled || CancelEpoch.current(sessionID) !== cancelEpoch) AstraClock.clear(sessionID)
+              if (completed || cancelled || CancelEpoch.current(sessionID) !== cancelEpoch) {
+                if (astraTime) AstraClock.clear(sessionID)
+                if (hostedUser) AstraHosted.clear(sessionID)
+              }
             }
             const sliceMsgs = yield* MessageV2.filterCompactedEffect(sessionID, {
               contextFrom: session.contextFrom,
@@ -6731,11 +6737,29 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 }
 
                 const primary = resolvedAgentID === "main" && !session.parentID && !forkCtx
-                const persistent = primary && Astra.local(model, lastUser.model.variant)
-                const leaving = astraTime || lastAssistant?.variant === "persistent" || lastUser.model.variant === "persistent"
-                if (primary && !persistent && leaving) AstraClock.clear(sessionID)
-                astraTime = persistent ? AstraClock.advance(sessionID, lastUser.id, astraTime, Date.now()) : undefined
+                const clock = primary ? Astra.selection(model, lastUser.model.variant) : undefined
+                const leaving = astraTime || hostedUser || lastAssistant?.variant === "persistent" || lastUser.model.variant === "persistent"
+                if (primary && leaving) {
+                  if (clock?.mode !== "local") AstraClock.clear(sessionID)
+                  if (clock?.mode !== "hosted") AstraHosted.clear(sessionID)
+                }
+                if (primary && Astra.reserved(model, lastUser.model.variant) && !clock) {
+                  yield* writeModelError({ assistant: handle.message, reason: Astra.unavailable })
+                  return "break" as const
+                }
+                astraTime = clock?.mode === "local"
+                  ? AstraClock.advance(sessionID, lastUser.id, astraTime, Date.now(), clock.duration)
+                  : undefined
                 const timing = astraTime
+                if (!timing) astraReminders = undefined
+                const hosted = clock?.mode === "hosted"
+                  ? AstraHosted.step(sessionID, lastUser.id, hostedUser, handle.message.id, model, msgs)
+                  : undefined
+                hostedUser = hosted ? lastUser.id : undefined
+                if ((timing?.expiresAt != null && timing.now >= timing.expiresAt) || hosted?.expired) {
+                  yield* writeModelError({ assistant: handle.message, reason: hosted ? AstraHosted.expired : AstraClock.expired })
+                  return "break" as const
+                }
                 const turnTools = timing
                   ? yield* AstraClock.tools(timing, awaitNewInput({ sessionID, agentID: resolvedAgentID })).pipe(
                       Effect.provideService(Agent.Service, agents),
@@ -6860,7 +6884,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   yield* sessions.updateMessage(handle.message)
                   yield* bus.publish(Session.Event.Error, { sessionID, error: handle.message.error })
                 })
-                const runStep = (processArgs: LLM.StreamInput, recoveryFloorMessages: ModelMessage[]) =>
+                const runStep = (processArgs: LLM.StreamInput, recoveryFloorMessages: ModelMessage[], added: string[] = []) =>
                   Effect.gen(function* () {
                     if (!isBoundedComputation && cfg.compaction?.auto !== false && processArgs.model.limit.context !== 0) {
                       // Estimate only the tool schemas the request will actually carry.
@@ -6869,11 +6893,12 @@ End your turn by requesting a necessary clarification or by submitting the finis
                       // Counting inactive MCP schemas would false-trip preflight even
                       // though the provider never receives them.
                       const wireTools = LLM.wireTools(processArgs, cfg.websearch)
-                      const messages = LLM.appendTurnContext(
+                      const contextual = LLM.appendTurnContext(
                         processArgs.messages,
                         processArgs.user,
                         processArgs.mergeTurnContextIntoLastUser,
                       )
+                      const messages = hosted ? [...contextual, ...hosted.estimate] : contextual
                       const descriptors = yield* Effect.tryPromise(() =>
                         LLM.materializeWireToolDescriptors(wireTools),
                       ).pipe(Effect.catch(() => Effect.succeed(undefined)))
@@ -6900,7 +6925,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                                     added: [
                                       measured.tail.map((message) => message.parts),
                                       LLM.turnContextMessages(processArgs.user),
-                                      ...(timing ? [AstraClock.reminder(timing)] : []),
+                                      ...added,
                                       ...(isLastStep ? [MAX_STEPS] : []),
                                     ],
                                   },
@@ -7038,7 +7063,6 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   })
 
                 const dispatchSyntheticMessages: ModelMessage[] = []
-                if (timing) dispatchSyntheticMessages.push({ role: "system", content: AstraClock.reminder(timing) })
                 if (isLastStep) dispatchSyntheticMessages.push({ role: "user", content: MAX_STEPS })
 
                 // Full-context actors use the frozen parent request prefix resolved above.
@@ -7421,6 +7445,10 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 })
                 const prebuiltSystem = resolvedPrefix.prefix.system
                 const modelMsgs = resolvedPrefix.prefix.inheritedMessages
+                const reminders = timing
+                  ? AstraClock.reminders(modelMsgs, timing, JSON.stringify([model.providerID, model.id, model.api]), astraReminders)
+                  : undefined
+                astraReminders = reminders?.state
                 lastSystemPrompt = prebuiltSystem
                 const processArgs = {
                   user: lastUser,
@@ -7430,11 +7458,13 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   parentSessionID: session.parentID,
                   system: [],
                   prebuiltSystem,
-                  messages: [...modelMsgs, ...dispatchSyntheticMessages],
+                  messages: [...(reminders?.messages ?? modelMsgs), ...dispatchSyntheticMessages],
                   mergeTurnContextIntoLastUser: true,
                   tools,
                   activeTools: [...activeTools, ...resolvedTools.turnToolIDs],
-                  astraPersistent: persistent,
+                  astraPersistent: clock?.mode,
+                  astraExpiresAt: timing?.expiresAt ?? hosted?.cutoff,
+                  astraHosted: hosted,
                   model,
                   toolChoice: isLastStep ? ("none" as const) : format.type === "json_schema" ? ("required" as const) : undefined,
                   agentID: lastUser.agentID,
@@ -7481,8 +7511,10 @@ End your turn by requesting a necessary clarification or by submitting the finis
 
                 const stepEffect = runStep(processArgs, [
                   ...resolvedPrefix.prefix.currentTurnMessages,
+                  ...(timing ? [{ role: "system" as const, content: AstraClock.reminder(timing) }] : []),
+                  ...(hosted?.floor ?? []),
                   ...dispatchSyntheticMessages,
-                ])
+                ], reminders?.added ?? hosted?.added)
 
                 yield* recordDelivery(handle.message.id, msgs)
                 const result = yield* stepEffect.pipe(

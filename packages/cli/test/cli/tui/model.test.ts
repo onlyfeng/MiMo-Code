@@ -9,6 +9,15 @@ import {
 } from "../../../src/cli/cmd/tui/util/model"
 import * as Models from "../../../src/cli/cmd/tui/util/model"
 
+test("Astra side chats choose an available fixed effort on the actual API model", () => {
+  const api = { id: "openai/gpt-6.3-astra-fast", npm: "@ai-sdk/openai", url: "https://gateway.example/v1" }
+  const variants = { medium: { reasoningEffort: "medium" }, low: { reasoningEffort: "low" } }
+  expect(Models.sideChatVariant({ api, variants })).toBe("medium")
+  expect(Models.sideChatVariant({ api, variants: { low: variants.low } })).toBe("low")
+  expect(Models.sideChatVariant({ api, variants: { persistent: { astraClock: "hosted" } } })).toBeUndefined()
+  expect(Models.sideChatVariant({ api: { ...api, id: "other" }, variants })).toBeUndefined()
+})
+
 const providers = [
   {
     id: "openai",

@@ -10,6 +10,8 @@ import { Plugin } from "@/plugin"
 import { Snapshot } from "@/snapshot"
 import { SnapshotWritten } from "@/snapshot/written"
 import * as Session from "./session"
+import * as AstraHosted from "./astra-hosted"
+import * as AstraClock from "./astra-clock"
 import { classifyAssistantStep, isStreamIncomplete, isTerminalFinish } from "./classify"
 import { LLM } from "./llm"
 import { MessageV2 } from "./message-v2"
@@ -831,6 +833,12 @@ export const layer: Layer.Layer<
                 messageID: ctx.assistantMessage.parentID,
               })
               .pipe(Effect.ignore, Effect.forkIn(scope))
+            if (value.rawFinishReason === "reasoning_deadline_exceeded" && ctx.assistantMessage.variant === "persistent") {
+              // This is a terminal provider finish, not a broken stream.
+              // Keep the partial text and the provider's usage accounting.
+              yield* halt(new MessageV2.ModelError({ message: AstraHosted.expired }))
+              return
+            }
             if (
               !ctx.assistantMessage.summary &&
               ctx.compactsOnUsage !== false &&
@@ -1010,13 +1018,20 @@ export const layer: Layer.Layer<
         // Explain a route mismatch only after the retry decision. Keep the original
         // response and the selected variant so a later turn can use the same route.
         if (
-          stream?.astraPersistent &&
+          stream?.astraPersistent === "local" &&
           MessageV2.APIError.isInstance(error) &&
           error.data.statusCode === 400 &&
           /\bunsupported reasoning effort\s*:?\s*["']?disabled\b/i.test(error.data.message)
         ) {
           error.data.message +=
             '\nAstra Persistent requires a Responses route that accepts reasoning.effort="disabled". Check the gateway route or choose a fixed effort in /variants.'
+        }
+        if (stream?.astraHosted && MessageV2.APIError.isInstance(error) && error.data.statusCode === 400 &&
+          /reasoning_deadline_exceeded|(?:reasoning |persistent )?deadline (?:has )?(?:expired|exceeded|passed)/i.test(
+            error.data.responseBody ?? error.data.message,
+          )) {
+          stream.astraHosted.markExpired()
+          error.data.message += "\nAstra hosted Persistent expired. Start a new turn with the saved tool results."
         }
         ctx.assistantMessage.error = error
         yield* bus.publish(Session.Event.Error, {
@@ -1209,7 +1224,7 @@ export const layer: Layer.Layer<
                 parse,
                 phase: "stream",
                 budget: (decision) => SessionRetry.budgetFor(retryConfig, decision),
-                cap: systemAgent ? SessionRetry.boundForSystemAgent : undefined,
+                cap: AstraClock.retryCap(streamInput.astraExpiresAt, systemAgent ? SessionRetry.boundForSystemAgent : undefined),
                 jitterRatio: retryConfig.jitterRatio,
                 replaySafe: () => ctx.retrySafe,
                 silentRetry: (error) => isMain && SessionRetry.isGptServerOverloadedError(error),

@@ -4,8 +4,10 @@ import { bindHostError, inheritHostError } from "@/error/host-registry"
 import path from "path"
 import { Provider, ProviderError } from "@/provider"
 import { openCodeGoSessionHeaders } from "@/provider/opencode-go"
-import { isAstra63, prefersDeveloperPrefix } from "@/provider/openai-responses"
+import { prefersDeveloperPrefix } from "@/provider/openai-responses"
 import * as Astra from "@/provider/astra"
+import * as AstraClock from "./astra-clock"
+import * as AstraHosted from "./astra-hosted"
 import { Log } from "@/util"
 import { errorMessage } from "@/util/error"
 import { Context, Duration, Effect, Layer, Record, Cause } from "effect"
@@ -25,6 +27,7 @@ import { PermissionID } from "@/permission/schema"
 import { Bus } from "@/bus"
 import { Wildcard, ToolCompat } from "@/util"
 import { asSchema } from "@ai-sdk/provider-utils"
+import type { LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import { SessionID } from "@/session/schema"
 import * as Session from "@/session/session"
 import { migrateProjectMemory } from "./checkpoint-paths"
@@ -223,8 +226,11 @@ export type StreamInput = {
   compactContext?: boolean
   messages: ModelMessage[]
   small?: boolean
-  /** Set only for a live step with a local deadline and its request-scoped clock tools. */
-  astraPersistent?: boolean
+  /** Set only for the owning main turn and its live candidates. */
+  astraPersistent?: "local" | "hosted" | "plugin"
+  astraExpiresAt?: number
+  astraHosted?: AstraHosted.Step
+  astraDraw?: ReturnType<AstraHosted.Step["draw"]>
   tools: Record<string, Tool>
   activeTools?: string[]
   retries?: number
@@ -477,24 +483,19 @@ const live: Layer.Layer<
         }))
 
       const selected = input.user.model.variant
-      if (
-        selected === "persistent" &&
-        isAstra63(input.model.api.id) &&
-        !input.model.variants?.persistent &&
-        !input.small &&
-        !input.ephemeral
-      ) {
-        return yield* Effect.fail(new MessageV2.ModelError({
-          message: 'Astra Persistent requires @ai-sdk/openai Responses, reasoning and tools. Set variants.persistent.astraClock to "local" to enable it.',
-        }))
+      const reserved = Astra.reserved(input.model, selected)
+      const clock = Astra.selection(input.model, selected)
+      const persistent = !input.small && !input.ephemeral ? input.astraPersistent : undefined
+      if ((reserved && !clock && !input.small && !input.ephemeral) ||
+        (persistent && (persistent !== clock?.mode || !language.provider.endsWith(".responses") ||
+          (persistent === "hosted" && !input.astraHosted)))) {
+        return yield* Effect.fail(new MessageV2.ModelError({ message: Astra.unavailable }))
       }
-      const localClock = Astra.local(input.model, selected)
-      const persistent = localClock && input.astraPersistent && !input.small && !input.ephemeral
-      if (persistent && !language.provider.endsWith(".responses")) {
-        return yield* Effect.fail(new MessageV2.ModelError({ message: "Astra local Persistent requires OpenAI Responses" }))
+      if (input.astraExpiresAt != null && Date.now() >= input.astraExpiresAt) {
+        return yield* Effect.fail(new MessageV2.ModelError({ message: input.astraHosted ? AstraHosted.expired : AstraClock.expired }))
       }
       const variant =
-        !input.small && (!localClock || persistent) && selected
+        !input.small && (!reserved || persistent) && selected
           ? input.model.variants?.[selected] ?? {}
           : {}
       const base = input.small
@@ -512,9 +513,9 @@ const live: Layer.Layer<
       )
       if (persistent) {
         delete options.astraClock
+        delete options.astraMaxDurationMs
         delete options.reasoningEffortUpdate
-        // The SDK drops disabled. The request-scoped adapter applies it after encoding.
-        delete options.reasoningEffort
+        if (persistent !== "plugin") delete options.reasoningEffort
       }
       const isWorkflow = language instanceof GitLabWorkflowLanguageModel
       // Workflow connectors mutate shared session/tool-executor state and may
@@ -609,6 +610,17 @@ const live: Layer.Layer<
         },
       )
 
+      if (persistent && wireOptions.systemMessageMode !== "developer") {
+        return yield* Effect.fail(new MessageV2.ModelError({ message: Astra.unavailable }))
+      }
+      if (persistent === "plugin" && (!(Astra.pluginHeader in headers) || !headers[Astra.pluginHeader])) {
+        return yield* Effect.fail(new MessageV2.ModelError({ message: Astra.unavailable }))
+      }
+      if (reserved && persistent !== "plugin" && Astra.pluginHeader in headers) delete headers[Astra.pluginHeader]
+      if (persistent === "hosted") {
+        // Store-free conversion must happen before the SDK serializes items.
+        wireOptions = { ...wireOptions, store: false, previousResponseId: undefined, conversation: undefined, truncation: undefined }
+      }
       const resolvedTools = resolveTools(input)
       const requestedActiveTools = new Set(input.activeTools ?? Object.keys(input.tools))
       // DC-WEBSEARCH-001: provider-native search replaces the client websearch
@@ -877,8 +889,11 @@ const live: Layer.Layer<
               }, async () => {
                 const forwardRaw = params.includeRawChunks === true
                 params.includeRawChunks = true
+                const hosted = (input.astraDraw ?? input.astraHosted?.draw(false))?.attempt()
                 const result = await Promise.resolve().then(() =>
-                  persistent ? Astra.dispatch(input.model.api.id, doStream) : doStream(),
+                  persistent === "local" || persistent === "hosted"
+                    ? Astra.dispatch(input.model.api.id, doStream, hosted?.request)
+                    : doStream(),
                 ).catch((error: unknown) => {
                   bindHostError(error, { providerID: input.model.providerID })
                   throw error
@@ -886,6 +901,9 @@ const live: Layer.Layer<
                 const reader = result.stream.getReader()
                 let cancelled = false
                 let pendingRaw: { frame: object; message: string } | undefined
+                // A hosted route must confirm its deadline and finish the
+                // response before a client function can have side effects.
+                const held: LanguageModelV3StreamPart[] = []
                 const stream: typeof result.stream = new ReadableStream({
                   async pull(controller) {
                     try {
@@ -900,6 +918,7 @@ const live: Layer.Layer<
                         }
                         if (next.value.type === "raw") {
                           const value = next.value.rawValue
+                          hosted?.capture(value)
                           pendingRaw = value !== null && typeof value === "object" && !Array.isArray(value) &&
                             "error" in value && value.error !== null && typeof value.error === "object" &&
                             "message" in value.error && typeof value.error.message === "string"
@@ -917,6 +936,16 @@ const live: Layer.Layer<
                             : bindHostError(next.value.error, { providerID: input.model.providerID })
                           controller.enqueue({ ...next.value, error })
                           return
+                        }
+                        if (hosted && next.value.type === "finish") {
+                          if (!hosted.complete()) throw new MessageV2.ModelError({
+                            message: "Astra hosted Persistent did not receive a complete Responses stream.",
+                          })
+                          if (!hosted.exceeded()) for (const part of held) controller.enqueue(part)
+                          held.length = 0
+                        } else if (hosted && (held.length || next.value.type === "tool-call" || next.value.type === "tool-input-start")) {
+                          held.push(next.value)
+                          continue
                         }
                         controller.enqueue(next.value)
                         return
@@ -1126,8 +1155,8 @@ const live: Layer.Layer<
                   budget.maxDelayMs,
                 )
                 if (
-                  budget.maxElapsedMs > 0 &&
-                  (elapsed >= budget.maxElapsedMs || wait >= budget.maxElapsedMs - elapsed)
+                  (input.astraExpiresAt != null && Date.now() + wait >= input.astraExpiresAt) ||
+                  (budget.maxElapsedMs > 0 && (elapsed >= budget.maxElapsedMs || wait >= budget.maxElapsedMs - elapsed))
                 )
                   return Stream.failCause(primaryCause)
                 return Stream.unwrap(

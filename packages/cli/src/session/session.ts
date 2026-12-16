@@ -14,7 +14,7 @@ import { InstallationVersion } from "../installation/version"
 import { Database, NotFoundError, eq, and, gte, isNull, desc, like, inArray, lt, sql } from "../storage"
 import { SyncEvent } from "../sync"
 import type { SQL } from "../storage"
-import { PartTable, SessionTable, MessageTable, SessionAstraBudgetTable } from "./session.sql"
+import { PartTable, SessionTable, MessageTable, SessionAstraBudgetTable, SessionAstraResponseTable } from "./session.sql"
 import { InboxTable } from "../inbox/inbox.sql"
 import { monotonicFactory } from "ulid"
 import { ExecutionOwnership } from "./execution-ownership"
@@ -1384,13 +1384,12 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
               (parsed.message.agentID ?? "main") === "main" &&
               parsed.message.model.variant === "persistent"
             ) {
-              tx.update(SessionAstraBudgetTable)
-                .set({ user_id: parsed.message.id })
-                .where(and(
-                  eq(SessionAstraBudgetTable.session_id, parsed.message.sessionID),
-                  eq(SessionAstraBudgetTable.user_id, input.continueAstraBudgetFrom),
-                ))
-                .run()
+              for (const table of [SessionAstraBudgetTable, SessionAstraResponseTable]) {
+                tx.update(table)
+                  .set({ user_id: parsed.message.id })
+                  .where(and(eq(table.session_id, parsed.message.sessionID), eq(table.user_id, input.continueAstraBudgetFrom)))
+                  .run()
+              }
             }
             return true
           },

@@ -129,8 +129,25 @@ export const SessionAstraBudgetTable = sqliteTable(
       .notNull()
       .references(() => MessageTable.id, { onDelete: "cascade" }),
     deadline: integer().notNull(),
+    expires_at: integer(),
   },
   (table) => [index("session_astra_budget_user_idx").on(table.user_id)],
+)
+
+// Raw Responses output is scoped to the live hosted turn. It never enters
+// the visible transcript, a session fork, or an Actor prompt snapshot.
+export const SessionAstraResponseTable = sqliteTable(
+  "session_astra_response",
+  {
+    message_id: text().$type<MessageID>().primaryKey().references(() => MessageTable.id, { onDelete: "cascade" }),
+    session_id: text().$type<SessionID>().notNull().references(() => SessionTable.id, { onDelete: "cascade" }),
+    user_id: text().$type<MessageID>().notNull().references(() => MessageTable.id, { onDelete: "cascade" }),
+    route: text().notNull(),
+    output: text({ mode: "json" }).$type<Record<string, unknown>[]>().notNull(),
+    switched: integer({ mode: "boolean" }).notNull(),
+    expired: integer({ mode: "boolean" }).notNull(),
+  },
+  (table) => [index("session_astra_response_turn_idx").on(table.session_id, table.user_id)],
 )
 
 export const PartTable = sqliteTable(

@@ -60,7 +60,7 @@ function model(id: string) {
     limit: { context: 100000, output: 10000 },
     cost: { input: 0, output: 0 },
     options: {},
-    variants: { low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" } },
+    variants: { low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" }, persistent: { astraClock: "local" } },
   }
 }
 
@@ -272,6 +272,25 @@ describe("resuming a session's variant (FC-030)", () => {
   afterEach(async () => {
     await fs.rm(MODEL_FILE, { force: true })
   })
+
+  test("a side chat starts on a fixed effort without changing the saved Persistent preference", async () => {
+    await saveChoice({ "test/other-model": "persistent" })
+    const model = { ...RESUMED, variant: "persistent" }
+    const h = await mountAfterLoad([{ model }], [{ agent: "plan", model }])
+    try {
+      await wait(() => resumed(h))
+      expect(h.local.model.variant.current()).toBe("persistent")
+      h.route.navigate({ type: "session", sessionID: OTHER, sideChat: { ...RESUMED, variant: "low" } })
+      await wait(() => h.local.agent.current()?.name === "plan")
+      expect(h.local.model.variant.current()).toBe("low")
+      await unchanged({ "test/other-model": "persistent" })
+      h.route.navigate({ type: "session", sessionID: SESSION })
+      await wait(() => h.local.agent.current()?.name === "build")
+      expect(h.local.model.variant.current()).toBe("persistent")
+    } finally {
+      h.destroy()
+    }
+  }, 20000)
 
   test("a last message without a variant keeps the saved choice", async () => {
     await saveChoice({ "test/other-model": "high" })

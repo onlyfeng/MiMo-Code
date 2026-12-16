@@ -714,7 +714,12 @@ export function Prompt(props: PromptProps) {
         if (!args.agent) local.agent.set(msg.agent)
         if (msg.model) {
           local.model.set(msg.model)
-          local.model.variant.resume(msg.model)
+          const side = route.data.type === "session" && route.data.sessionID === sessionID ? route.data.sideChat : undefined
+          local.model.variant.resume(
+            side && msg.model.variant === "persistent" && side.modelID === msg.model.modelID && side.providerID === msg.model.providerID
+              ? side
+              : msg.model,
+          )
         }
       }
     }
@@ -1275,6 +1280,12 @@ export function Prompt(props: PromptProps) {
       ? command.slashes().find((s) => s.display === inputText.trim())
       : undefined
     const serverSlash = resolvePromptCommand(inputText, sync.data.command, t, pickedSkill)
+
+    if (store.mode !== "shell" && !clientSlash && !inputText.startsWith("/btw ") &&
+      local.model.variant.selected() === "persistent" && !variant) {
+      toast.show({ message: "Persistent is unavailable for this model. Choose a current variant in /variants.", variant: "error" })
+      return false
+    }
 
     if (store.mode === "shell") {
       void sdk.client.session.shell({

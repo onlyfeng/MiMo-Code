@@ -9,6 +9,7 @@ import type { Provider } from "@/provider"
 import type { Agent } from "@/agent/agent"
 import { MessageV2 } from "./message-v2"
 import * as SessionRetry from "./retry"
+import * as AstraClock from "./astra-clock"
 import { createTextNgramMonitor, isTextNgramRepeat, textNgramRepeat } from "./prompt/text-ngram-detection"
 import type { Permission } from "@/permission"
 import { Log } from "@/util"
@@ -39,6 +40,7 @@ export function shouldRunMaxModeStep(input: {
 
 /** One candidate's collected output from a propose-only stream. */
 export type Candidate = {
+  astraDraw?: LLM.StreamInput["astraDraw"]
   index: number
   reasoning: string
   reasoningMetadata?: Record<string, any>
@@ -64,7 +66,9 @@ export type MaxStepInput = {
   model: Provider.Model
   sessionID: string
   parentSessionID?: string
-  astraPersistent?: boolean
+  astraPersistent?: LLM.StreamInput["astraPersistent"]
+  astraExpiresAt?: number
+  astraHosted?: LLM.StreamInput["astraHosted"]
   permission?: Permission.Ruleset
   /** Custom system additions (same array passed to handle.process). */
   system: string[]
@@ -101,6 +105,7 @@ function retryPolicy(input: MaxStepInput, scope: "max-candidate" | "max-judge", 
     phase: "stream",
     scope,
     budget: (decision) => SessionRetry.budgetFor(retryConfig, decision),
+    cap: AstraClock.retryCap(input.astraExpiresAt),
     jitterRatio: retryConfig.jitterRatio,
     parse: (error) => MessageV2.fromLiveError(error, { providerID: input.model.providerID, aborted: aborted(), allow404Retry: ProviderError.allowsModelNotFoundRetry(input.model) }),
     set: (info) =>
@@ -148,6 +153,7 @@ export const runCandidate = (input: MaxStepInput, index: number): Effect.Effect<
     // so partial reasoning/text/toolCalls from a failed attempt must not carry
     // over into the retry.
     const candidate: Candidate = {
+      ...(input.astraHosted && { astraDraw: input.astraHosted.draw(true) }),
       index,
       reasoning: "",
       text: "",
@@ -164,6 +170,9 @@ export const runCandidate = (input: MaxStepInput, index: number): Effect.Effect<
     const stream = input.llm.stream({
       user: input.user,
       astraPersistent: input.astraPersistent,
+      astraHosted: input.astraHosted,
+      astraDraw: candidate.astraDraw,
+      astraExpiresAt: input.astraExpiresAt,
       sessionID: input.sessionID,
       parentSessionID: input.parentSessionID,
       model: input.model,
@@ -340,6 +349,7 @@ export const judge = (input: MaxStepInput, candidates: Candidate[]): Effect.Effe
       agentID: input.agentID,
       quietRetryDiagnostics: true,
       retryScope: "max-judge",
+      astraExpiresAt: input.astraExpiresAt,
     })
 
     yield* Stream.runForEach(stream, (event: LLM.Event) => {
@@ -409,6 +419,8 @@ export const runMaxStep = (input: MaxStepInput): Effect.Effect<SessionProcessor.
       return yield* input.handle.process({
         user: input.user,
         astraPersistent: input.astraPersistent,
+        astraHosted: input.astraHosted,
+        astraExpiresAt: input.astraExpiresAt,
         agent: input.agent,
         permission: input.permission,
         sessionID: input.sessionID,
@@ -426,6 +438,7 @@ export const runMaxStep = (input: MaxStepInput): Effect.Effect<SessionProcessor.
     yield* setStatus(`judging ${survivors.length} candidates`)
     const { pick, usage: judgeUsage } = yield* judge(input, survivors)
     const winner = survivors[pick]
+    winner.astraDraw?.commit()
     log.info("max step", {
       candidates: n,
       survivors: survivors.length,

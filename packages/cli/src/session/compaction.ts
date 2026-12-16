@@ -916,11 +916,11 @@ export const layer: Layer.Layer<
             { enabled: true },
           )).enabled
         ) {
-          // The boundary carries only provider/model IDs. Keep the local clock
+          // The boundary carries only provider/model IDs. Keep the selected clock
           // on the resumed main turn without enabling it on the summary call.
           const persistent =
             !parentSession.parentID && (input.agentID ?? "main") === "main" &&
-            sameModelAsRequest && Astra.local(parentModel, requestUser.info.model.variant)
+            sameModelAsRequest && Astra.selection(parentModel, requestUser.info.model.variant)
           const continueMsg: MessageV2.User = {
             id: MessageID.ascending(),
             role: "user",

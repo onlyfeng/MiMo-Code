@@ -1,0 +1,359 @@
+import { expect } from "bun:test"
+import { Effect, Fiber, Layer } from "effect"
+import z from "zod"
+import { AppLayer } from "../../src/effect/app-runtime"
+import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
+import { Provider } from "../../src/provider"
+import { ModelID, ProviderID } from "../../src/provider/schema"
+import { Session } from "../../src/session"
+import { SessionCompaction } from "../../src/session/compaction"
+import { SessionModelSelection } from "../../src/session/model-selection"
+import { SessionPrompt } from "../../src/session/prompt"
+import { SessionID } from "../../src/session/schema"
+import { SessionAstraResponseTable as Responses } from "../../src/session/session.sql"
+import { Database, eq } from "../../src/storage"
+import { prepareWebModel } from "../../src/tool/web-model"
+import { provideTmpdirServer } from "../fixture/fixture"
+import { astraProcess } from "../fixture/astra-process"
+import { testEffect } from "../lib/effect"
+import { raw, TestLLMServer } from "../lib/llm-server"
+
+const it = testEffect(Layer.mergeAll(AppLayer, CrossSpawnSpawner.defaultLayer, TestLLMServer.layer))
+const ref = { providerID: ProviderID.make("test"), modelID: ModelID.make("alias") }
+const apiID = "gpt-6.3-astra"
+const config = (url: string) => ({
+  enabled_providers: ["test"],
+  checkpoint: { thresholds: [] },
+  permission: { "*": "allow" as const },
+  provider: {
+    test: {
+      npm: "@ai-sdk/openai",
+      options: { apiKey: "test-key", baseURL: url },
+      models: {
+        alias: {
+          id: apiID,
+          limit: { context: 272000, output: 16000 },
+          options: { store: true, truncation: "auto", reasoningEffort: "high" },
+          variants: { persistent: { astraClock: "hosted" } },
+        },
+      },
+    },
+  },
+})
+const base = {
+  agent: "build", model: ref, variant: "persistent", harness: "default" as const,
+  parts: [{ type: "text" as const, text: "Check the project." }],
+}
+const items = z.array(z.record(z.string(), z.unknown()))
+const persistent = { experimental: { persistent: { deadline: "24h" } } }
+const clock = { type: "clock" }
+const update = { type: "configuration_update", reasoning: persistent, tools: { add: [{ definition: clock }] } }
+const deadline = (delta = 86400000) => ({
+  type: "reasoning_deadline", id: "rd_test", deadline: new Date(Date.now() + delta).toISOString(), reason: "activated",
+})
+const timing = () => [
+  deadline(),
+  { type: "current_time_reminder", id: "ctr_test", current_time: new Date().toISOString() },
+  { type: "clock_call", id: "cc_test", call_id: "clock_test" },
+  { type: "clock_call_output", id: "cco_test", call_id: "clock_test", output: new Date().toISOString() },
+]
+const call = (id: string) => ({
+  type: "function_call", id: "fc_" + id, call_id: id, name: "glob", arguments: '{"pattern":"*.txt"}', status: "completed",
+})
+const message = (text: string, phase = "final_answer") => ({
+  type: "message", id: "msg_" + phase, role: "assistant", status: "completed", phase,
+  content: [{ type: "output_text", text, annotations: [] }],
+})
+
+// Send real, unprojected SSE items through the pinned Responses SDK.
+function response(output: Record<string, unknown>[], options: { exceeded?: boolean; omitOutput?: boolean; wait?: Promise<void> } = {}) {
+  const chunks: unknown[] = []
+  const emit = (type: string, fields: Record<string, unknown>) =>
+    chunks.push({ type, sequence_number: chunks.length + 1, ...fields })
+  emit("response.created", { response: { id: "resp_test", model: apiID, created_at: Date.now() / 1000 } })
+  for (const [output_index, item] of output.entries()) {
+    const part = { output_index, item_id: item.id }
+    const start = item.type === "function_call" ? { ...item, status: "in_progress", arguments: "" } : item
+    emit("response.output_item.added", { output_index, item: start })
+    if (item.type === "message") {
+      emit("response.output_text.delta", { ...part, delta: items.parse(item.content)[0].text, logprobs: null })
+    }
+    if (item.type === "function_call") {
+      emit("response.function_call_arguments.delta", { ...part, delta: item.arguments })
+      emit("response.function_call_arguments.done", { ...part, arguments: item.arguments })
+    }
+    emit("response.output_item.done", { output_index, item })
+  }
+  emit(options.exceeded ? "response.incomplete" : "response.completed", {
+    response: {
+      output: options.omitOutput ? undefined : output,
+      incomplete_details: options.exceeded ? { reason: "reasoning_deadline_exceeded" } : null,
+      usage: { input_tokens: 100, output_tokens: 12 },
+    },
+  })
+  return raw({ responses: true, head: chunks.slice(0, 1), tail: chunks.slice(1), wait: options.wait })
+}
+
+function wire(body: Record<string, unknown>, switched: boolean) {
+  const input = items.parse(body.input)
+  expect(body.store).toBe(false)
+  expect(body.include).toContain("reasoning.encrypted_content")
+  expect(body.truncation).toBeUndefined()
+  expect(body.previous_response_id).toBeUndefined()
+  expect(body.reasoning).not.toHaveProperty("effort")
+  expect(JSON.stringify(body)).not.toContain("<persistent_mode>")
+  expect(JSON.stringify(body.tools)).not.toContain("clock_sleep")
+  expect(JSON.stringify(body.tools)).not.toContain("clock_curr_time")
+  const updates = input.filter((item) => item.type === "configuration_update")
+  const clocks = items.parse(body.tools).filter((item) => item.type === "clock")
+  expect(updates).toEqual(switched ? [update] : [])
+  expect(clocks).toEqual(switched ? [] : [clock])
+  if (switched) {
+    expect(body.reasoning).not.toHaveProperty("experimental")
+    expect(input[input.indexOf(updates[0]) + 1].role).toBe("user")
+  } else expect(body.reasoning).toMatchObject(persistent)
+  return input
+}
+
+for (const switched of [false, true]) {
+  it.live(`hosted Astra preserves ordered output and client results across two tools (switch=${switched})`, () =>
+    provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const sessionID = (yield* sessions.create({ title: "Hosted reasoning" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      if (switched) {
+        yield* llm.text("prior reply")
+        yield* prompt.prompt({ ...base, sessionID, variant: "high" })
+      }
+      const first = [
+        ...timing(),
+        { type: "reasoning", id: "rs_test", encrypted_content: "test-encrypted", summary: [] },
+        message("Looking up files.", "commentary"), call("one"),
+      ]
+      const second = [{ ...timing()[1], id: "ctr_second" }, call("two")]
+      yield* llm.push(response(first), response(second, { omitOutput: true }), response([message("Finished.")]))
+      const result = yield* prompt.prompt({ ...base, sessionID })
+      expect(result.info).toMatchObject({ role: "assistant", finish: "stop" })
+      const hits = (yield* llm.hits).slice(switched ? 1 : 0)
+      expect(hits).toHaveLength(3)
+      const [a, b, c] = hits.map(({ body }) => wire(body, switched))
+      expect(b.slice(0, -1)).toEqual([...a, ...first])
+      expect(b.at(-1)).toMatchObject({ type: "function_call_output", call_id: "one" })
+      expect(c.slice(0, -1)).toEqual([...b, ...second])
+      expect(c.at(-1)).toMatchObject({ type: "function_call_output", call_id: "two" })
+      const parts = (yield* sessions.messages({ sessionID })).flatMap((msg) => msg.parts)
+      expect(parts.filter((part) => part.type === "tool").map((part) => part.tool)).toEqual(["glob", "glob"])
+      expect(JSON.stringify(parts)).not.toContain("rd_test")
+      expect(Database.use((db) => db.select().from(Responses).where(eq(Responses.session_id, sessionID)).all())).toEqual([])
+
+      yield* llm.text("ordinary reply")
+      yield* prompt.prompt({ ...base, sessionID, variant: "max" })
+      const ordinary = (yield* llm.hits).at(-1)!.body
+      expect(ordinary.reasoning).toMatchObject({ effort: "max" })
+      expect(JSON.stringify(ordinary)).not.toContain("reasoning_deadline")
+      expect(ordinary.tools).not.toContainEqual(clock)
+      yield* llm.push(response([deadline(), message("New task.")]))
+      yield* prompt.prompt({ ...base, sessionID })
+      wire((yield* llm.hits).at(-1)!.body, true)
+    }), { config }),
+  )
+}
+
+it.live("hosted Astra is unavailable to actors and web helpers", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* () {
+    const provider = yield* Provider.Service
+    const model = yield* provider.getModel(ref.providerID, ref.modelID)
+    expect(model.variants?.persistent).toMatchObject({ astraClock: "hosted" })
+    expect(SessionModelSelection.actorVariants(model)).not.toContain("persistent")
+    expect(yield* prepareWebModel(provider, { ...ref, variant: "persistent" }, "test-session", () => true)).toBeUndefined()
+  }), { config }),
+)
+
+it.live("hosted Astra replays the saved tool result and cutoff after a hard process stop", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ dir, llm }) {
+    const sessionID = SessionID.descending()
+    const output = [...timing(), call("once")]
+    yield* llm.push(response(output))
+    yield* llm.hang
+    const first = yield* astraProcess("start", dir, sessionID)
+    yield* llm.wait(2).pipe(Effect.raceFirst(first.done), Effect.timeout("30 seconds"))
+    yield* first.stop
+    yield* llm.push(response([message("Recovered.")]))
+    const resumed = yield* astraProcess("resume", dir, sessionID)
+    yield* resumed.done.pipe(Effect.timeout("30 seconds"))
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(3)
+    const before = wire(hits[1].body, false)
+    const after = wire(hits[2].body, false)
+    expect(after.filter((item) => item.call_id === "once")).toEqual(before.filter((item) => item.call_id === "once"))
+    expect(after.filter((item) => item.call_id === "once")).toHaveLength(2)
+    expect(after.slice(-output.length - 1, -1)).toEqual(output)
+  }), { config, git: true }), 90_000,
+)
+
+it.live("MaxMode replays only the winning hosted clock and never gives it to the judge", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const sessionID = (yield* sessions.create({ title: "Ensemble" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const choices = ["a", "b"].map((id) => [{ ...deadline(), id: "rd_" + id }, call(id)] as const)
+    yield* llm.push(response([...choices[0]]), response([...choices[1]]))
+    yield* llm.text("1")
+    yield* llm.push(response([message("Done A.")]), response([message("Done B.")]))
+    yield* llm.text("0")
+    const result = yield* prompt.prompt({ ...base, sessionID, agent: "max" })
+    expect(result.info).toMatchObject({ finish: "stop" })
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(6)
+    const tools = (yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).filter((part) => part.type === "tool")
+    expect(tools).toHaveLength(1)
+    const winner = choices.find((choice) => choice[1].call_id === tools[0].callID)
+    expect(winner).toBeDefined()
+    for (const i of [3, 4]) {
+      const replay = wire(hits[i].body, false)
+      expect(replay.filter((item) => item.type === "reasoning_deadline" || item.type === "function_call")).toEqual([...winner!])
+    }
+    for (const i of [2, 5]) {
+      expect(hits[i].body.tools ?? []).not.toContainEqual(clock)
+      expect(hits[i].body.reasoning).not.toHaveProperty("experimental")
+      expect(JSON.stringify(hits[i].body.input)).not.toContain("reasoning_deadline")
+    }
+  }), { config: (url) => ({ ...config(url), experimental: { maxMode: { candidates: 2 } } }) }),
+)
+
+for (const scenario of ["deadline", "deadline-with-text", "late-tool", "missing", "changed"] as const) {
+  it.live(`hosted Astra halts on ${scenario} and never repeats a completed tool`, () =>
+    provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const sessionID = (yield* sessions.create({ title: "Unusable response" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      const tool = scenario === "late-tool" || scenario === "changed"
+      if (tool) yield* llm.push(response([deadline(), call("saved")]))
+      if (scenario === "late-tool") {
+        yield* llm.error(400, { error: { type: "invalid_request_error", code: "reasoning_deadline_exceeded", message: "Tool result arrived late" } })
+      } else if (scenario === "missing") {
+        yield* llm.push(response([call("unconfirmed")]))
+      } else if (scenario === "changed") {
+        yield* llm.push(response([{ ...deadline(3600000), id: "rd_new" }, call("unconfirmed")]))
+      } else {
+        yield* llm.push(response([deadline(), ...(scenario === "deadline-with-text" ? [message("Partial.")] : [])], { exceeded: true }))
+      }
+      const failed = yield* prompt.prompt({ ...base, sessionID }).pipe(Effect.timeout("10 seconds"))
+      if (failed.info.role !== "assistant") throw new Error("Expected an assistant error")
+      expect(failed.info.error?.name).toBe(scenario === "late-tool" ? "APIError" : "ModelError")
+      const error = failed.info.error
+      if (!error || !("message" in error.data)) throw new Error("Expected a visible diagnostic")
+      expect(error.data.message).toContain("Astra hosted Persistent")
+      if (scenario === "late-tool") {
+        expect(error.data.message).toContain("Tool result arrived late")
+        expect(error.data.message).toContain("expired")
+      }
+      if (scenario === "deadline-with-text") expect(failed.parts.some((p) => p.type === "text" && p.text === "Partial.")).toBe(true)
+      if (scenario === "late-tool" || scenario.startsWith("deadline")) {
+        const resumed = yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
+        expect(resumed.info).toMatchObject({ error: { name: "ModelError" } })
+      }
+      const parts = (yield* sessions.messages({ sessionID })).flatMap((m) => m.parts)
+      const executed = parts.filter((part) => part.type === "tool" && part.state.status === "completed")
+      expect(executed).toHaveLength(tool ? 1 : 0)
+      expect(yield* llm.hits).toHaveLength(tool ? 2 : 1)
+      yield* llm.text("ordinary")
+      const next = yield* prompt.prompt({ ...base, sessionID, variant: "medium" })
+      expect(next.info).toMatchObject({ finish: "stop", variant: "medium" })
+      expect(JSON.stringify((yield* llm.hits).at(-1)!.body)).not.toContain("reasoning_deadline")
+    }), { config }),
+  )
+}
+
+for (const compact of [false, true]) {
+  it.live(`hosted Astra restores the cutoff on the same interrupted turn (compact=${compact})`, () =>
+    provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const sessionID = (yield* sessions.create({ title: "Hosted recovery" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      const cutoff = deadline()
+      const output = [cutoff, call("once")]
+      yield* llm.push(response(output))
+      yield* llm.error(400, { error: { message: "Invalid parameter", type: "invalid_request_error" } })
+      const failed = yield* prompt.prompt({ ...base, sessionID })
+      expect(failed.info).toMatchObject({ error: { name: "APIError" } })
+      expect(Database.use((db) => db.select().from(Responses).where(eq(Responses.session_id, sessionID)).get())?.output).toEqual(output)
+      if (compact) {
+        const compaction = yield* SessionCompaction.Service
+        const parentID = yield* compaction.create({ sessionID, agent: "build", model: ref, auto: true })
+        yield* llm.text("Summary of work")
+        const messages = yield* sessions.messages({ sessionID })
+        expect(yield* compaction.process({ sessionID, parentID, messages, auto: true })).toBe("continue")
+        const summary = (yield* llm.hits).at(-1)!.body
+        expect(JSON.stringify(summary.input)).not.toContain("reasoning_deadline")
+        expect(summary.tools ?? []).not.toContainEqual(clock)
+      }
+      yield* llm.push(response([message("Done.")]))
+      const resumed = compact ? yield* prompt.loop({ sessionID }) : yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
+      expect(resumed.info).toMatchObject({ finish: "stop", variant: "persistent" })
+      const hits = yield* llm.hits
+      const input = wire(hits.at(-1)!.body, false)
+      expect(input.filter((item) => item.type === "reasoning_deadline")).toEqual([cutoff])
+      if (compact) expect(input).not.toContainEqual(call("once"))
+      else expect(input).toEqual(items.parse(hits[1].body.input))
+      expect(Database.use((db) => db.select().from(Responses).where(eq(Responses.session_id, sessionID)).all())).toEqual([])
+    }), { config }),
+  )
+}
+
+it.live("hosted Astra isolates simultaneous clocks and cancels only the stopped session", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const a = (yield* sessions.create({ title: "Stopped session" })).id
+    const b = (yield* sessions.create({ title: "Other session" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(a))
+    yield* Effect.addFinalizer(() => prompt.cancel(b))
+    yield* llm.push(response([deadline(), call("one")]))
+    yield* llm.hang
+    const held = yield* prompt.prompt({ ...base, sessionID: a }).pipe(Effect.forkScoped)
+    yield* llm.wait(2)
+    const other = { ...deadline(), id: "rd_other" }
+    yield* llm.push(response([other, call("other")]), response([message("Done.")]))
+    const second = yield* prompt.prompt({ ...base, sessionID: b })
+    expect(second.info).toMatchObject({ finish: "stop" })
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(4)
+    expect(JSON.stringify(hits[2].body.input)).not.toContain("rd_test")
+    expect(wire(hits[3].body, false)).toContainEqual(other)
+    expect(JSON.stringify(hits[3].body.input)).not.toContain("rd_test")
+    yield* prompt.cancel(a)
+    yield* Fiber.await(held)
+    expect(Database.use((db) => db.select().from(Responses).where(eq(Responses.session_id, a)).all())).toEqual([])
+  }), { config }),
+)
+
+it.live("steering a hosted task keeps the original update before its first user message", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Steered session" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const gate = Promise.withResolvers<void>()
+    yield* Effect.addFinalizer(() => Effect.sync(() => gate.resolve()))
+    yield* llm.text("First answer.")
+    yield* prompt.prompt({ ...base, sessionID, variant: "high" })
+    const original = [deadline(), call("initial")]
+    yield* llm.push(response(original, { wait: gate.promise }), response([message("Steered.")]))
+    const run = yield* prompt.prompt({ ...base, sessionID }).pipe(Effect.forkScoped)
+    yield* llm.wait(2)
+    yield* prompt.promptAsync({ ...base, sessionID, parts: [{ type: "text", text: "Also check the latest change." }] })
+    gate.resolve()
+    yield* Fiber.join(run).pipe(Effect.timeout("10 seconds"))
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(3)
+    const initial = wire(hits[1].body, true)
+    const next = wire(hits[2].body, true)
+    expect(next.slice(0, initial.length + 2)).toEqual([...initial, ...original])
+    expect(JSON.stringify(next.at(-1))).toContain("Also check the latest change.")
+  }), { config }),
+)
