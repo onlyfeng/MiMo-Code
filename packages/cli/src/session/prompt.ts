@@ -3148,6 +3148,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
       }
       yield* sessions.commitUserMessageIfLatest({
         expectedUserID: lastUser.id,
+        continueAstraBudgetFrom: lastUser.id,
         message: summaryUserMsg,
         parts: [
           {
