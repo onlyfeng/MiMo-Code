@@ -4,7 +4,7 @@ import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { APICallError, RetryError } from "ai"
 import { HOST_RETRY_CLASSES } from "@mimo-ai/shared/util/error"
-import { isRetryableNetworkError, summarizeCause } from "@/provider/error"
+import { isRetryableNetworkError, quotaMessage, summarizeCause } from "@/provider/error"
 
 export const RETRY_CLASSES = HOST_RETRY_CLASSES
 export type RetryClass = (typeof RETRY_CLASSES)[number]
@@ -106,10 +106,7 @@ export function isTerminalError(error: unknown, allow404Retry = isRetryableNotFo
   const body = e.data?.responseBody ?? e.responseBody ?? e.data?.message
   if (typeof body !== "string") return false
   if (body.includes("FreeUsageLimitError") || body.includes("SubscriptionUsageLimitError")) return true
-  const parsed = record(json(body))
-  const nested = record(parsed?.error)
-  const code = nested?.code ?? nested?.type ?? parsed?.code
-  return code === "insufficient_quota" || code === "usage_not_included"
+  return quotaMessage(json(body)) != null
 }
 
 export function retryConstraint(error: unknown): "terminal" | "network" | null {
