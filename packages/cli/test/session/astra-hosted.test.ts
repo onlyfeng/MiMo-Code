@@ -10,6 +10,7 @@ import { Provider } from "../../src/provider"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { Session } from "../../src/session"
 import { SessionCompaction } from "../../src/session/compaction"
+import { Goal } from "../../src/session/goal"
 import { SessionModelSelection } from "../../src/session/model-selection"
 import { SessionPrompt } from "../../src/session/prompt"
 import { MessageID, SessionID } from "../../src/session/schema"
@@ -295,6 +296,14 @@ it.live("hosted Astra switches before the actual prompt on the last allowed step
   }), { config: (url) => ({ ...config(url), agent: { build: { steps: 1 } } }) }),
 )
 
+const localConfig = (url: string) => {
+  const settings = config(url)
+  const model = settings.provider.test.models.alias
+  return { ...settings, provider: { test: { ...settings.provider.test, models: {
+    alias: { ...model, variants: { persistent: { astraClock: "local", astraMaxDurationMs: 1500 } } },
+  } } } }
+}
+
 it.live("a local deadline blocks tool calls arriving late in a Responses stream", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
     const sessions = yield* Session.Service
@@ -312,13 +321,34 @@ it.live("a local deadline blocks tool calls arriving late in a Responses stream"
     expect(stopped.info).toMatchObject({ error: { name: "ModelError", data: { message: expect.stringContaining("local Astra") } } })
     expect((yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).some((p) => p.type === "tool")).toBe(false)
     expect(yield* llm.hits).toHaveLength(1)
-  }), { config: (url) => {
-    const settings = config(url)
-    const model = settings.provider.test.models.alias
-    return { ...settings, provider: { test: { ...settings.provider.test, models: {
-      alias: { ...model, variants: { persistent: { astraClock: "local", astraMaxDurationMs: 1500 } } },
-    } } } }
-  } }),
+  }), { config: localConfig }),
+)
+
+it.live("a MaxMode batch stopped at the deadline keeps its completed tool result for the next turn", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Partial batch" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const batch = () => response([
+      { ...call("sleep"), name: "clock_sleep", arguments: '{"duration_ms":60000}' },
+      { ...call("late"), name: "clock_curr_time", arguments: "{}" },
+    ])
+    yield* llm.push(batch(), batch())
+    yield* llm.text("0")
+    const input = { sessionID, model: ref, parts: [{ type: "text" as const, text: "Check the time." }] }
+    const stopped = yield* prompt.prompt({ ...input, agent: "max", variant: "persistent" }).pipe(Effect.timeout("10 seconds"))
+    expect(stopped.info).toMatchObject({ error: { name: "ModelError", data: { message: expect.stringContaining("local Astra") } } })
+    const calls = stopped.parts.filter((part) => part.type === "tool")
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({ tool: "clock_sleep", state: { status: "completed" } })
+    yield* llm.text("Done.")
+    yield* prompt.prompt({ ...input, agent: "build", variant: "high" })
+    const history = (yield* llm.hits).at(-1)!.body.input
+    expect(history).toContainEqual(expect.objectContaining({ type: "function_call", call_id: calls[0].callID }))
+    expect(history).toContainEqual(expect.objectContaining({ type: "function_call_output", call_id: calls[0].callID }))
+    expect(JSON.stringify(history)).not.toContain("clock_curr_time")
+  }), { config: (url) => ({ ...localConfig(url), experimental: { maxMode: { candidates: 2 } } }) }),
 )
 
 it.live("hosted compaction reports a failed continuation and keeps the original deadline", () =>
@@ -344,6 +374,35 @@ it.live("hosted compaction reports a failed continuation and keeps the original 
     })
     expect((yield* journal(sessionID))[0]?.output).toEqual([cutoff, call("once")])
     expect(yield* llm.hits).toHaveLength(3)
+  }), { config }),
+)
+
+it.live("a failed hosted goal continuation stops after one judge request", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const goal = yield* Goal.Service
+    const sessionID = (yield* sessions.create({ title: "Goal rollback" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    yield* goal.set(sessionID, "Run the tests")
+    yield* rejectWrite(sql`CREATE TEMP TRIGGER reject_astra_write BEFORE UPDATE OF user_id ON session_astra_response
+      WHEN new.user_id <> old.user_id
+      BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`)
+    const cutoff = deadline()
+    yield* llm.push(response([cutoff, message("I checked the files.")]))
+    const verdict = (ok: boolean) => ({
+      id: "resp_judge", model: apiID, created_at: 1, status: "completed",
+      output: [message(JSON.stringify({ ok, reason: "Missing test results" }))],
+      usage: { input_tokens: 10, output_tokens: 10 },
+    })
+    yield* llm.error(200, verdict(false))
+    yield* llm.error(200, verdict(true))
+    const stopped = yield* prompt.prompt({ ...base, sessionID }).pipe(Effect.timeout("10 seconds"))
+    expect(yield* llm.hits).toHaveLength(2)
+    expect(stopped.info).toMatchObject({
+      error: { name: "ModelError", data: { message: expect.stringContaining("save the continuation") } },
+    })
+    expect((yield* journal(sessionID))[0]?.output[0]).toEqual(cutoff)
   }), { config }),
 )
 

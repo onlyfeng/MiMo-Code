@@ -5221,10 +5221,15 @@ End your turn by requesting a necessary clarification or by submitting the finis
             hideUnconsumedQueue: Boolean(recovery),
             continueAstraBudgetFrom: input.expectedUserID,
           }).pipe(
-            Effect.catch((error) => (assistant
-              ? writeModelError({ assistant, reason: error.data.message })
-              : bus.publish(Session.Event.Error, { sessionID, error: error.toObject() })
-            ).pipe(Effect.as(false))),
+            // Only a lost latest-user race (false) should re-enter the loop.
+            // Persist a failed write on the answer that needed the continuation.
+            Effect.catch((error) => Effect.gen(function* () {
+              const owner = assistant ?? (yield* lastAssistant(sessionID, resolvedAgentID)).info
+              if (owner.role === "assistant" && owner.parentID === input.expectedUserID)
+                yield* writeModelError({ assistant: owner, reason: error.data.message })
+              else yield* bus.publish(Session.Event.Error, { sessionID, error: error.toObject() })
+              return null
+            })),
             Effect.map((created) => {
               if (created) recoveryCommitted(input.expectedUserID)?.(input.message)
               return created
@@ -5331,8 +5336,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
         // (return true). This is the main-loop analogue of actor.preStop ReAct
         // re-entry, which only fires for spawned actors. fail-open on any judge
         // error so a flaky judge can never trap the user.
-        const goalGate = Effect.fn("SessionPrompt.goalGate")(function* (lastUser: MessageV2.User) {
-          if ((agentID ?? "main") !== "main") return false
+        const goalGate = Effect.fn("SessionPrompt.goalGate")(function* (lastUser: MessageV2.User, assistant: MessageV2.Assistant) {
+          if ((agentID ?? "main") !== "main" || assistant.error) return false
           const active = yield* goal.get(sessionID)
           if (!active) return false
 
@@ -5434,7 +5439,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 ].join("\n"),
               } satisfies MessageV2.TextPart,
             ],
-          })
+          }, assistant)
+          if (created == null) return false
           if (!created) return true
           yield* goal.bumpReact(sessionID)
           yield* slog.info("goal not satisfied; re-entering", { sessionID, attempt: count })
@@ -6313,7 +6319,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 subagentWaitUser = lastUser
                 continue
               }
-              if (yield* goalGate(lastUser)) continue
+              if (yield* goalGate(lastUser, lastAssistant)) continue
               if (classification.type === "final" && runFirstUserID)
                 yield* clearTurnRetryRecords(sessionID, resolvedAgentID, runFirstUserID)
               yield* slog.info("exiting loop", { classification: classification.type })
@@ -7815,7 +7821,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
                       text: recoveryText,
                     } satisfies MessageV2.TextPart,
                   ],
-                })
+                }, handle.message)
+                if (created == null) break
                 if (!created) continue
                 textLoopRecoveryAttempts++
                 textLoopBuffer.length = 0
@@ -7831,7 +7838,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
               structured = undefined
               continue
             }
-            if (yield* goalGate(lastUser)) continue
+            if (yield* goalGate(lastUser, handle.message)) continue
             if (structured !== undefined && !handle.message.error && runFirstUserID)
               yield* clearTurnRetryRecords(sessionID, resolvedAgentID, runFirstUserID)
             break

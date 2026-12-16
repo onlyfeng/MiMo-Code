@@ -308,7 +308,10 @@ export const layer: Layer.Layer<
       const checkToolTime = Effect.suspend(() => {
         const deadline = clock?.astraHosted?.cutoff ?? clock?.astraExpiresAt
         if (deadline == null || Date.now() < deadline) return Effect.void
-        return Effect.fail(new MessageV2.ModelError({ message: clock?.astraHosted ? AstraHosted.expired : AstraClock.expired }))
+        return Effect.fail(new MessageV2.ModelError({
+          message: clock?.astraHosted ? AstraHosted.expired : AstraClock.expired,
+          metadata: { astraDeadline: "true" },
+        }))
       })
       let toolScope = yield* Scope.make()
       let toolsClosed = false

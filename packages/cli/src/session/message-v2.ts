@@ -1324,7 +1324,11 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
     }
 
     if (msg.info.role === "assistant") {
-      const differentModel = `${model.providerID}/${model.id}` !== `${msg.info.providerID}/${msg.info.modelID}`
+      // A stopped batch can already have side effects. Keep delivered text and
+      // completed call/result pairs, without the expired turn's provider state.
+      const expired = msg.info.variant === "persistent" && (msg.info.rawFinish === "reasoning_deadline_exceeded" ||
+        (ModelError.isInstance(msg.info.error) && msg.info.error.data.metadata?.astraDeadline === "true"))
+      const differentModel = expired || `${model.providerID}/${model.id}` !== `${msg.info.providerID}/${msg.info.modelID}`
       const syntheticGroups: Array<{
         tool: string
         callID: string
@@ -1376,19 +1380,8 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
         return native
       }
 
-      // Keep the delivered portion of a timed-out answer as ordinary text.
-      // The hosted reasoning, timing and unexecuted calls belong to the expired turn.
-      if (msg.info.variant === "persistent" && msg.info.rawFinish === "reasoning_deadline_exceeded") {
-        const parts = msg.parts.flatMap((part) =>
-          part.type === "text" && !part.synthetic && !part.ignored && part.text.trim()
-            ? [{ type: "text" as const, text: part.text }]
-            : [],
-        )
-        if (parts.length) result.push({ id: msg.info.id, role: "assistant", parts })
-        continue
-      }
       if (
-        msg.info.error &&
+        msg.info.error && !expired &&
         !(
           AbortedError.isInstance(msg.info.error) &&
           msg.parts.some((part) => part.type !== "step-start" && part.type !== "reasoning")
@@ -1402,6 +1395,8 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
         parts: [],
       }
       for (const part of msg.parts) {
+        if (expired && !(part.type === "tool" && part.state.status === "completed") &&
+          !(part.type === "text" && !part.synthetic && !part.ignored && part.text.trim())) continue
         if (part.type === "text")
           assistantMessage.parts.push({
             type: "text",
