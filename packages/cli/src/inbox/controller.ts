@@ -81,7 +81,7 @@ export interface KeyedOutcome {
 }
 
 type ClaimLane = Lane & { carryAstraBudget?: boolean }
-export type ClaimError = InstanceType<typeof MessageV2.ModelError> & { inputRevision?: number; receipts?: Receipt[] }
+export type ClaimError = InstanceType<typeof MessageV2.ModelError> & { inputRevision?: number; receiptIDs?: string[] }
 type Claim = Effect.Effect<
   { receipts: Receipt[]; claimFrontier: MessageID | undefined } | undefined,
   ClaimError
@@ -565,7 +565,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
         if (limit === 0) return undefined
         const identity = yield* ExecutionOwnership.captureIdentity
         let inputRevision: number | undefined
-        let receipts: Receipt[] | undefined
+        let receiptIDs: string[] | undefined
         const commit = () => Database.transaction((db) => {
           ExecutionOwnership.assertOwnership(db, lane.sessionID, identity)
           if (stopping.has(lane.sessionID)) return undefined
@@ -599,7 +599,9 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
             eq(InboxTable.epoch, epoch),
           )).orderBy(InboxTable.id).limit(limit).all().map(toReceipt)
           if (eligible.length === 0) return undefined
-          receipts = eligible
+          const ids = eligible.map((r) => r.id)
+          // A failed claim blocks the whole revision, including callers beyond the batch limit.
+          receiptIDs = eligible.length === limit ? acceptedInputs(lane) : ids
           let claimFrontier = laneState?.consumed_frontier ?? undefined
           for (const row of owned) {
             claimFrontier = laterMessage(db, claimFrontier, row.claim_frontier ?? undefined)
@@ -613,7 +615,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
             claim_frontier: claimFrontier ?? null,
             time_updated: Date.now(),
           }).where(and(
-            inArray(InboxTable.id, eligible.map((r) => r.id)),
+            inArray(InboxTable.id, ids),
             eq(InboxTable.state, "accepted"),
             promptOnly,
             eq(InboxTable.epoch, epoch),
@@ -640,7 +642,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
           try: commit,
           catch: (cause) => Object.assign(new MessageV2.ModelError({
             message: "Could not claim the pending input. Check local storage before retrying.",
-          }, { cause }), { inputRevision, receipts }),
+          }, { cause }), { inputRevision, receiptIDs }),
         }).pipe(Effect.tapError((error) =>
           bus.publish(Session.Event.Error, { sessionID: lane.sessionID, error: error.toObject() }),
         ))

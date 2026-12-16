@@ -4306,9 +4306,9 @@ End your turn by requesting a necessary clarification or by submitting the finis
       const run = laneRuns.get(lane.sessionID)?.get(lane.agentID)
       if (run) run.blockedRevision = error.inputRevision ?? revision
       // Use the transaction's batch. Later callers still await their own run.
-      const pending = error.receipts ?? (yield* (inboxControllerRef.current?.listAccepted(lane) ?? Effect.succeed([])))
-      for (const receipt of pending) {
-        const result = receiptResults.get(receipt.id)
+      const ids = error.receiptIDs ?? (yield* (inboxControllerRef.current?.listAccepted(lane) ?? Effect.succeed([]))).map((r) => r.id)
+      for (const id of ids) {
+        const result = receiptResults.get(id)
         if (result) yield* Deferred.fail(result, error)
       }
     })
@@ -6807,10 +6807,10 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   yield* writeModelError({ assistant: handle.message, reason: Astra.unavailable })
                   return "break" as const
                 }
-                const leaving = astraTime || hostedUser || lastAssistant?.variant === "persistent" || lastUser.model.variant === "persistent"
                 const clockState = yield* Effect.try({
                   try: () => {
-                    if (primary && leaving) {
+                    // A shell result may be the last assistant after a failed Persistent turn.
+                    if (primary && (step === 1 || clock || astraTime || hostedUser)) {
                       if (clock?.mode !== "local") AstraClock.clear(sessionID)
                       if (clock?.mode !== "hosted") AstraHosted.clear(sessionID)
                     }

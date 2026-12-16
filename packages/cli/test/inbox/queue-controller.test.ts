@@ -521,15 +521,15 @@ describe("Inbox controller", () => {
           message: hook, parts: [], expectedUserID: a.message.id, continueAstraBudgetFrom: a.message.id,
         })).toBe(true)
         const b = userMessage(session.id, "second")
-        yield* tq.accept({ lane, message: b.message, parts: b.parts, type: "prompt" })
+        const second = yield* tq.accept({ lane, message: b.message, parts: b.parts, type: "prompt" })
         yield* Effect.acquireUseRelease(
           storage(() => Database.use((db) => db.run(sql`CREATE TEMP TRIGGER reject_clock_claim BEFORE UPDATE ON session_astra_budget
             BEGIN SELECT RAISE(ABORT, 'budget unavailable'); END`))),
           () => Effect.gen(function* () {
-            const error = yield* tq.extendClaim({ ...lane, carryAstraBudget: true }, 5).pipe(Effect.flip)
+            const error = yield* tq.extendClaim({ ...lane, carryAstraBudget: true }, 5, undefined, 1).pipe(Effect.flip)
             expect(error.name).toBe("ModelError")
             expect(error.inputRevision).toBe(yield* tq.observeInput(lane, -1))
-            expect(error.receipts?.map((receipt) => receipt.inputMessageID)).toEqual([b.message.id])
+            expect(error.receiptIDs).toEqual([second.id])
             expect((yield* savedBudget(session.id))?.user_id).toBe(hook.id)
             expect(yield* tq.listAccepted(lane)).toHaveLength(1)
           }),
