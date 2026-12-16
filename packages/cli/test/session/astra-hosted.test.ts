@@ -637,6 +637,27 @@ it.live("steering just after compaction commits preserves the hosted deadline", 
   }), { config }),
 )
 
+it.live("a cutoff confirmed mid-stream stops a retry whose backoff would cross it", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Short hosted deadline" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const cutoff = deadline(15000)
+    const item = response([cutoff])
+    if (item.type !== "sse") throw new Error("Expected SSE fixture")
+    yield* llm.push(raw({ responses: true, head: [...item.head, ...item.tail.slice(0, -1)] }))
+    yield* llm.text("Unexpected retry")
+    const result = yield* prompt.prompt({ ...base, sessionID }).pipe(Effect.timeout("8 seconds"))
+    expect(result.info).toHaveProperty("error")
+    expect((yield* journal(sessionID))[0]?.output).toEqual([cutoff])
+    expect(yield* llm.hits).toHaveLength(1)
+  }), { config: (url) => {
+    const delay = { initialDelayMs: 60000, maxDelayMs: 60000, jitterRatio: 0 }
+    return { ...config(url), retry: { stream: delay, network: delay, request: delay } }
+  } }),
+)
+
 it.live("hosted Astra saves a deadline before a stream finishes without starting tools", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
     const sessions = yield* Session.Service
@@ -1034,6 +1055,32 @@ it.live("hosted Astra isolates simultaneous clocks and cancels only the stopped 
     yield* prompt.cancel(a)
     yield* Fiber.await(held)
     expect(yield* journal(a)).toEqual([])
+  }), { config }),
+)
+
+it.live("a failed steering claim cannot restart the pending input with a new budget", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Steering rollback" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    yield* rejectWrite(sql`CREATE TEMP TRIGGER reject_astra_write BEFORE UPDATE OF user_id ON session_astra_response
+      WHEN new.user_id <> old.user_id BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`)
+    const gate = Promise.withResolvers<void>()
+    yield* Effect.addFinalizer(() => Effect.sync(() => gate.resolve()))
+    const cutoff = deadline()
+    yield* llm.push(response([cutoff, call("initial")], { wait: gate.promise }), response([deadline(), message("Unexpected")]))
+    const run = yield* prompt.prompt({ ...base, sessionID }).pipe(Effect.forkScoped)
+    yield* llm.wait(1)
+    const next = yield* prompt.promptAsync({ ...base, sessionID, parts: [{ type: "text", text: "Check the changes." }] })
+    gate.resolve()
+    const stopped = yield* Fiber.join(run).pipe(Effect.timeout("10 seconds"))
+    expect(stopped.info).toMatchObject({ error: { name: "ModelError", data: { message: expect.stringContaining("claim") } } })
+    const pending = yield* storage(() => Database.use((db) => db.select().from(InboxTable)
+      .where(eq(InboxTable.input_message_id, next.message.info.id)).get()))
+    expect(pending).toMatchObject({ state: "accepted", consumed: false })
+    expect((yield* journal(sessionID))[0]?.output[0]).toEqual(cutoff)
+    expect(yield* llm.hits).toHaveLength(1)
   }), { config }),
 )
 

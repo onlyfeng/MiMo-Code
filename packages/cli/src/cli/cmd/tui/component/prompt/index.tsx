@@ -159,7 +159,7 @@ export function Prompt(props: PromptProps) {
       return {
         agent: agent.name,
         model,
-        variant: local.model.variant.current(),
+        variant: local.model.variant.forRequest(),
         workspace: props.sessionID ? session?.workspaceID : props.workspaceID,
       }
     },
@@ -1253,7 +1253,7 @@ export function Prompt(props: PromptProps) {
 
     // Capture mode before it gets reset
     const currentMode = store.mode
-    const variant = local.model.variant.current()
+    const variant = local.model.variant.forRequest()
 
     const clientSlash = inputText.startsWith("/")
       ? command.slashes().find((s) => s.display === inputText.trim())

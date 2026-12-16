@@ -22,11 +22,14 @@ export const expired = "The local Astra Persistent time limit has been reached. 
 
 // SessionRetry starts measuring elapsed time at its first failure. Capture
 // the remaining duration once so later failures do not subtract it twice.
-export function retryCap(expiresAt?: number, existing?: (budget: RetryBudget) => RetryBudget) {
-  if (expiresAt == null) return existing
+export function retryCap(input: { astraExpiresAt?: number; astraHosted?: { readonly cutoff?: number } }, existing?: (budget: RetryBudget) => RetryBudget) {
+  if (input.astraExpiresAt == null && !input.astraHosted) return existing
   let remaining: number | undefined
-  return (input: RetryBudget) => {
-    const budget = existing ? existing(input) : input
+  return (configured: RetryBudget) => {
+    const budget = existing ? existing(configured) : configured
+    // A hosted stream may first confirm its cutoff after the retry policy was built.
+    const expiresAt = input.astraHosted?.cutoff ?? input.astraExpiresAt
+    if (expiresAt == null) return budget
     remaining ??= Math.max(1, expiresAt - Date.now())
     return { ...budget, maxElapsedMs: Math.min(remaining, budget.maxElapsedMs || Infinity) }
   }

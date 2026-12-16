@@ -371,6 +371,10 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             if (!this.list().includes(v)) return undefined
             return v
           },
+          // The server treats omission as permission to inherit the agent's variant.
+          forRequest() {
+            return this.current() ?? (this.selected() === "default" ? "" : undefined)
+          },
           list() {
             const m = currentModel()
             if (!m) return []

@@ -1161,8 +1161,9 @@ const live: Layer.Layer<
                   budget.initialDelayMs,
                   budget.maxDelayMs,
                 )
+                const cutoff = input.astraHosted?.cutoff ?? input.astraExpiresAt
                 if (
-                  (input.astraExpiresAt != null && Date.now() + wait >= input.astraExpiresAt) ||
+                  (cutoff != null && Date.now() + wait >= cutoff) ||
                   (budget.maxElapsedMs > 0 && (elapsed >= budget.maxElapsedMs || wait >= budget.maxElapsedMs - elapsed))
                 )
                   return Stream.failCause(primaryCause)

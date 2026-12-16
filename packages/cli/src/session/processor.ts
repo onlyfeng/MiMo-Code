@@ -1242,7 +1242,7 @@ export const layer: Layer.Layer<
                 parse,
                 phase: "stream",
                 budget: (decision) => SessionRetry.budgetFor(retryConfig, decision),
-                cap: AstraClock.retryCap(streamInput.astraExpiresAt, systemAgent ? SessionRetry.boundForSystemAgent : undefined),
+                cap: AstraClock.retryCap(streamInput, systemAgent ? SessionRetry.boundForSystemAgent : undefined),
                 jitterRatio: retryConfig.jitterRatio,
                 replaySafe: () => ctx.retrySafe,
                 silentRetry: (error) => isMain && SessionRetry.isGptServerOverloadedError(error),

@@ -4299,7 +4299,17 @@ End your turn by requesting a necessary clarification or by submitting the finis
     const receiptResults = new Map<string, Deferred.Deferred<MessageV2.WithParts, ClaimError>>()
     const receiptPrompts = new Map<string, PromptInput>()
     const receiptLeases = new Map<string, Deferred.Deferred<void>>()
-    const laneRuns = new Map<SessionID, Map<string, Deferred.Deferred<void>>>()
+    type LaneRun = { done: Deferred.Deferred<void>; blockedRevision?: number }
+    const laneRuns = new Map<SessionID, Map<string, LaneRun>>()
+    const blockClaim = Effect.fnUntraced(function* (lane: Lane, revision: number, pending: Receipt[], error: ClaimError) {
+      // Keep the input accepted, but release its callers and suppress duplicate wakes for this revision.
+      const run = laneRuns.get(lane.sessionID)?.get(lane.agentID)
+      if (run) run.blockedRevision = revision
+      for (const receipt of pending) {
+        const result = receiptResults.get(receipt.id)
+        if (result) yield* Deferred.fail(result, error)
+      }
+    })
     const settleCancelledReceipts = (sessionID: SessionID) => Effect.gen(function* () {
       const controller = inboxControllerRef.current
       if (!controller) return
@@ -6004,10 +6014,19 @@ End your turn by requesting a necessary clarification or by submitting the finis
           if (!recovery && inboxControllerRef.current) {
             const controller = inboxControllerRef.current
             const lane = { sessionID, agentID: resolvedAgentID, carryAstraBudget: !!(hostedUser || astraTime) }
-            const extended = claimOwner.receipts.length === 0
-              ? yield* controller.claimNext(lane, claimOwner.runId)
-              : yield* controller.extendClaim(lane, claimOwner.runId, claimOwner.receipts[0]?.epoch,
-                step === 0 ? MAX_CLAIM_PER_STEP - claimOwner.receipts.length : MAX_CLAIM_PER_STEP)
+            const claim = yield* Effect.result(claimOwner.receipts.length === 0
+              ? controller.claimNext(lane, claimOwner.runId)
+              : controller.extendClaim(lane, claimOwner.runId, claimOwner.receipts[0]?.epoch,
+                step === 0 ? MAX_CLAIM_PER_STEP - claimOwner.receipts.length : MAX_CLAIM_PER_STEP))
+            if (claim._tag === "Failure") {
+              yield* blockClaim(lane, inputRevision, yield* controller.listAccepted(lane), claim.failure)
+              const messages = yield* sessions.messages(lane)
+              const last = step > 0 && messages.findLast((msg) => msg.info.role === "assistant")
+              if (!last) return messages[messages.length - 1]
+              const info = yield* sessions.updateMessage({ ...last.info, error: claim.failure.toObject() })
+              return { ...last, info }
+            }
+            const extended = claim.success
             // A run keeps its claims until it settles them. If none is still claimed, a
             // stop or boot reconciliation cancelled them while this run kept going: it
             // can no longer claim lane input, and a waiting input would supersede every
@@ -8830,22 +8849,24 @@ End your turn by requesting a necessary clarification or by submitting the finis
         }
         const existing = runs.get(lane.agentID)
         if (existing) {
-          yield* Deferred.await(existing)
+          yield* Deferred.await(existing.done)
+          if (existing.blockedRevision != null && inboxControllerRef.current &&
+            (yield* inboxControllerRef.current.observeInput(lane, -1)) <= existing.blockedRevision) return
           return yield* laneKick(lane, guard, requestedPrompt)
         }
         const done = yield* Deferred.make<void>()
         const ownedRuns = runs
-        let blockedRevision: number | undefined
+        const run: LaneRun = { done }
         let claimedCount = 0
         let requeue = false
         const exit = yield* Effect.acquireUseRelease(
-          Effect.sync(() => ownedRuns.set(lane.agentID, done)),
+          Effect.sync(() => ownedRuns.set(lane.agentID, run)),
           () => Effect.gen(function* () {
             const accepted = yield* (inboxControllerRef.current?.listAccepted(lane) ?? Effect.succeed([]))
             if (accepted.length === 0) return
             const revision = yield* (inboxControllerRef.current?.observeInput(lane, -1) ?? Effect.succeed(0))
             if (!(yield* resolveDrainSeed(sessions, actorRegistry, lane.sessionID, lane.agentID))) {
-              blockedRevision = revision
+              run.blockedRevision = revision
               return
             }
             const prompt = requestedPrompt ?? receiptPrompts.get(accepted[0].id)
@@ -8870,15 +8891,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     claimedCount += claimed.length
                     yield* settleClaims(lane, { runId, receipts: claimed, frontier: undefined }, Exit.failCause(exit.cause))
                   }).pipe(Effect.uninterruptible)
-                : Effect.void), Effect.catch((error) => Effect.gen(function* () {
-                  // A rolled-back claim must release pending callers without re-kicking the same input.
-                  blockedRevision = revision
-                  for (const receipt of accepted) {
-                    const result = receiptResults.get(receipt.id)
-                    if (result) yield* Deferred.fail(result, error)
-                  }
-                  return undefined
-                })))
+                : Effect.void), Effect.catch((error) => blockClaim(lane, revision, accepted, error).pipe(Effect.as(undefined))))
               if (!claim) return undefined
               claimedCount += claim.receipts.length
               const claimOwner: ClaimOwner = { runId, receipts: claim.receipts, frontier: claim.claimFrontier }
@@ -8901,7 +8914,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
             const remaining = yield* (inboxControllerRef.current?.listAccepted(lane) ?? Effect.succeed([]))
             const revision = yield* (inboxControllerRef.current?.observeInput(lane, -1) ?? Effect.succeed(0))
             requeue = !(Exit.isFailure(exit) && isTurnCancelled(Exit.failCause(exit.cause))) && (Exit.isSuccess(exit) || claimedCount > 0) &&
-              remaining.length > 0 && (blockedRevision === undefined || revision > blockedRevision)
+              remaining.length > 0 && (run.blockedRevision == null || revision > run.blockedRevision)
           }))),
           () => Effect.sync(() => {
             ownedRuns.delete(lane.agentID)

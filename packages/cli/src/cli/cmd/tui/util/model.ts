@@ -44,7 +44,7 @@ export function displayMetadata(
 ) {
   return {
     alias: alias ?? name(list, input.providerID, input.modelID),
-    detail: `${input.providerID}/${input.modelID} · variant: ${input.variant ?? "none"}`,
+    detail: `${input.providerID}/${input.modelID} · variant: ${input.variant || "none"}`,
   }
 }
 
