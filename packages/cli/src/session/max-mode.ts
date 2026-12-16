@@ -438,7 +438,6 @@ export const runMaxStep = (input: MaxStepInput): Effect.Effect<SessionProcessor.
     yield* setStatus(`judging ${survivors.length} candidates`)
     const { pick, usage: judgeUsage } = yield* judge(input, survivors)
     const winner = survivors[pick]
-    winner.astraDraw?.commit()
     log.info("max step", {
       candidates: n,
       survivors: survivors.length,
@@ -474,6 +473,7 @@ export const runMaxStep = (input: MaxStepInput): Effect.Effect<SessionProcessor.
     // normal busy state.
     yield* setStatus(undefined)
     return yield* input.handle.replay({
+      commitHosted: winner.astraDraw?.commit,
       reasoning: winner.reasoning,
       reasoningMetadata: winner.reasoningMetadata,
       text: winner.text,

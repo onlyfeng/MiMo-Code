@@ -11,7 +11,7 @@ import { SessionModelSelection } from "../../src/session/model-selection"
 import { SessionPrompt } from "../../src/session/prompt"
 import { SessionID } from "../../src/session/schema"
 import { SessionAstraResponseTable as Responses } from "../../src/session/session.sql"
-import { Database, eq } from "../../src/storage"
+import { Database, eq, sql } from "../../src/storage"
 import { prepareWebModel } from "../../src/tool/web-model"
 import { provideTmpdirServer } from "../fixture/fixture"
 import { astraProcess } from "../fixture/astra-process"
@@ -250,6 +250,23 @@ it.live("hosted Astra continues a search-only length limit as text", () =>
   }), { config: (url) => ({ ...config(url), websearch: { native: { test: { replay: "text" } } } }) }),
 )
 
+it.live("hosted Astra keeps the mode switch on an empty response retry", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Retry switch" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    yield* llm.text("Earlier answer.")
+    yield* prompt.prompt({ ...base, sessionID, variant: "high" })
+    const cutoff = deadline()
+    yield* llm.push(response([cutoff]), response([message("Retry complete.")]))
+    const result = yield* prompt.prompt({ ...base, sessionID })
+    expect(result.info).toMatchObject({ finish: "stop" })
+    const hits = yield* llm.hits
+    expect(wire(hits[2].body, true)).toEqual([...wire(hits[1].body, true), cutoff])
+  }), { config }),
+)
+
 it.live("hosted Astra is unavailable to actors and web helpers", () =>
   provideTmpdirServer(Effect.fnUntraced(function* () {
     const provider = yield* Provider.Service
@@ -310,6 +327,24 @@ it.live("MaxMode replays only the winning hosted clock and never gives it to the
       expect(hits[i].body.reasoning).not.toHaveProperty("experimental")
       expect(JSON.stringify(hits[i].body.input)).not.toContain("reasoning_deadline")
     }
+  }), { config: (url) => ({ ...config(url), experimental: { maxMode: { candidates: 2 } } }) }),
+)
+
+it.live("MaxMode reports a failed hosted journal write before replaying any tools", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Journal error" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    Database.use((db) => db.run(sql`CREATE TEMP TRIGGER reject_astra BEFORE INSERT ON session_astra_response
+      BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`))
+    yield* Effect.addFinalizer(() => Effect.sync(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_astra`))))
+    yield* llm.push(response([deadline(), call("a")]), response([deadline(), call("b")]))
+    yield* llm.text("1")
+    const result = yield* prompt.prompt({ ...base, sessionID, agent: "max" })
+    expect(result.info).toMatchObject({ error: { name: "ModelError", data: { message: expect.stringContaining("Could not save") } } })
+    expect(result.parts.some((part) => part.type === "tool")).toBe(false)
+    expect(yield* llm.hits).toHaveLength(3)
   }), { config: (url) => ({ ...config(url), experimental: { maxMode: { candidates: 2 } } }) }),
 )
 

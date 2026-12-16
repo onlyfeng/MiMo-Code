@@ -33,7 +33,7 @@ function assistant(item: Item) {
 
 // Match each projected step by its assistant ID and restore its ordered block. Function results
 // belong to the client and must stay in place, including denied tool calls.
-function restore(input: Item[], rows: Row[], nativeSearch: boolean, deadline?: Item) {
+function restore(input: Item[], rows: Row[], nativeSearch: boolean, deadline?: Item, switchedBefore?: boolean) {
   let cursor = 0
   let first = input.length
   for (const row of rows) {
@@ -71,7 +71,7 @@ function restore(input: Item[], rows: Row[], nativeSearch: boolean, deadline?: I
   // Local compaction replaces old turns. Retain the original server cutoff,
   // never the compacted calls, their encrypted reasoning or a fresh update.
   if (deadline && !input.some(isDeadline)) input.splice(first, 0, deadline)
-  const switched = rows.length ? rows[0].switched : !deadline && user >= 0 && input.slice(0, user).some(assistant)
+  const switched = switchedBefore ?? (!deadline && user >= 0 && input.slice(0, user).some(assistant))
   if (switched) {
     if (user < 0) fail("Astra hosted Persistent requires a user message when changing modes.")
     input.splice(user, 0, update)
@@ -93,8 +93,12 @@ export function step(
     return db.select().from(Response).where(and(eq(Response.session_id, sessionID), eq(Response.user_id, userID)))
       .orderBy(Response.message_id).all()
   })
-  const visible = new Set(messages.map((message) => message.info.id))
+  // Discarded repair attempts have no projected assistant. Their cutoff still applies.
+  const visible = new Set(messages.flatMap(({ info }) =>
+    info.role === "assistant" && (!info.error || MessageV2.AbortedError.isInstance(info.error)) ? [info.id] : [],
+  ))
   const history = rows.filter((row) => visible.has(row.message_id))
+  let switchedBefore = history.at(0)?.switched
   const anchors = new Set(history.map((row) => row.message_id))
   let deadline = rows.flatMap((row) => row.output).findLast(isDeadline)
   const cutoff = () => typeof deadline?.deadline === "string" ? Date.parse(deadline.deadline) : undefined
@@ -108,6 +112,7 @@ export function step(
     if (!rows.length && deadline && !row.output.some(isDeadline)) row.output = [deadline, ...row.output]
     Database.use((db) => db.insert(Response).values(row).onConflictDoUpdate({ target: Response.message_id, set: row }).run())
     deadline ??= row.output.findLast(isDeadline)
+    switchedBefore ??= row.switched
   }
 
   // One draw per candidate. Only the winner may commit before executing
@@ -126,7 +131,7 @@ export function step(
         const limit = cutoff()
         if (limit != null && Date.now() >= limit) fail(expired)
         if (!Array.isArray(body.input) || !body.input.every(isRecord)) fail("Unexpected Responses input")
-        switched = restore(body.input, history, nativeSearch, deadline)
+        switched = restore(body.input, history, nativeSearch, deadline, switchedBefore)
         const tools = Array.isArray(body.tools) ? body.tools.filter((item) => isRecord(item) && item.type !== "clock") : []
         const options = isRecord(body.reasoning) ? body.reasoning : {}
         delete options.effort

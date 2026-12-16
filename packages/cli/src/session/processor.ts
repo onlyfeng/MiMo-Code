@@ -137,6 +137,7 @@ export type ProposedToolCall = {
  * execute the tool calls via the execute-bearing tools.
  */
 export type ReplayInput = {
+  commitHosted?: () => void
   reasoning?: string
   reasoningMetadata?: Record<string, any>
   text?: string
@@ -1397,6 +1398,12 @@ export const layer: Layer.Layer<
 
         return yield* Effect.gen(function* () {
           yield* Effect.gen(function* () {
+            if (input.commitHosted) yield* Effect.try({
+              try: input.commitHosted,
+              catch: (cause) => new MessageV2.ModelError({
+                message: "Could not save the Astra hosted response. No tools were started.",
+              }, { cause }),
+            })
             ctx.currentText = undefined
             ctx.reasoningMap = {}
 
