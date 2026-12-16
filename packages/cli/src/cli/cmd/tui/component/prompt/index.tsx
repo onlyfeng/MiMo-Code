@@ -1260,7 +1260,7 @@ export function Prompt(props: PromptProps) {
       : undefined
     const serverSlash = resolvePromptCommand(inputText, sync.data.command, t, pickedSkill)
 
-    if (store.mode !== "shell" && !clientSlash && !inputText.startsWith("/btw ") &&
+    if (store.mode !== "shell" && !clientSlash && serverSlash?.command !== "rebuild" && !inputText.startsWith("/btw ") &&
       local.model.variant.selected() === "persistent" && !variant) {
       toast.show({ message: "Persistent is unavailable for this model. Choose a current variant in /variants.", variant: "error" })
       return false

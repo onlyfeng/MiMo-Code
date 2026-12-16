@@ -609,6 +609,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
           for (const r of eligible) {
             claimFrontier = laterMessage(db, claimFrontier, r.inputMessageID)
           }
+          if (lane.agentID === "main" && lane.carryAstraBudget) pendingSteer.set(lane.sessionID, eligible[0].id)
           const rows = db.update(InboxTable).set({
             state: "claimed",
             run_id: runId,
@@ -622,11 +623,8 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
           )).returning().all()
           if (rows.length === 0) return undefined
           // A restart can resume the last claimed steer before the next model step.
-          if (lane.agentID === "main") {
-            if (lane.carryAstraBudget) pendingSteer.set(lane.sessionID, eligible[0].id)
-            if (pendingSteer.get(lane.sessionID) === eligible[0].id)
-              Session.transferAstraBudget(db, lane.sessionID, undefined, eligible[eligible.length - 1].inputMessageID)
-          }
+          if (lane.agentID === "main" && pendingSteer.get(lane.sessionID) === eligible[0].id)
+            Session.transferAstraBudget(db, lane.sessionID, undefined, eligible[eligible.length - 1].inputMessageID)
           // Registered inside the transaction so no reconciliation can run between the
           // commit and the registration; a rollback leaves an entry that settling removes.
           liveClaimRuns.add(claimRunKey(lane.sessionID, lane.agentID, runId))
