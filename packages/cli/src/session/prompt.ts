@@ -6025,8 +6025,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
               const messages = yield* sessions.messages(lane)
               const last = step > 0 && messages.findLast((msg) => msg.info.role === "assistant")
               if (!last) return messages[messages.length - 1]
-              const info = yield* sessions.updateMessage({ ...last.info, error: claim.failure.toObject() })
-              return { ...last, info }
+              // The claim failed, not the completed step. Keep its tool results replayable.
+              return { ...last, info: { ...last.info, error: claim.failure.toObject() } }
             }
             const extended = claim.success
             // A run keeps its claims until it settles them. If none is still claimed, a
@@ -6509,14 +6509,20 @@ End your turn by requesting a necessary clarification or by submitting the finis
             }
           }
 
+          // Recovery can reach both checkpoint paths before the normal step restores its clock.
+          if (recovery && step === 1 && lastUser.model.variant === "persistent") {
+            astraExpiresAt = yield* Effect.try({
+              try: () => AstraClock.restore(sessionID, lastUser.id, Date.now())?.expiresAt ??
+                AstraHosted.savedCutoff(sessionID, lastUser.id),
+              catch: (cause) => cause,
+            }).pipe(Effect.orElseSucceed(() => 0))
+          }
+          if (astraExpiresAt != null && Date.now() >= astraExpiresAt) skipOverflowCheck = true
           // Fire background checkpoint writers for any newly-crossed thresholds
           // based on the latest completed assistant message's tokens. These
           // thresholds only keep the checkpoint fresh; `overflowCheck` below is
           // the single trigger for rebuilding the active context.
-          // On recovery the first normal step restores its clock. Defer background work until then.
-          const restoringClock = recovery && step === 1 && lastUser.model.variant === "persistent"
-          if (!restoringClock && !skipOverflowCheck && !usageRecovered && !isBoundedComputation && lastFinished && lastFinished.tokens &&
-            (astraExpiresAt == null || Date.now() < astraExpiresAt)) {
+          if (!skipOverflowCheck && !usageRecovered && !isBoundedComputation && lastFinished && lastFinished.tokens) {
             const fireOps = yield* ops()
             yield* prune
               .fireCheckpoints({
