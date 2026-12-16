@@ -1,6 +1,7 @@
 import { APICallError, RetryError } from "ai"
 import { STATUS_CODES } from "http"
 import { iife } from "@/util/iife"
+import { isRecord } from "@/util/record"
 import type { ProviderID } from "./schema"
 
 // Transport failures are identified by *shape*, not a closed allow-list of codes.
@@ -318,6 +319,30 @@ function json(input: unknown) {
   return undefined
 }
 
+const QUOTA_MESSAGES = new Map([
+  ["insufficient_quota", "Quota exceeded. Check your plan and billing details."],
+  ["usage_not_included", "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus."],
+  ["usage_limit_reached", "Usage limit reached."],
+  ["spend_limit_reached", "Spend limit reached."],
+  ["credit_balance_exhausted", "Credit balance exhausted."],
+  ["organization_usage_limit_exceeded", "Organization usage limit exceeded."],
+])
+
+// Providers can put an account limit in either field, alongside a generic 429.
+export function quotaMessage(body: unknown) {
+  if (!isRecord(body)) return
+  const error = isRecord(body.error) ? body.error : body
+  for (const value of [error.code, error.type, body.code, body.type]) {
+    const fallback = typeof value === "string" && QUOTA_MESSAGES.get(value)
+    if (!fallback) continue
+    const message = (typeof error.message === "string" && error.message.trim()) || fallback
+    const seconds = error.resets_at ?? body.resets_at
+    if (typeof seconds !== "number" || seconds <= 0) return message
+    const reset = new Date(seconds * 1000)
+    return Number.isFinite(reset.getTime()) ? `${message} Resets at ${reset.toISOString()}.` : message
+  }
+}
+
 export type ParsedStreamError =
   | {
       type: "context_overflow"
@@ -347,6 +372,9 @@ export function parseStreamError(input: unknown): ParsedStreamError | undefined 
     responseBody,
   }
 
+  const quota = quotaMessage(body)
+  if (quota) return { type: "api_error", message: quota, isRetryable: false, responseBody }
+
   switch (body?.error?.code || body?.error?.type) {
     case "overloaded_error":
     case "server_is_overloaded":
@@ -356,20 +384,6 @@ export function parseStreamError(input: unknown): ParsedStreamError | undefined 
         type: "api_error",
         message: typeof body?.error?.message === "string" ? body.error.message : "OpenAI server error",
         isRetryable: true,
-        responseBody,
-      }
-    case "insufficient_quota":
-      return {
-        type: "api_error",
-        message: "Quota exceeded. Check your plan and billing details.",
-        isRetryable: false,
-        responseBody,
-      }
-    case "usage_not_included":
-      return {
-        type: "api_error",
-        message: "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.",
-        isRetryable: false,
         responseBody,
       }
     case "invalid_prompt":
@@ -417,6 +431,7 @@ export function parseAPICallError(input: { providerID: ProviderID; error: APICal
     }
   }
 
+  const quota = quotaMessage(body)
   const metadata = {
     providerID: input.providerID,
     allow404Retry: input.allow404Retry ? "true" : "false",
@@ -424,9 +439,9 @@ export function parseAPICallError(input: { providerID: ProviderID; error: APICal
   }
   return {
     type: "api_error",
-    message: m,
+    message: quota ?? m,
     statusCode: input.error.statusCode,
-    isRetryable: isApiErrorRetryable(input.error, input.allow404Retry),
+    isRetryable: !quota && isApiErrorRetryable(input.error, input.allow404Retry),
     responseHeaders: input.error.responseHeaders,
     responseBody: input.error.responseBody,
     metadata,

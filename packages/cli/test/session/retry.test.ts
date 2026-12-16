@@ -24,6 +24,51 @@ const providerID = ProviderID.make("test")
 
 // [TP-RUN-QUOTA-01] Desktop turn-execution: real SDK response, not a synthetic retry flag.
 describe("provider-independent quota response", () => {
+  test("account limits stop raw, serialized and streamed errors even when another field suggests retry", () => {
+    for (const error of [
+      { type: "usage_limit_reached" },
+      { type: "usage_limit_reached", code: "spend_limit_reached" },
+      { type: "insufficient_quota", code: "credit_balance_exhausted" },
+      { type: "insufficient_quota", code: "organization_usage_limit_exceeded" },
+      { type: "insufficient_quota", code: "429" },
+      { type: "rate_limit_error", code: "spend_limit_reached" },
+      { code: "credit_balance_exhausted" },
+      { code: "organization_usage_limit_exceeded" },
+    ]) {
+      const body = { error: { ...error, message: "Rate limit reached" } }
+      const raw = new APICallError({
+        message: "Too Many Requests", url: "https://example.test", requestBodyValues: {},
+        statusCode: 429, responseBody: JSON.stringify(body), isRetryable: true,
+      })
+      const api = MessageV2.fromLiveError(raw, { providerID })
+      const frame = { type: "error", ...body }
+      const streamed = MessageV2.fromError(frame, { providerID })
+      expect(api.data).toMatchObject({ isRetryable: false, responseBody: raw.responseBody })
+      expect(streamed.data).toMatchObject({ isRetryable: false, responseBody: JSON.stringify(frame) })
+      for (const candidate of [raw, JSON.parse(JSON.stringify(api)), streamed]) {
+        for (const phase of ["request", "stream"] as const) {
+          expect(decide(candidate, phase)).toMatchObject({ retryable: false, kind: "terminal" })
+        }
+      }
+    }
+  })
+
+  test("a usage reset is shown without scheduling a retry or overriding host policy", () => {
+    const responseBody = JSON.stringify({ error: { type: "usage_limit_reached", resets_at: 1893456000 } })
+    const raw = new APICallError({
+      message: "Too Many Requests", url: "https://example.test", requestBodyValues: {},
+      statusCode: 429, responseBody, isRetryable: true, responseHeaders: { "retry-after": "60" },
+    })
+    const api = MessageV2.fromLiveError(raw, { providerID })
+    expect(api.data).toMatchObject({ message: expect.stringContaining("2030-01-01T00:00:00.000Z") })
+    expect(decide(api).retryAfterMs).toBeUndefined()
+    const host = new MessageV2.APIError({
+      message: "Host decision", statusCode: 429, responseBody, isRetryable: false,
+      hostCode: "host.temporary", hostRetryClass: "bounded",
+    })
+    expect(decide(host)).toMatchObject({ retryable: true, hostRetryClass: "bounded" })
+  })
+
   for (const provider of ["xiaomi-token-plan-cn", "xiaomi-token-plan-ams", "xiaomi-token-plan-sgp", "test"]) {
     test(`${provider} quota exhaustion ends request and stream retries`, () => {
       const responseBody = JSON.stringify({ error: { code: "429", message: "quota exhausted", type: "limitation" } })
@@ -38,6 +83,15 @@ describe("provider-independent quota response", () => {
       }
     })
   }
+
+  test("a transient capacity error still honors Retry-After", () => {
+    const api = new MessageV2.APIError({
+      message: "Too Many Requests", statusCode: 429, isRetryable: true,
+      responseBody: JSON.stringify({ error: { code: "resource_exhausted", type: "rate_limit_error" } }),
+      responseHeaders: { "retry-after": "60" },
+    })
+    expect(decide(api)).toMatchObject({ retryable: true, kind: "rate_limit", retryAfterMs: 60000 })
+  })
 
   test("normalized quota errors remain terminal without provider metadata", () => {
     const error = new MessageV2.APIError({
