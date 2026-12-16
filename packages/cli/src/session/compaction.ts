@@ -896,6 +896,13 @@ export const layer: Layer.Layer<
 
       const arrival = outcome === "continue" && input.auto ? yield* arrivedRequests() : undefined
       if (arrival && !arrival.driving) {
+        const continuationFailed = Effect.fnUntraced(function* (error: InstanceType<typeof MessageV2.ModelError>) {
+          processor.message.error = error.toObject()
+          processor.message.finish = "error"
+          yield* session.updateMessage(processor.message)
+          yield* bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: processor.message.error })
+          return false
+        })
         const info = yield* provider.getProvider(userMessage.model.providerID)
         if (
           (yield* plugin.trigger(
@@ -961,20 +968,16 @@ export const layer: Layer.Layer<
                 },
               } satisfies MessageV2.TextPart,
             ],
-          }).pipe(Effect.catch((error) =>
-            bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: error.toObject() }).pipe(Effect.as(false)),
-          ))
+          }).pipe(Effect.catch(continuationFailed))
           if (created) {
             input.onUserCommitted?.(continueMsg)
             // Close the check/insert race after any in-flight admission settles.
             // A request arriving later commits after this hook and naturally wins.
             if ((yield* arrivedRequests()).driving) {
               if (persistent) {
-                const discarded = yield* Session.discardContinuation(input.sessionID, continueMsg.id, requestUser.info.id).pipe(
-                  Effect.tapError((error) => bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: error.toObject() })),
-                  Effect.isSuccess,
+                yield* Session.discardContinuation(input.sessionID, continueMsg.id, requestUser.info.id).pipe(
+                  Effect.catch(continuationFailed),
                 )
-                if (!discarded) return "stop"
               } else yield* session.removeMessage({ sessionID: input.sessionID, messageID: continueMsg.id })
             }
           }

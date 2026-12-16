@@ -295,6 +295,58 @@ it.live("hosted Astra switches before the actual prompt on the last allowed step
   }), { config: (url) => ({ ...config(url), agent: { build: { steps: 1 } } }) }),
 )
 
+it.live("a local deadline blocks tool calls arriving late in a Responses stream", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Late tool" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const gate = Promise.withResolvers<void>()
+    yield* Effect.addFinalizer(() => Effect.sync(() => gate.resolve()))
+    yield* llm.push(response([call("late")], { wait: gate.promise }))
+    const run = yield* prompt.prompt({ ...base, sessionID }).pipe(Effect.forkScoped)
+    yield* llm.wait(1).pipe(Effect.timeout("8 seconds"))
+    yield* Effect.sleep(1600)
+    gate.resolve()
+    const stopped = yield* Fiber.join(run)
+    expect(stopped.info).toMatchObject({ error: { name: "ModelError", data: { message: expect.stringContaining("local Astra") } } })
+    expect((yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).some((p) => p.type === "tool")).toBe(false)
+    expect(yield* llm.hits).toHaveLength(1)
+  }), { config: (url) => {
+    const settings = config(url)
+    const model = settings.provider.test.models.alias
+    return { ...settings, provider: { test: { ...settings.provider.test, models: {
+      alias: { ...model, variants: { persistent: { astraClock: "local", astraMaxDurationMs: 1500 } } },
+    } } } }
+  } }),
+)
+
+it.live("hosted compaction reports a failed continuation and keeps the original deadline", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Compaction failure" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    yield* rejectWrite(sql`CREATE TEMP TRIGGER reject_astra_write BEFORE UPDATE OF user_id ON session_astra_response
+      WHEN new.user_id <> old.user_id
+      BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`)
+    const cutoff = deadline()
+    yield* llm.push(response([cutoff, call("once")]))
+    yield* llm.error(400, { error: { message: "Invalid parameter", type: "invalid_request_error" } })
+    yield* prompt.prompt({ ...base, sessionID })
+    const compaction = yield* SessionCompaction.Service
+    const parentID = yield* compaction.create({ sessionID, agent: "build", model: ref, auto: true })
+    const messages = yield* sessions.messages({ sessionID })
+    yield* llm.text("Summary of work")
+    expect(yield* compaction.process({ sessionID, parentID, messages, auto: true })).toBe("stop")
+    expect((yield* sessions.messages({ sessionID })).at(-1)?.info).toMatchObject({
+      summary: true, finish: "error", error: { name: "ModelError", data: { message: expect.stringContaining("save the continuation") } },
+    })
+    expect((yield* journal(sessionID))[0]?.output).toEqual([cutoff, call("once")])
+    expect(yield* llm.hits).toHaveLength(3)
+  }), { config }),
+)
+
 it.live("hosted continuation rollback reports a transfer failure and preserves the previous parent", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
     const sessions = yield* Session.Service

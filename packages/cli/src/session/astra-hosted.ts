@@ -198,11 +198,7 @@ export function step(
       }
       return { request, capture, complete: () => !!pending, exceeded: () => !!pending?.expired }
     }
-    function commit() {
-      if (pending) persist(pending)
-      return cutoff()
-    }
-    return { attempt, commit }
+    return { attempt, commit: () => { if (pending) persist(pending) } }
   }
   const limit = cutoff()
   return {
@@ -243,7 +239,7 @@ export function step(
         return { ...msg, parts: [anchor, ...msg.parts] }
       })
     },
-    cutoff: limit,
+    get cutoff() { return cutoff() },
     expired: rows.some((row) => row.expired) || (limit != null && limit <= Date.now()),
     markExpired: () => Database.use((db) => db.update(Response).set({ expired: true })
       .where(and(eq(Response.session_id, sessionID), eq(Response.user_id, userID)))

@@ -136,9 +136,8 @@ export type ProposedToolCall = {
  * processor can replay it: lay down the reasoning/text parts and actually
  * execute the tool calls via the execute-bearing tools.
  */
-export type ReplayInput = {
-  commitHosted?: () => number | undefined
-  astraExpiresAt?: number
+export type ReplayInput = Pick<LLM.StreamInput, "astraExpiresAt" | "astraHosted"> & {
+  commitHosted?: () => void
   reasoning?: string
   reasoningMetadata?: Record<string, any>
   text?: string
@@ -305,6 +304,12 @@ export const layer: Layer.Layer<
       // so capturing inside the event handler can be too late.
       const initialSnapshot = yield* snapshot.track()
       const toolGate = new ToolGate()
+      let clock: Pick<LLM.StreamInput, "astraExpiresAt" | "astraHosted"> | undefined
+      const checkToolTime = Effect.suspend(() => {
+        const deadline = clock?.astraHosted?.cutoff ?? clock?.astraExpiresAt
+        if (deadline == null || Date.now() < deadline) return Effect.void
+        return Effect.fail(new MessageV2.ModelError({ message: clock?.astraHosted ? AstraHosted.expired : AstraClock.expired }))
+      })
       let toolScope = yield* Scope.make()
       let toolsClosed = false
       const closeTools = () => Effect.gen(function* () {
@@ -535,6 +540,8 @@ export const layer: Layer.Layer<
         const execution = Effect.gen(function* () {
           yield* Deferred.await(toolReady(callID))
           return yield* toolGate.run(options?.gateTool ?? tool, callID, Effect.gen(function* () {
+            // The call may have waited behind an earlier tool since registration.
+            yield* checkToolTime
             const call = ctx.toolcalls[callID]
             if (!call) return yield* Effect.fail(new Error("Tool call is not registered"))
             yield* session.mutateToolPart(call, (part) => {
@@ -574,6 +581,8 @@ export const layer: Layer.Layer<
       }
 
       const handleEvent = Effect.fnUntraced(function* (value: StreamEvent) {
+        if ((value.type === "tool-input-start" || value.type === "tool-call") && !value.providerExecuted)
+          yield* checkToolTime
         switch (value.type) {
           case "start":
             // First provider frame of this process() marks busy. Later frames belong
@@ -1052,6 +1061,7 @@ export const layer: Layer.Layer<
 
       const process = Effect.fn("SessionProcessor.process")(function* (streamInput: LLM.StreamInput) {
         slog.info("process")
+        clock = streamInput
         ctx.needsOverflowHandling = false
         const cfg = yield* config.get()
         ctx.shouldBreak = cfg.experimental?.continue_loop_on_deny !== true
@@ -1388,6 +1398,7 @@ export const layer: Layer.Layer<
 
       const replay = Effect.fn("SessionProcessor.replay")(function* (input: ReplayInput) {
         slog.info("replay", { toolCalls: input.toolCalls.length, finish: input.finishReason })
+        clock = input
         ctx.needsOverflowHandling = false
         ctx.shouldBreak = (yield* config.get()).experimental?.continue_loop_on_deny !== true
 
@@ -1401,12 +1412,12 @@ export const layer: Layer.Layer<
 
         return yield* Effect.gen(function* () {
           yield* Effect.gen(function* () {
-            const expiresAt = input.commitHosted ? yield* Effect.try({
+            if (input.commitHosted) yield* Effect.try({
               try: input.commitHosted,
               catch: (cause) => new MessageV2.ModelError({
                 message: "Could not save the Astra hosted response. No tools were started.",
               }, { cause }),
-            }) : input.astraExpiresAt
+            })
             ctx.currentText = undefined
             ctx.reasoningMap = {}
 
@@ -1468,10 +1479,6 @@ export const layer: Layer.Layer<
 
             for (const call of input.toolCalls) {
               if (ctx.needsOverflowHandling || ctx.blocked) break
-              if (expiresAt != null && Date.now() >= expiresAt)
-                return yield* Effect.fail(new MessageV2.ModelError({
-                  message: input.commitHosted ? AstraHosted.expired : AstraClock.expired,
-                }))
               yield* handleEvent({
                 type: "tool-input-start",
                 id: call.toolCallId,

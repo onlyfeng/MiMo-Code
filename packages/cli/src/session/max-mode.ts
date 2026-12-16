@@ -475,6 +475,7 @@ export const runMaxStep = (input: MaxStepInput): Effect.Effect<SessionProcessor.
     return yield* input.handle.replay({
       commitHosted: winner.astraDraw?.commit,
       astraExpiresAt: input.astraExpiresAt,
+      astraHosted: input.astraHosted,
       reasoning: winner.reasoning,
       reasoningMetadata: winner.reasoningMetadata,
       text: winner.text,
