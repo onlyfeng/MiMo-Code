@@ -8,7 +8,7 @@ import { Global } from "../../../src/global"
 import { App } from "../../../src/cli/cmd/tui/app"
 import { ArgsProvider } from "../../../src/cli/cmd/tui/context/args"
 import { ExitProvider } from "../../../src/cli/cmd/tui/context/exit"
-import { KVProvider } from "../../../src/cli/cmd/tui/context/kv"
+import { KVProvider, useKV } from "../../../src/cli/cmd/tui/context/kv"
 import { LanguageProvider } from "../../../src/cli/cmd/tui/context/language"
 import { LocalProvider, useLocal } from "../../../src/cli/cmd/tui/context/local"
 import { ProjectProvider } from "../../../src/cli/cmd/tui/context/project"
@@ -178,6 +178,7 @@ async function mount(input: { entries: Entry[]; other?: Entry[]; history?: Promi
   })
   let ctx!: {
     local: ReturnType<typeof useLocal>
+    kv: ReturnType<typeof useKV>
     route: ReturnType<typeof useRoute>
   }
   let done!: () => void
@@ -186,9 +187,10 @@ async function mount(input: { entries: Entry[]; other?: Entry[]; history?: Promi
   })
   function Probe() {
     const local = useLocal()
+    const kv = useKV()
     const route = useRoute()
     onMount(() => {
-      ctx = { local, route }
+      ctx = { local, route, kv }
       done()
     })
     return <App />
@@ -280,13 +282,33 @@ describe("resuming a session's variant (FC-030)", () => {
     try {
       await wait(() => resumed(h))
       expect(h.local.model.variant.current()).toBe("persistent")
-      h.route.navigate({ type: "session", sessionID: OTHER, sideChat: { ...RESUMED, variant: "low" } })
+      h.kv.set(`side_chat:${OTHER}`, { ...RESUMED, variant: "low", created: 2 })
+      h.route.navigate({ type: "session", sessionID: OTHER })
       await wait(() => h.local.agent.current()?.name === "plan")
       expect(h.local.model.variant.current()).toBe("low")
       await unchanged({ "test/other-model": "persistent" })
       h.route.navigate({ type: "session", sessionID: SESSION })
       await wait(() => h.local.agent.current()?.name === "build")
       expect(h.local.model.variant.current()).toBe("persistent")
+      h.route.navigate({ type: "session", sessionID: OTHER })
+      await wait(() => h.local.agent.current()?.name === "plan")
+      expect(h.local.model.variant.current()).toBe("low")
+    } finally {
+      h.kv.delete(`side_chat:${OTHER}`)
+      h.destroy()
+    }
+  }, 20000)
+
+  test("the first user turn in a side chat replaces its initial choice", async () => {
+    const model = { ...RESUMED, variant: "persistent" }
+    const h = await mountAfterLoad([{ model }], [{ model }, { agent: "plan", model }])
+    try {
+      await wait(() => resumed(h))
+      h.kv.set(`side_chat:${OTHER}`, { ...RESUMED, variant: "low", created: 1 })
+      h.route.navigate({ type: "session", sessionID: OTHER })
+      await wait(() => h.local.agent.current()?.name === "plan")
+      expect(h.local.model.variant.current()).toBe("persistent")
+      expect(h.kv.get(`side_chat:${OTHER}`)).toBeUndefined()
     } finally {
       h.destroy()
     }

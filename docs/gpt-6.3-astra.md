@@ -77,7 +77,7 @@ mimo run --model test/alias --variant persistent "运行测试，跟进到测试
 - `clock_curr_time` 读取本机时间和截止时间。`clock_sleep` 接受 1 至 43,200,000 毫秒的整数 `duration_ms`。新输入会唤醒等待，取消会中止等待。工具遵守会话权限和 Agent 工具白名单。可在 `permission` 中将 `clock_sleep` 设为 `"deny"`。
 - 内置提示词会引导模型先检查代码和上下文。确实需要用户决定且当前请求可调用 `question` 时，模型会收到使用该工具的指引，包括在回合结束时。自定义 Agent 提示词保持原样，计划审批仍由 `plan_exit` 处理。
 - 子代理、标题、网页辅助请求和 MaxMode 判官不使用主会话时钟。MaxMode 只保存胜出候选的托管状态。无状态的 `/v1/chat/completions` 转发服务拒绝两种持续档位。
-- 单次只读提问使用 `/btw`。在使用持续档位的会话中，`/fork` 的 **Side chat (full session)** 会复制完整历史，优先选该模型可用的 `medium` 等固定档位。菜单会显示选中的档位，不改全局偏好。它是可继续对话、按会话权限使用工具的独立分叉。**Full session** 保留原档位，单独计时。命令行可用 `mimo run --continue --fork --variant medium "请解释这段代码"` 显式选择固定档位。
+- 单次只读提问使用 `/btw`。在使用持续档位的会话中，`/fork` 的 **Side chat (full session)** 会复制完整历史，优先选该模型可用的 `medium` 等固定档位。菜单会显示选中的档位，不改全局偏好。首次发送前，在同一台机器的 TUI 重开侧聊仍会使用该档位。发送后按侧聊自己的最新消息恢复。它是可继续对话、按会话权限使用工具的独立分叉。**Full session** 保留原档位，单独计时。命令行可用 `mimo run --continue --fork --variant medium "请解释这段代码"` 显式选择固定档位。
 
 持续任务频繁检索大型工作区时，可按项目配置 [Grep 和 Glob 的搜索范围](search-bounds.md)。搜索限制独立于模型和档位。
 

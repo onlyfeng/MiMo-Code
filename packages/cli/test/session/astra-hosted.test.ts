@@ -347,6 +347,29 @@ for (const compact of [false, true]) {
   )
 }
 
+it.live("hosted Astra keeps the cutoff when recovery drops a step before its first tool", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Empty step" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const cutoff = deadline()
+    yield* llm.push(response([cutoff, call("unstarted")]))
+    yield* llm.error(400, { error: { message: "Invalid parameter", type: "invalid_request_error" } })
+    const failed = yield* prompt.prompt({ ...base, sessionID })
+    // Reproduce the journaled state before the first tool part was recorded.
+    const tool = (yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).find((p) => p.type === "tool")!
+    yield* sessions.removePart({ sessionID, messageID: tool.messageID, partID: tool.id })
+    yield* llm.push(response([message("Recovered.")]))
+    const resumed = yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
+    expect(resumed.info).toMatchObject({ finish: "stop" })
+    expect((yield* sessions.messages({ sessionID })).some((m) => m.info.id === tool.messageID)).toBe(false)
+    const input = wire((yield* llm.hits).at(-1)!.body, false)
+    expect(input.filter((item) => item.type === "reasoning_deadline")).toEqual([cutoff])
+    expect(input).not.toContainEqual(call("unstarted"))
+  }), { config }),
+)
+
 it.live("hosted Astra isolates simultaneous clocks and cancels only the stopped session", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
     const sessions = yield* Session.Service

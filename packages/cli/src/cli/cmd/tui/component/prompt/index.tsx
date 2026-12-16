@@ -702,9 +702,13 @@ export function Prompt(props: PromptProps) {
   createEffect(() => {
     const sessionID = props.sessionID
     const msg = lastUserMessage()
+    if (!sessionID || !msg || (msg.model?.variant === "persistent" && !kv.ready)) return
+    // Only copied history gets the fork's initial choice. Its first new turn owns the variant thereafter.
+    const key = `side_chat:${sessionID}`
+    const side: (UserMessage["model"] & { created: number }) | undefined = kv.get(key)
+    if (side && msg.time.created > side.created) kv.delete(key)
 
     if (sessionID !== syncedSessionID) {
-      if (!sessionID || !msg) return
       syncedSessionID = sessionID
 
       // Only set agent if it's a primary agent (not a subagent)
@@ -714,9 +718,9 @@ export function Prompt(props: PromptProps) {
         if (!args.agent) local.agent.set(msg.agent)
         if (msg.model) {
           local.model.set(msg.model)
-          const side = route.data.type === "session" && route.data.sessionID === sessionID ? route.data.sideChat : undefined
           local.model.variant.resume(
-            side && msg.model.variant === "persistent" && side.modelID === msg.model.modelID && side.providerID === msg.model.providerID
+            side && msg.time.created <= side.created && msg.model.variant === "persistent" &&
+              side.modelID === msg.model.modelID && side.providerID === msg.model.providerID
               ? side
               : msg.model,
           )

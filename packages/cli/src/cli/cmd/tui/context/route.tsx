@@ -11,8 +11,6 @@ export type HomeRoute = {
 export type SessionRoute = {
   type: "session"
   sessionID: string
-  /** Initial choice for a separate conversation. Never saved to model.json. */
-  sideChat?: { providerID: string; modelID: string; variant: string }
   agentID?: string
   /** When set, the session view renders the full-screen workflow detail page for
    * this run (replacing the message stream), mirroring how agentID renders a

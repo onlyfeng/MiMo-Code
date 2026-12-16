@@ -297,6 +297,35 @@ it.live("Astra keeps the complete previous request prefix through tools and iden
   }), { config }),
 )
 
+it.live("a local time limit that expires in a plugin hook stops dispatch", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ dir, llm }) {
+    const plugin = path.join(dir, "slow-headers.mjs")
+    const marker = path.join(dir, "headers.txt")
+    yield* Effect.promise(() => Bun.write(plugin, `
+      export default async () => ({
+        "chat.headers": async () => {
+          await Bun.write(${JSON.stringify(marker)}, "started")
+          await Bun.sleep(1700)
+        },
+      })
+    `))
+    yield* Effect.promise(() => Bun.write(path.join(dir, "mimocode.json"), JSON.stringify({
+      ...limited(llm.url, 1500), plugin: [pathToFileURL(plugin).href],
+    })))
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Slow hook" })).id
+    yield* llm.text("unexpected dispatch")
+    const stopped = yield* prompt.prompt({
+      sessionID, agent: "build", model: ref, variant: "persistent",
+      parts: [{ type: "text", text: "Check the project." }],
+    })
+    expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(true)
+    expect(stopped.info).toMatchObject({ error: { name: "ModelError", data: { message: Clock.expired } } })
+    expect(yield* llm.hits).toHaveLength(0)
+  })),
+)
+
 it.live("a local time limit clamps sleep, stops dispatch and allows an independent new turn", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
     const sessions = yield* Session.Service

@@ -4,6 +4,7 @@ import { DialogSelect, type DialogSelectOption } from "@tui/ui/dialog-select"
 import type { TextPart } from "@mimo-ai/sdk/v2"
 import { Locale } from "@/util"
 import { useSDK } from "@tui/context/sdk"
+import { useKV } from "@tui/context/kv"
 import { useRoute } from "@tui/context/route"
 import { useDialog, type DialogContext } from "../../ui/dialog"
 import type { PromptInfo } from "@tui/component/prompt/history"
@@ -14,6 +15,7 @@ export function DialogForkFromTimeline(props: { sessionID: string; onMove: (mess
   const sync = useSync()
   const dialog = useDialog()
   const sdk = useSDK()
+  const kv = useKV()
   const route = useRoute()
 
   onMount(() => {
@@ -29,11 +31,8 @@ export function DialogForkFromTimeline(props: { sessionID: string; onMove: (mess
     const fork = async (dialog: DialogContext, variant?: string) => {
       const forked = await sdk.client.session.fork({ sessionID: props.sessionID })
       if (!forked.data) return
-      route.navigate({
-        type: "session",
-        sessionID: forked.data.id,
-        sideChat: last && variant ? { ...last, variant } : undefined,
-      })
+      if (last && variant) kv.set(`side_chat:${forked.data.id}`, { ...last, variant, created: forked.data.time.created })
+      route.navigate({ type: "session", sessionID: forked.data.id })
       dialog.clear()
     }
     const options: DialogSelectOption<string | undefined>[] = [

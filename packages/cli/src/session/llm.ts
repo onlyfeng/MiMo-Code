@@ -887,6 +887,9 @@ const live: Layer.Layer<
                 providerID: input.model.providerID, modelID: input.model.id, sdk: input.model.api.npm,
                 agent: input.agent.name, ephemeral: !!input.ephemeral, format: input.user.format?.type,
               }, async () => {
+                // Plugin hooks and request preparation can consume the remaining budget.
+                if (input.astraExpiresAt != null && Date.now() >= input.astraExpiresAt)
+                  throw new MessageV2.ModelError({ message: input.astraHosted ? AstraHosted.expired : AstraClock.expired })
                 const forwardRaw = params.includeRawChunks === true
                 params.includeRawChunks = true
                 const hosted = (input.astraDraw ?? input.astraHosted?.draw(false))?.attempt()

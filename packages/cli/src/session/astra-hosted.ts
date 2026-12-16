@@ -148,9 +148,7 @@ export function step(
           fail("Astra hosted Persistent requires a reasoning_deadline item. Check the route or select a fixed effort.")
         if (!exceeded && next && cutoff != null && Date.parse(String(next.deadline)) !== cutoff)
           fail("Astra hosted Persistent received a different deadline during a continuation.")
-        // Recovery removes empty assistant shells. Anchor an expired turn to
-        // its user so the guard survives that cleanup even with no text.
-        pending = { ...owner, message_id: exceeded ? userID : messageID, route, switched, output, expired: exceeded }
+        pending = { ...owner, message_id: messageID, route, switched, output, expired: exceeded }
         if (!defer) persist(pending)
       }
       return { request, capture, complete: () => !!pending, exceeded: () => !!pending?.expired }

@@ -139,7 +139,8 @@ export const SessionAstraBudgetTable = sqliteTable(
 export const SessionAstraResponseTable = sqliteTable(
   "session_astra_response",
   {
-    message_id: text().$type<MessageID>().primaryKey().references(() => MessageTable.id, { onDelete: "cascade" }),
+    // Recovery may discard an empty assistant. Its cutoff belongs to the user turn.
+    message_id: text().$type<MessageID>().primaryKey(),
     session_id: text().$type<SessionID>().notNull().references(() => SessionTable.id, { onDelete: "cascade" }),
     user_id: text().$type<MessageID>().notNull().references(() => MessageTable.id, { onDelete: "cascade" }),
     route: text().notNull(),
