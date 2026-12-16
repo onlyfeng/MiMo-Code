@@ -621,7 +621,7 @@ export const layer: Layer.Layer<
               // displayed thinking duration reflects the real candidate latency
               // instead of the ~1ms synthetic replay. Live streams omit `time`.
               time: { start: (value as { time?: { start: number } }).time?.start ?? Date.now() },
-              metadata: value.providerMetadata,
+              metadata: clock?.astraHosted ? undefined : value.providerMetadata,
             }
             yield* session.updatePart(ctx.reasoningMap[value.id])
             ctx.stepPartIds.push(ctx.reasoningMap[value.id].id)
@@ -632,7 +632,7 @@ export const layer: Layer.Layer<
             if (!(value.id in ctx.reasoningMap)) return
             ctx.reasoningMap[value.id].text += value.text
             checkTextNgram(value.text)
-            if (value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
+            if (!clock?.astraHosted && value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
             yield* session.updatePartDelta({
               sessionID: ctx.reasoningMap[value.id].sessionID,
               messageID: ctx.reasoningMap[value.id].messageID,
@@ -647,7 +647,7 @@ export const layer: Layer.Layer<
             // oxlint-disable-next-line no-self-assign -- reactivity trigger
             ctx.reasoningMap[value.id].text = ctx.reasoningMap[value.id].text
             ctx.reasoningMap[value.id].time = { ...ctx.reasoningMap[value.id].time, end: Date.now() }
-            if (value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
+            if (!clock?.astraHosted && value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
             yield* session.updatePart(ctx.reasoningMap[value.id])
             delete ctx.reasoningMap[value.id]
             return

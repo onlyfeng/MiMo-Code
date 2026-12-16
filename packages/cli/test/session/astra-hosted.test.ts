@@ -549,6 +549,8 @@ it.live("hosted goal re-entry accepts turn_start but keeps the initial task cuto
     const messages = yield* sessions.messages({ sessionID })
     const step = yield* storage(() => Hosted.step(sessionID, rows[0].user_id, undefined, MessageID.ascending(), model, messages))
     expect(step.cutoff).toBe(Date.parse(initial.deadline))
+    yield* sessions.removeMessage({ sessionID, messageID: rows[0].message_id })
+    expect((yield* journal(sessionID))[0]?.output).toEqual([initial])
     yield* prompt.cancel(sessionID)
     expect(yield* journal(sessionID)).toEqual([])
   }), { config }),

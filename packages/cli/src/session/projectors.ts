@@ -3,7 +3,7 @@ import type { MessageID, PartID, SessionID } from "./schema"
 import { SyncEvent } from "@/sync"
 import * as Session from "./session"
 import { MessageV2 } from "./message-v2"
-import { SessionTable, MessageTable, PartTable } from "./session.sql"
+import { SessionTable, MessageTable, PartTable, SessionAstraResponseTable } from "./session.sql"
 import { ActorRegistryTable } from "@/actor/actor.sql"
 import { ACTIVITY_COALESCE_MS } from "@/actor/schema"
 import { Log } from "../util"
@@ -155,6 +155,11 @@ export default [
   SyncEvent.project(MessageV2.Event.Removed, (db, data) => {
     MessageV2.Event.Removed.schema.parse(data)
     assertMessageOwner(db, data.sessionID, data.messageID)
+    // Forget the deleted response without granting a fresh clock to a resumed turn.
+    const response = SessionAstraResponseTable
+    const match = and(eq(response.session_id, data.sessionID), eq(response.message_id, data.messageID))
+    const row = db.select({ output: response.output }).from(response).where(match).get()
+    if (row) db.update(response).set({ output: row.output.filter((item) => item.type === "reasoning_deadline") }).where(match).run()
     db.delete(MessageTable)
       .where(and(eq(MessageTable.id, data.messageID), eq(MessageTable.session_id, data.sessionID)))
       .run()
