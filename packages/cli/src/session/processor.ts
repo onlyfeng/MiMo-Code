@@ -126,6 +126,8 @@ export function shouldAutoResumeAfterTools(input: {
 export type ProposedToolCall = {
   toolCallId: string
   toolName: string
+  providerExecuted?: boolean
+  providerResult?: Extract<LLM.Event, { type: "tool-result" | "tool-error" }>
   input: Record<string, any>
   providerMetadata?: Record<string, any>
 }
@@ -1493,11 +1495,12 @@ export const layer: Layer.Layer<
 
             for (const call of input.toolCalls) {
               if (ctx.needsOverflowHandling || ctx.blocked) break
-              yield* checkToolTime
+              if (!call.providerExecuted) yield* checkToolTime
               yield* handleEvent({
                 type: "tool-input-start",
                 id: call.toolCallId,
                 toolName: call.toolName,
+                providerExecuted: call.providerExecuted,
                 providerMetadata: call.providerMetadata,
               } as unknown as StreamEvent)
               yield* handleEvent({
@@ -1505,9 +1508,14 @@ export const layer: Layer.Layer<
                 toolCallId: call.toolCallId,
                 toolName: call.toolName,
                 input: call.input,
+                providerExecuted: call.providerExecuted,
                 providerMetadata: call.providerMetadata,
               } as unknown as StreamEvent)
 
+              if (call.providerExecuted) {
+                if (call.providerResult) yield* handleEvent(call.providerResult)
+                continue
+              }
               const t = input.tools[call.toolName]
               if (!t || !t.execute) {
                 yield* handleEvent({

@@ -1435,6 +1435,8 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
             const useProviderOutput =
               !part.state.time.compacted &&
               !differentModel &&
+              // A stored request cannot reference an earlier stateless provider search.
+              !(msg.info.variant === "persistent" && part.metadata?.providerExecuted && model.options.store === true) &&
               part.state.providerOutput !== undefined &&
               Buffer.byteLength(safeStringify(part.state.providerOutput, { bigint: true }).serialized, "utf8") <=
                 MODEL_VISIBLE_TEXT_CAP_BYTES

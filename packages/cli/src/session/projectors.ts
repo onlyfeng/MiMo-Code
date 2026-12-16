@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import { NotFoundError, eq, and, sql, type Database } from "../storage"
 import type { MessageID, PartID, SessionID } from "./schema"
 import { SyncEvent } from "@/sync"
@@ -193,6 +194,8 @@ export default [
       if (current) {
         const tool = MessageV2.ToolPart.parse({ ...current.data, id: current.id, sessionID: current.session_id, messageID: current.message_id })
         if (tool.callID !== rest.callID) throw new Error("Tool call identity mismatch")
+        if ((tool.state.status === "completed" || tool.state.status === "error") &&
+          !isDeepStrictEqual(tool.state.input, rest.state.input)) forgetResponse(db, sessionID, messageID)
         if (tool.execution === "started") rest.execution = "started"
         if ((tool.state.status === "completed" || tool.state.status === "error") &&
           (source.replay || rest.state.status !== tool.state.status)) rest.state = tool.state

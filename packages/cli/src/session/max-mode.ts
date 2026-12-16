@@ -204,10 +204,17 @@ export const runCandidate = (input: MaxStepInput, index: number): Effect.Effect<
           candidate.toolCalls.push({
             toolCallId: event.toolCallId,
             toolName: event.toolName,
+            providerExecuted: event.providerExecuted,
             input: (event.input as Record<string, any>) ?? {},
             providerMetadata: event.providerMetadata,
           })
           break
+        case "tool-result":
+        case "tool-error": {
+          const call = candidate.toolCalls.find((item) => item.toolCallId === event.toolCallId)
+          if (call?.providerExecuted) call.providerResult = event
+          break
+        }
         case "finish-step":
           candidate.finishReason = event.finishReason ?? candidate.finishReason
           candidate.rawFinishReason = event.rawFinishReason

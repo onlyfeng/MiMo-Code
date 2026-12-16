@@ -246,6 +246,11 @@ for (const replay of ["text", "native"] as const) {
         expect(JSON.stringify(input)).not.toContain("web_search_call")
         expect(JSON.stringify(input)).toContain("[web_search]")
       }
+      yield* llm.text("Fixed effort.")
+      yield* prompt.prompt({ ...base, sessionID, variant: "high" })
+      const fixed = JSON.stringify((yield* llm.hits)[2].body.input)
+      expect(fixed).toContain("[web_search]")
+      expect(fixed).not.toContain("ws_test")
     }), { config: (url) => ({ ...config(url), websearch: { native: { test: { replay } } } }) }),
   )
 }
@@ -551,6 +556,10 @@ it.live("hosted goal re-entry accepts turn_start but keeps the initial task cuto
     expect(step.cutoff).toBe(Date.parse(initial.deadline))
     const part = messages.find((m) => m.info.id === rows[0].message_id)?.parts.find((p) => p.type === "text")
     if (!part) throw new Error("Missing delivered answer")
+    const tool = messages.flatMap((m) => m.parts).find((p) => p.type === "tool")
+    if (!tool || tool.state.status !== "completed") throw new Error("Missing delivered tool")
+    yield* sessions.updatePart({ ...tool, state: { ...tool.state, input: { pattern: "redacted" } } })
+    expect((yield* journal(sessionID)).find((row) => row.message_id === tool.messageID)?.output).toEqual([renewal])
     yield* sessions.removePart({ sessionID, messageID: part.messageID, partID: part.id })
     expect((yield* journal(sessionID))[0]?.output).toEqual([initial])
     yield* sessions.removeMessage({ sessionID, messageID: rows[0].message_id })
@@ -791,7 +800,7 @@ it.live("MaxMode replays only the winning hosted clock and never gives it to the
     const sessionID = (yield* sessions.create({ title: "Ensemble" })).id
     yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
     const choices = ["a", "b"].map((id) => [{ ...deadline(), id: "rd_" + id }, call(id)] as const)
-    yield* llm.push(response([...choices[0]]), response([...choices[1]]))
+    yield* llm.push(response([choices[0][0], search, choices[0][1]]), response([choices[1][0], search, choices[1][1]]))
     yield* llm.text("1")
     yield* llm.push(response([message("Done A.")]), response([message("Done B.")]))
     yield* llm.text("0")
@@ -800,11 +809,13 @@ it.live("MaxMode replays only the winning hosted clock and never gives it to the
     const hits = yield* llm.hits
     expect(hits).toHaveLength(6)
     const tools = (yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).filter((part) => part.type === "tool")
-    expect(tools).toHaveLength(1)
-    const winner = choices.find((choice) => choice[1].call_id === tools[0].callID)
+    expect(tools).toMatchObject([{ tool: "web_search", state: { status: "completed" } }, { tool: "glob" }])
+    const winner = choices.find((choice) => choice[1].call_id === tools[1].callID)
     expect(winner).toBeDefined()
     for (const i of [3, 4]) {
       const replay = wire(hits[i].body, false)
+      expect(replay).toContainEqual(search)
+      expect(replay.filter((item) => item.type === "function_call_output")).toHaveLength(1)
       expect(replay.filter((item) => item.type === "reasoning_deadline" || item.type === "function_call")).toEqual([...winner!])
     }
     for (const i of [2, 5]) {
@@ -812,7 +823,7 @@ it.live("MaxMode replays only the winning hosted clock and never gives it to the
       expect(hits[i].body.reasoning).not.toHaveProperty("experimental")
       expect(JSON.stringify(hits[i].body.input)).not.toContain("reasoning_deadline")
     }
-  }), { config: (url) => ({ ...config(url), experimental: { maxMode: { candidates: 2 } } }) }),
+  }), { config: (url) => ({ ...config(url), experimental: { maxMode: { candidates: 2 } }, websearch: { native: { test: { replay: "native" } } } }) }),
 )
 
 it.live("hosted journal cleanup failure preserves a completed turn and blocks an unsafe next dispatch", () =>
