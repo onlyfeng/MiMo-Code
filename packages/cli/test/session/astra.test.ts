@@ -297,27 +297,39 @@ it.live("Astra keeps the complete previous request prefix through tools and iden
   }), { config }),
 )
 
-it.live("an expired turn stops before dispatching a queued subtask", () =>
-  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
-    const sessions = yield* Session.Service
-    const prompt = yield* SessionPrompt.Service
-    const sessionID = (yield* sessions.create({ title: "Queued command" })).id
-    const id = MessageID.ascending()
-    yield* sessions.commitUserMessage({
-      id, sessionID, role: "user", agent: "build", time: { created: Date.now() },
-      model: { ...ref, variant: "persistent" },
-    }, [{
-      id: PartID.ascending(), messageID: id, sessionID, type: "subtask",
-      agent: "explore", command: "delegate", prompt: "Inspect the project.", description: "Inspect",
-    }])
-    yield* storage(() => Clock.advance(sessionID, id, undefined, Date.now() - 2000, 1000))
-    yield* llm.text("Unexpected subtask")
-    const stopped = yield* prompt.loop({ sessionID })
-    expect(stopped.info).toMatchObject({ error: { name: "ModelError", data: { message: Clock.expired } } })
-    expect((yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).some((p) => p.type === "tool")).toBe(false)
-    expect(yield* llm.hits).toHaveLength(0)
-  }), { config: (url) => limited(url, 1000) }),
-)
+for (const when of ["before dispatch", "during the hook"]) {
+  it.live(`a queued subtask stops when the cutoff passes ${when}`, () =>
+    provideTmpdirServer(Effect.fnUntraced(function* ({ dir, llm }) {
+      const hook = when === "during the hook"
+      const plugin = path.join(dir, "before-subtask.mjs")
+      yield* Effect.tryPromise(() => Bun.write(plugin, `
+        export default async () => ({ "tool.execute.before": () => Bun.sleep(2200) })
+      `))
+      yield* Effect.tryPromise(() => Bun.write(path.join(dir, "mimocode.json"), JSON.stringify({
+        ...limited(llm.url, 2000), plugin: [pathToFileURL(plugin).href],
+      })))
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const sessionID = (yield* sessions.create({ title: "Queued command" })).id
+      const id = MessageID.ascending()
+      yield* sessions.commitUserMessage({
+        id, sessionID, role: "user", agent: "build", time: { created: Date.now() },
+        model: { ...ref, variant: "persistent" },
+      }, [{
+        id: PartID.ascending(), messageID: id, sessionID, type: "subtask",
+        agent: "explore", command: "delegate", prompt: "Inspect the project.", description: "Inspect",
+      }])
+      yield* storage(() => Clock.advance(sessionID, id, undefined, Date.now() - (hook ? 0 : 3000), 2000))
+      yield* llm.text("Unexpected subtask")
+      const stopped = yield* prompt.loop({ sessionID })
+      expect(stopped.info).toMatchObject({ error: { name: "ModelError", data: { message: Clock.expired } } })
+      const calls = (yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).filter((p) => p.type === "tool")
+      if (hook) expect(calls).toMatchObject([{ state: { status: "error" } }])
+      else expect(calls).toHaveLength(0)
+      expect(yield* llm.hits).toHaveLength(0)
+    })),
+  )
+}
 
 it.live("a local time limit that expires in a plugin hook stops dispatch", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ dir, llm }) {

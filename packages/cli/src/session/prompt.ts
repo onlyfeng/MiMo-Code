@@ -2956,6 +2956,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
 
     const handleSubtask = Effect.fn("SessionPrompt.handleSubtask")(function* (input: {
       task: MessageV2.SubtaskPart
+      deadlineReached: () => boolean
       model: Provider.Model
       lastUser: MessageV2.User
       sessionID: SessionID
@@ -3025,8 +3026,9 @@ End your turn by requesting a necessary clarification or by submitting the finis
       let error: Error | undefined
       const taskAbort = new AbortController()
       const runApproval = yield* RunApproval.current
-      const result = yield* actorTool
-        .execute(taskArgs, {
+      const result = yield* Effect.gen(function* () {
+        if (input.deadlineReached()) return yield* Effect.fail(new Error("Astra Persistent deadline reached"))
+        return yield* actorTool.execute(taskArgs, {
           runApproval,
           agent: task.agent,
           messageID: assistantMessage.id,
@@ -3053,6 +3055,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
               })
               .pipe(RunApproval.provide(runApproval), Effect.orDie),
         })
+      })
         .pipe(
           Effect.catchCause((cause) => {
             const defect = Cause.squash(cause)
@@ -3130,7 +3133,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
         } satisfies MessageV2.ToolPart)
       }
 
-      if (!task.command) return
+      if (!task.command || input.deadlineReached()) return
 
       const summaryUserMsg: MessageV2.User = {
         id: MessageID.ascending(),
@@ -4878,6 +4881,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
         let runFirstUserID: MessageID | undefined
         let astraTime: AstraClock.Turn | undefined
         let astraExpiresAt: number | undefined
+        const deadlineReached = () => astraExpiresAt != null && Date.now() >= astraExpiresAt
         let savedClock: "local" | "hosted" | "unreadable" | undefined
         let astraReminders: AstraClock.Reminders | undefined
         let hostedUser: MessageID | undefined
@@ -5363,7 +5367,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
         // error so a flaky judge can never trap the user.
         const goalGate = Effect.fn("SessionPrompt.goalGate")(function* (lastUser: MessageV2.User, assistant: MessageV2.Assistant) {
           if ((agentID ?? "main") !== "main" || assistant.error) return false
-          if (astraExpiresAt != null && Date.now() >= astraExpiresAt) return false
+          if (deadlineReached()) return false
           const active = yield* goal.get(sessionID)
           if (!active) return false
 
@@ -6451,14 +6455,14 @@ End your turn by requesting a necessary clarification or by submitting the finis
             savedClock = saved.mode
             astraExpiresAt = saved.cutoff
           }
-          const expired = astraExpiresAt != null && Date.now() >= astraExpiresAt
+          const expired = deadlineReached()
           if (expired) skipOverflowCheck = true
 
           // Expired tasks fall through to the parent turn's existing error handling.
           const task = tasks.pop()
           if (task?.type === "subtask" && !expired) {
             yield* handleSubtask({
-              task, model, lastUser, sessionID, session, msgs,
+              task, model, lastUser, sessionID, session, msgs, deadlineReached,
               onDelivery: (messageID) => recordDelivery(messageID, msgs),
             })
             continue
@@ -7648,7 +7652,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 // The first hosted response can establish the cutoff during this step.
                 astraExpiresAt = timing?.expiresAt ?? hosted?.cutoff
                 if (result === "superseded") return "continue" as const
-                if (result === "overflow" && astraExpiresAt != null && Date.now() >= astraExpiresAt) {
+                if (result === "overflow" && deadlineReached()) {
                   if (handle.message.finish !== "stop") {
                     // This completed step cannot be continued with a fresh budget.
                     handle.message.finish = "error"
