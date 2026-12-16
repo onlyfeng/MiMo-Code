@@ -145,7 +145,7 @@ export const SessionAstraResponseTable = sqliteTable(
     user_id: text().$type<MessageID>().notNull().references(() => MessageTable.id, { onDelete: "cascade" }),
     route: text().notNull(),
     output: text({ mode: "json" }).$type<Record<string, unknown>[]>().notNull(),
-    switched: integer({ mode: "boolean" }).notNull(),
+    switch_user_id: text().$type<MessageID>(),
     expired: integer({ mode: "boolean" }).notNull(),
   },
   (table) => [index("session_astra_response_turn_idx").on(table.session_id, table.user_id)],

@@ -5,13 +5,12 @@ import { and, Database, eq, ne } from "@/storage"
 import * as NativeWebSearch from "@/tool/websearch/native"
 import { isRecord } from "@/util/record"
 import { MessageV2 } from "./message-v2"
-import MAX_STEPS from "./prompt/max-steps.txt"
 import { PartID, type MessageID, type SessionID } from "./schema"
 import { SessionAstraResponseTable as Response } from "./session.sql"
 
 type Item = Record<string, unknown>
 type Row = typeof Response.$inferSelect
-type ReplayRow = Row & { edited?: boolean }
+type ReplayRow = Pick<Row, "message_id" | "output"> & { edited?: boolean }
 const reasoning = { experimental: { persistent: { deadline: "24h" } } }
 const clock = { type: "clock" }
 const update = { type: "configuration_update", reasoning, tools: { add: [{ definition: clock }] } }
@@ -35,7 +34,7 @@ function assistant(item: Item) {
 
 // Match each projected step by its assistant ID and restore its ordered block. Function results
 // belong to the client and must stay in place, including denied tool calls.
-function restore(input: Item[], rows: ReplayRow[], nativeSearch: boolean, deadline?: Item, switchedBefore?: boolean) {
+function restore(input: Item[], rows: ReplayRow[], nativeSearch: boolean, deadline?: Item, marker?: string) {
   let cursor = 0
   let first = input.length
   for (const [index, row] of rows.entries()) {
@@ -80,18 +79,18 @@ function restore(input: Item[], rows: ReplayRow[], nativeSearch: boolean, deadli
     input.splice(start, end - start, ...output)
     cursor = start + output.length
   }
-  // The final-step reminder is appended after the actual request as a separate user item.
-  const user = input.slice(0, first).findLastIndex((item) => item.role === "user" &&
-    !(Array.isArray(item.content) && item.content.length === 1 && item.content[0]?.text === MAX_STEPS))
   // Local compaction replaces old turns. Retain the original server cutoff,
   // never the compacted calls, their encrypted reasoning or a fresh update.
   if (deadline && !input.some(isDeadline)) input.splice(first, 0, deadline)
-  const switched = switchedBefore ?? (!deadline && user >= 0 && input.slice(0, user).some(assistant))
-  if (switched) {
-    if (user < 0) fail("Astra hosted Persistent requires a user message when changing modes.")
-    input.splice(user, 0, update)
-  }
-  return switched
+  if (!marker) return false
+  const user = input.findIndex((item) => item.role === "user" && Array.isArray(item.content) &&
+    item.content.some((part) => isRecord(part) && part.text === marker))
+  const content = input[user]?.content
+  if (!Array.isArray(content)) fail("Astra hosted Persistent cannot locate the initiating user message.")
+  input[user].content = content.filter((part) => !isRecord(part) || part.text !== marker)
+  if (!input.slice(0, user).some(assistant)) return false
+  input.splice(user, 0, update)
+  return true
 }
 
 export type Step = ReturnType<typeof step>
@@ -117,9 +116,9 @@ export function step(
       ? [{ ...row, output: row.output.filter(isDeadline) }]
       : [row]
   })
-  const parent = visible.get(userID)
-  let switchedBefore = history.at(0)?.switched ??
-    (parent?.role === "user" && parent.source !== "hook" ? rows.at(0)?.switched : undefined)
+  // Steering changes ownership, but never where the first hosted turn began.
+  const startID = rows.length ? rows[0].switch_user_id : userID
+  let marker: string | undefined
   const anchors = new Set(history.map((row) => row.message_id))
   // A plugin may rewrite or remove a message before dispatch. The raw response
   // is valid only while the corresponding projection is still unchanged.
@@ -138,7 +137,6 @@ export function step(
     if (!rows.length && deadline && !row.output.some(isDeadline)) row.output = [deadline, ...row.output]
     Database.use((db) => db.insert(Response).values(row).onConflictDoUpdate({ target: Response.message_id, set: row }).run())
     deadline ??= row.output.findLast(isDeadline)
-    switchedBefore ??= row.switched
   }
 
   // One draw per candidate. Only the winner may commit before executing
@@ -157,7 +155,7 @@ export function step(
         const limit = cutoff()
         if (limit != null && Date.now() >= limit) fail(expired)
         if (!Array.isArray(body.input) || !body.input.every(isRecord)) fail("Unexpected Responses input")
-        switched = restore(body.input, replay, nativeSearch, deadline, switchedBefore)
+        switched = restore(body.input, replay, nativeSearch, deadline, marker)
         const tools = Array.isArray(body.tools) ? body.tools.filter((item) => isRecord(item) && item.type !== "clock") : []
         const options = isRecord(body.reasoning) ? body.reasoning : {}
         delete options.effort
@@ -178,7 +176,7 @@ export function step(
           if (!defer && !deadline && route && isDeadline(item) && item.id &&
             typeof item.deadline === "string" && Number.isFinite(Date.parse(item.deadline))) {
             // Only the cutoff is committed early. Never expose unfinished calls or losing candidates.
-            persist({ ...owner, message_id: messageID, route, switched, output: [item], expired: false })
+            persist({ ...owner, message_id: messageID, route, switch_user_id: switched ? startID : null, output: [item], expired: false })
           }
         }
         if (frame.type !== "response.completed" && frame.type !== "response.incomplete") return
@@ -195,7 +193,7 @@ export function step(
           fail("Astra hosted Persistent requires a reasoning_deadline item. Check the route or select a fixed effort.")
         if (!exceeded && next && deadline && Date.parse(String(next.deadline)) !== cutoff())
           fail("Astra hosted Persistent received a different deadline during a continuation.")
-        pending = { ...owner, message_id: messageID, route, switched, output, expired: exceeded }
+        pending = { ...owner, message_id: messageID, route, switch_user_id: switched ? startID : null, output, expired: exceeded }
         if (!defer) persist(pending)
       }
       return { request, capture, complete: () => !!pending, exceeded: () => !!pending?.expired }
@@ -208,20 +206,30 @@ export function step(
     anchors,
     // Request-local only. Even a clock-only step needs a position in the SDK projection.
     project(input: MessageV2.WithParts[]) {
-      const current = new Map(input.map((msg) => [msg.info.id, msg]))
-      replay = history.flatMap((row): ReplayRow[] => {
-        const msg = current.get(row.message_id)
-        if (msg?.info.role !== "assistant") return []
+      const journal = new Map(history.map((row) => [row.message_id, row]))
+      replay = []
+      marker = undefined
+      return input.map((msg): MessageV2.WithParts => {
+        if (msg.info.role === "user" && msg.info.id === startID) {
+          marker = `[Hosted turn ${messageID}]`
+          const tag: MessageV2.TextPart = {
+            type: "text", text: marker, synthetic: true, id: PartID.ascending(), sessionID, messageID: msg.info.id,
+          }
+          return { ...msg, parts: [tag, ...msg.parts] }
+        }
+        if (msg.info.role !== "assistant") return msg
+        const row = journal.get(msg.info.id)
+        // A second interruption can leave a partial assistant without a journal.
+        if (!row && (!replay.length || msg.info.error || !msg.parts.length)) return msg
+        anchors.add(msg.info.id)
         // Compare with the actual transcript as well as the pre-transform snapshot:
         // a text-completion hook can have edited it before this step began.
-        const raw = row.output.flatMap((item) => item.type === "message" && Array.isArray(item.content)
+        const output = row?.output ?? []
+        const raw = output.flatMap((item) => item.type === "message" && Array.isArray(item.content)
           ? item.content.flatMap((part) => isRecord(part) && part.type === "output_text" ? [part.text] : [])
           : []).join("")
         const text = msg.parts.flatMap((part) => part.type === "text" ? [part.text] : []).join("")
-        return [{ ...row, edited: raw !== text || original.get(msg.info.id) !== digest(msg) }]
-      })
-      return input.map((msg): MessageV2.WithParts => {
-        if (msg.info.role !== "assistant" || !anchors.has(msg.info.id)) return msg
+        replay.push({ message_id: msg.info.id, output, edited: !row || raw !== text || original.get(msg.info.id) !== digest(msg) })
         const anchor: MessageV2.TextPart = {
           type: "text", text: "[Hosted response]", synthetic: true, id: PartID.ascending(),
           sessionID, messageID: msg.info.id, metadata: { openai: { itemId: msg.info.id } },

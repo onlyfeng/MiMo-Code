@@ -24,6 +24,14 @@ import { raw, TestLLMServer } from "../lib/llm-server"
 const it = testEffect(Layer.mergeAll(AppLayer, CrossSpawnSpawner.defaultLayer, TestLLMServer.layer))
 const ref = { providerID: ProviderID.make("test"), modelID: ModelID.make("alias") }
 const apiID = "gpt-6.3-astra"
+const storage = <T>(run: () => T) => Effect.try({ try: run, catch: (cause) => new Error("Astra test storage failed", { cause }) })
+const journal = (sessionID: SessionID) => storage(() =>
+  Database.use((db) => db.select().from(Responses).where(eq(Responses.session_id, sessionID)).all()),
+)
+const rejectWrite = (trigger: ReturnType<typeof sql>) => Effect.acquireRelease(
+  storage(() => Database.use((db) => db.run(trigger))),
+  () => storage(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_astra_write`))).pipe(Effect.orDie),
+)
 const config = (url: string) => ({
   enabled_providers: ["test"],
   checkpoint: { thresholds: [] },
@@ -108,6 +116,7 @@ function wire(body: Record<string, unknown>, switched: boolean) {
   expect(body.reasoning).not.toHaveProperty("effort")
   expect(JSON.stringify(body)).not.toContain("<persistent_mode>")
   expect(JSON.stringify(body)).not.toContain("[Hosted response]")
+  expect(JSON.stringify(body)).not.toContain("[Hosted turn ")
   expect(JSON.stringify(body.tools)).not.toContain("clock_sleep")
   expect(JSON.stringify(body.tools)).not.toContain("clock_curr_time")
   const updates = input.filter((item) => item.type === "configuration_update")
@@ -151,7 +160,7 @@ for (const switched of [false, true]) {
       const parts = (yield* sessions.messages({ sessionID })).flatMap((msg) => msg.parts)
       expect(parts.filter((part) => part.type === "tool").map((part) => part.tool)).toEqual(["glob", "glob"])
       expect(JSON.stringify(parts)).not.toContain("rd_test")
-      expect(Database.use((db) => db.select().from(Responses).where(eq(Responses.session_id, sessionID)).all())).toEqual([])
+      expect(yield* journal(sessionID)).toEqual([])
 
       yield* llm.text("ordinary reply")
       yield* prompt.prompt({ ...base, sessionID, variant: "max" })
@@ -279,7 +288,7 @@ it.live("hosted Astra switches before the actual prompt on the last allowed step
     yield* llm.text("Earlier answer.")
     yield* prompt.prompt({ ...base, sessionID, variant: "high" })
     yield* llm.push(response([deadline(), message("Done.")]))
-    yield* prompt.prompt({ ...base, sessionID })
+    yield* prompt.prompt({ ...base, sessionID, system: "Explain the result clearly." })
     const input = wire((yield* llm.hits)[1].body, true)
     expect(JSON.stringify(input.at(-1))).toContain("MAXIMUM STEPS")
     expect(JSON.stringify(input[input.findIndex((item) => item.type === "configuration_update") + 1])).toContain("Check the project.")
@@ -298,10 +307,9 @@ it.live("hosted continuation rollback reports a transfer failure and preserves t
       if (event.properties.sessionID === sessionID) errors.push(JSON.stringify(event.properties.error))
     })
     yield* Effect.addFinalizer(() => Effect.sync(off))
-    Database.use((db) => db.run(sql`CREATE TEMP TRIGGER reject_transfer BEFORE UPDATE OF user_id ON session_astra_response
+    yield* rejectWrite(sql`CREATE TEMP TRIGGER reject_astra_write BEFORE UPDATE OF user_id ON session_astra_response
       WHEN new.user_id <> old.user_id
-      BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`))
-    yield* Effect.addFinalizer(() => Effect.sync(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_transfer`))))
+      BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`)
     yield* llm.push(response([deadline(), message("Part one.")], { length: true }))
     yield* llm.error(400, { error: { message: "Unexpected dispatch", type: "invalid_request_error" } })
     const stopped = yield* prompt.prompt({ ...base, sessionID }).pipe(Effect.timeout("10 seconds"))
@@ -309,7 +317,7 @@ it.live("hosted continuation rollback reports a transfer failure and preserves t
     const users = (yield* sessions.messages({ sessionID })).filter((msg) => msg.info.role === "user")
     expect(users).toHaveLength(1)
     expect(errors.join()).toContain("Could not save the continuation")
-    expect(Database.use((db) => db.select().from(Responses).where(eq(Responses.session_id, sessionID)).get())?.user_id).toBe(users[0].info.id)
+    expect((yield* journal(sessionID))[0]?.user_id).toBe(users[0].info.id)
     expect(yield* llm.hits).toHaveLength(1)
   }), { config }),
 )
@@ -325,10 +333,9 @@ it.live("hosted Astra saves a deadline before a stream finishes without starting
     if (item.type !== "sse") throw new Error("Expected SSE fixture")
     yield* llm.push(raw({ responses: true, head: [...item.head, ...item.tail.slice(0, -1)], hang: true }))
     const run = yield* prompt.prompt({ ...base, sessionID }).pipe(Effect.forkScoped)
-    const saved = yield* Effect.sync(() => Database.use((db) => db.select().from(Responses)
-      .where(eq(Responses.session_id, sessionID)).get())).pipe(
-        Effect.repeat({ until: (row) => !!row, schedule: Schedule.spaced("25 millis") }), Effect.timeout("10 seconds"),
-      )
+    const [saved] = yield* journal(sessionID).pipe(
+      Effect.repeat({ until: (rows) => rows.length > 0, schedule: Schedule.spaced("25 millis") }), Effect.timeout("10 seconds"),
+    )
     expect(saved?.output).toEqual([cutoff])
     expect((yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).some((part) => part.type === "tool")).toBe(false)
     yield* prompt.cancel(sessionID)
@@ -446,9 +453,8 @@ it.live("hosted journal cleanup failure preserves a completed turn and blocks an
     const prompt = yield* SessionPrompt.Service
     const sessionID = (yield* sessions.create({ title: "Cleanup error" })).id
     yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
-    Database.use((db) => db.run(sql`CREATE TEMP TRIGGER reject_cleanup BEFORE DELETE ON session_astra_response
-      BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`))
-    yield* Effect.addFinalizer(() => Effect.sync(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_cleanup`))))
+    yield* rejectWrite(sql`CREATE TEMP TRIGGER reject_astra_write BEFORE DELETE ON session_astra_response
+      BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`)
     yield* llm.push(response([deadline(), message("Done.")]))
     const result = yield* prompt.prompt({ ...base, sessionID })
     expect(result.info).toMatchObject({ finish: "stop" })
@@ -464,9 +470,8 @@ it.live("MaxMode reports a failed hosted journal write before replaying any tool
     const prompt = yield* SessionPrompt.Service
     const sessionID = (yield* sessions.create({ title: "Journal error" })).id
     yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
-    Database.use((db) => db.run(sql`CREATE TEMP TRIGGER reject_astra BEFORE INSERT ON session_astra_response
-      BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`))
-    yield* Effect.addFinalizer(() => Effect.sync(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_astra`))))
+    yield* rejectWrite(sql`CREATE TEMP TRIGGER reject_astra_write BEFORE INSERT ON session_astra_response
+      BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`)
     yield* llm.push(response([deadline(), call("a")]), response([deadline(), call("b")]))
     yield* llm.text("1")
     const result = yield* prompt.prompt({ ...base, sessionID, agent: "max" })
@@ -487,10 +492,9 @@ for (const scenario of ["deadline", "deadline-with-text", "deadline-after-tool",
       const tool = late || scenario === "changed"
       if (tool) yield* llm.push(response([deadline(), call("saved")]))
       if (scenario === "expiry-write-error") {
-        Database.use((db) => db.run(sql`CREATE TEMP TRIGGER reject_expiry BEFORE UPDATE OF expired ON session_astra_response
+        yield* rejectWrite(sql`CREATE TEMP TRIGGER reject_astra_write BEFORE UPDATE OF expired ON session_astra_response
           WHEN new.expired <> old.expired
-          BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`))
-        yield* Effect.addFinalizer(() => Effect.sync(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_expiry`))))
+          BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`)
       }
       if (late) {
         yield* llm.error(400, { error: { type: "invalid_request_error", code: "reasoning_deadline_exceeded", message: "Tool result arrived late" } })
@@ -553,7 +557,7 @@ it.live("hosted Astra preserves a completed result and reports the unstarted tai
     expect(saved).toMatchObject({ type: "function_call_output", call_id: "once" })
     // MaxMode persisted both calls before it started the first one.
     const output = [cutoff, search, call("once"), call("unstarted")]
-    Database.use((db) => db.update(Responses).set({ output }).where(eq(Responses.session_id, sessionID)).run())
+    yield* storage(() => Database.use((db) => db.update(Responses).set({ output }).where(eq(Responses.session_id, sessionID)).run()))
     yield* llm.push(response([message("Recovered.")]))
     const resumed = yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
     expect(resumed.info).toMatchObject({ finish: "stop" })
@@ -582,7 +586,7 @@ for (const compact of [false, true]) {
       yield* llm.error(400, { error: { message: "Invalid parameter", type: "invalid_request_error" } })
       const failed = yield* prompt.prompt({ ...base, sessionID })
       expect(failed.info).toMatchObject({ error: { name: "APIError" } })
-      expect(Database.use((db) => db.select().from(Responses).where(eq(Responses.session_id, sessionID)).get())?.output).toEqual(output)
+      expect((yield* journal(sessionID))[0]?.output).toEqual(output)
       if (compact) {
         const compaction = yield* SessionCompaction.Service
         const parentID = yield* compaction.create({ sessionID, agent: "build", model: ref, auto: true })
@@ -600,7 +604,7 @@ for (const compact of [false, true]) {
         const rejected = yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
         expect(rejected.info).toMatchObject({ error: { name: "ModelError" } })
         expect(yield* llm.hits).toHaveLength(2)
-        expect(Database.use((db) => db.select().from(Responses).where(eq(Responses.session_id, sessionID)).get())?.output).toEqual(output)
+        expect((yield* journal(sessionID))[0]?.output).toEqual(output)
         model.variants = variants
       }
       yield* llm.push(response([message("Done.")]))
@@ -611,7 +615,7 @@ for (const compact of [false, true]) {
       expect(input.filter((item) => item.type === "reasoning_deadline")).toEqual([cutoff])
       if (compact) expect(input).not.toContainEqual(call("once"))
       else expect(input).toEqual(items.parse(hits[1].body.input))
-      expect(Database.use((db) => db.select().from(Responses).where(eq(Responses.session_id, sessionID)).all())).toEqual([])
+      expect(yield* journal(sessionID)).toEqual([])
     }), { config }),
   )
 }
@@ -631,7 +635,7 @@ for (const provisional of [false, true]) {
       const tool = (yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).find((p) => p.type === "tool")!
       yield* sessions.removePart({ sessionID, messageID: tool.messageID, partID: tool.id })
       const output = provisional ? partial.slice(0, 1) : partial
-      Database.use((db) => db.update(Responses).set({ output }).where(eq(Responses.message_id, tool.messageID)).run())
+      yield* storage(() => Database.use((db) => db.update(Responses).set({ output }).where(eq(Responses.message_id, tool.messageID)).run()))
       yield* llm.push(response([call("once")]), response([message("Recovered.")]))
       const resumed = yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
       expect(resumed.info).toMatchObject({ finish: "stop" })
@@ -692,7 +696,7 @@ it.live("hosted Astra isolates simultaneous clocks and cancels only the stopped 
     expect(JSON.stringify(hits[3].body.input)).not.toContain("rd_test")
     yield* prompt.cancel(a)
     yield* Fiber.await(held)
-    expect(Database.use((db) => db.select().from(Responses).where(eq(Responses.session_id, a)).all())).toEqual([])
+    expect(yield* journal(a)).toEqual([])
   }), { config }),
 )
 

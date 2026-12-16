@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS `session_astra_response` (
   `user_id` text NOT NULL REFERENCES `message`(`id`) ON DELETE CASCADE,
   `route` text NOT NULL,
   `output` text NOT NULL,
-  `switched` integer NOT NULL,
+  `switch_user_id` text,
   `expired` integer NOT NULL
 );--> statement-breakpoint
 CREATE INDEX IF NOT EXISTS `session_astra_response_turn_idx` ON `session_astra_response` (`session_id`, `user_id`);
