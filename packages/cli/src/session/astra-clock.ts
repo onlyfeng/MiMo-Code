@@ -46,7 +46,7 @@ export function step(previous: Timing | undefined, now: number, duration?: numbe
 
 export type Turn = Timing & { userID: MessageID }
 
-function restore(sessionID: SessionID, userID: MessageID, now: number): Turn | undefined {
+export function restore(sessionID: SessionID, userID: MessageID, now: number): Turn | undefined {
   const row = Database.use((db) =>
     db.select({ deadline: Budget.deadline, expiresAt: Budget.expires_at }).from(Budget)
       .where(and(eq(Budget.session_id, sessionID), eq(Budget.user_id, userID))).get(),

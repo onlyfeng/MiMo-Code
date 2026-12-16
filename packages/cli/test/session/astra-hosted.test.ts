@@ -9,6 +9,7 @@ import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { Provider } from "../../src/provider"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { Session } from "../../src/session"
+import * as Clock from "../../src/session/astra-clock"
 import { SessionCompaction } from "../../src/session/compaction"
 import { Goal } from "../../src/session/goal"
 import { SessionModelSelection } from "../../src/session/model-selection"
@@ -352,24 +353,30 @@ it.live("a MaxMode batch stopped at the deadline keeps its completed tool result
   }), { config: (url) => ({ ...localConfig(url), experimental: { maxMode: { candidates: 2 } } }) }),
 )
 
-it.live("automatic compaction does not send a summary request after the turn cutoff", () =>
-  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
-    const sessions = yield* Session.Service
-    const compaction = yield* SessionCompaction.Service
-    const sessionID = (yield* sessions.create({ title: "Late summary" })).id
-    yield* sessions.commitUserMessage({
-      id: MessageID.ascending(), role: "user", sessionID, agent: "build",
-      time: { created: Date.now() }, model: { ...ref, variant: "persistent" },
-    }, [])
-    const parentID = yield* compaction.create({ sessionID, agent: "build", model: ref, auto: true })
-    const messages = yield* sessions.messages({ sessionID })
-    expect(yield* compaction.process({
-      sessionID, parentID, messages, auto: true, astraExpiresAt: Date.now() - 1,
-    })).toBe("stop")
-    expect(yield* llm.hits).toHaveLength(0)
-    expect((yield* sessions.messages({ sessionID })).some((msg) => msg.info.id === parentID)).toBe(false)
-  }), { config }),
-)
+for (const source of ["live", "local", "hosted"] as const) {
+  it.live(`automatic compaction does not send a summary request after the turn cutoff (${source})`, () =>
+    provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+      const sessions = yield* Session.Service
+      const compaction = yield* SessionCompaction.Service
+      const sessionID = (yield* sessions.create({ title: "Late summary" })).id
+      const owner = yield* sessions.commitUserMessage({
+        id: MessageID.ascending(), role: "user", sessionID, agent: "build",
+        time: { created: Date.now() }, model: { ...ref, variant: "persistent" },
+      }, [])
+      if (source === "local") yield* storage(() => Clock.advance(sessionID, owner.id, undefined, Date.now() - 2000, 1000))
+      if (source === "hosted") yield* storage(() => Database.use((db) => db.insert(Responses).values({
+        session_id: sessionID, user_id: owner.id, message_id: MessageID.ascending(), route: "test", output: [deadline(-1)], expired: false,
+      }).run()))
+      const parentID = yield* compaction.create({ sessionID, agent: "build", model: ref, auto: true })
+      const messages = yield* sessions.messages({ sessionID })
+      expect(yield* compaction.process({
+        sessionID, parentID, messages, auto: true, astraExpiresAt: source === "live" ? Date.now() - 1 : undefined,
+      })).toBe("stop")
+      expect(yield* llm.hits).toHaveLength(0)
+      expect((yield* sessions.messages({ sessionID })).some((msg) => msg.info.id === parentID)).toBe(false)
+    }), { config }),
+  )
+}
 
 it.live("a rejected compaction boundary fails instead of reporting a newer message", () =>
   provideTmpdirServer(Effect.fnUntraced(function* () {
@@ -634,19 +641,21 @@ it.live("hosted Astra replays the saved tool result and cutoff after a hard proc
   }), { config, git: true }), 90_000,
 )
 
-it.live("MaxMode skips the judge when all hosted candidates exceeded the deadline", () =>
-  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
-    const sessions = yield* Session.Service
-    const prompt = yield* SessionPrompt.Service
-    const sessionID = (yield* sessions.create({ title: "Expired candidates" })).id
-    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
-    const expired = () => response([deadline(), message("Partial.")], { exceeded: true })
-    yield* llm.push(expired(), expired())
-    const result = yield* prompt.prompt({ ...base, sessionID, agent: "max" })
-    expect(result.info).toMatchObject({ error: { name: "ModelError" } })
-    expect(yield* llm.hits).toHaveLength(2)
-  }), { config: (url) => ({ ...config(url), experimental: { maxMode: { candidates: 2 } } }) }),
-)
+for (const exceeded of [true, false]) {
+  it.live(`MaxMode skips the judge when all hosted candidates exceeded the deadline (explicit=${exceeded})`, () =>
+    provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const sessionID = (yield* sessions.create({ title: "Expired candidates" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      const expired = () => response([deadline(exceeded ? 60000 : -1), message("Partial.")], { exceeded })
+      yield* llm.push(expired(), expired())
+      const result = yield* prompt.prompt({ ...base, sessionID, agent: "max" })
+      expect(result.info).toMatchObject(exceeded ? { error: { name: "ModelError" } } : { finish: "stop" })
+      expect(yield* llm.hits).toHaveLength(2)
+    }), { config: (url) => ({ ...config(url), experimental: { maxMode: { candidates: 2 } } }) }),
+  )
+}
 
 it.live("MaxMode replays only the winning hosted clock and never gives it to the judge", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {

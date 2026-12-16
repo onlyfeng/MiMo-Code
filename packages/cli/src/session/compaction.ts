@@ -4,6 +4,8 @@ import * as Session from "./session"
 import { SessionID, MessageID, PartID } from "./schema"
 import { Provider } from "../provider"
 import * as Astra from "../provider/astra"
+import * as AstraClock from "./astra-clock"
+import * as AstraHosted from "./astra-hosted"
 import { MessageV2 } from "./message-v2"
 import z from "zod"
 import { Token } from "../util"
@@ -441,6 +443,25 @@ export const layer: Layer.Layer<
         variant: sameModelAsRequest ? requestUser.info.model.variant : baseRef.variant,
       }
       const parentSession = yield* session.get(input.sessionID)
+      let astraExpiresAt = input.astraExpiresAt
+      // A recovered boundary precedes the first regular step of the new loop.
+      if (input.auto && astraExpiresAt == null && requestUser.info.model.variant === "persistent" &&
+        !parentSession.parentID && (input.agentID ?? "main") === "main") {
+        const saved = yield* Effect.try({
+          try: () => ({
+            cutoff: AstraClock.restore(input.sessionID, requestUser.info.id, Date.now())?.expiresAt ??
+              AstraHosted.savedCutoff(input.sessionID, requestUser.info.id),
+          }),
+          catch: (cause) => cause,
+        }).pipe(Effect.orElseSucceed(() => undefined))
+        if (!saved) {
+          const error = new MessageV2.ModelError({ message: "Could not restore the Astra deadline before compaction." })
+          yield* bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: error.toObject() })
+          if (compactionPart) yield* session.removeMessage({ sessionID: input.sessionID, messageID: input.parentID })
+          return "stop" as const
+        }
+        astraExpiresAt = saved.cutoff
+      }
       const profileKey = SessionPrefixSnapshot.profileKey({
         providerID: parentModel.providerID,
         modelID: parentModel.id,
@@ -548,7 +569,7 @@ export const layer: Layer.Layer<
         agent: parentAgent,
         permission: parentSession.permission,
         sessionID: input.sessionID,
-        astraExpiresAt: input.astraExpiresAt,
+        astraExpiresAt,
         tools: frozen?.tools ? SessionPrefixSnapshot.restoreTools(frozen.tools) : {},
         // compat keeps its active-only membership (DC-CONTEXT-001); the
         // `as const` is main's type narrowing and is adopted.

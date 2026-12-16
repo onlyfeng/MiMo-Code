@@ -437,10 +437,14 @@ export const runMaxStep = (input: MaxStepInput): Effect.Effect<SessionProcessor.
 
     // A first hosted draw can already be expired before it owns the turn.
     // With no live choice, replay one terminal answer without a judge call.
-    const live = survivors.filter((candidate) => !candidate.astraDraw || candidate.rawFinishReason !== "reasoning_deadline_exceeded")
+    const now = Date.now()
+    const live = survivors.filter((candidate) => (candidate.astraDraw?.cutoff ?? Infinity) > now)
     const choices = live.length ? live : survivors.slice(0, 1)
     if (choices.length > 1) yield* setStatus(`judging ${choices.length} candidates`)
-    const { pick: selected, usage: judgeUsage } = yield* judge(input, choices)
+    const deadline = Math.min(...choices.map((candidate) => candidate.astraDraw?.cutoff ?? Infinity))
+    const { pick: selected, usage: judgeUsage } = yield* judge(
+      Number.isFinite(deadline) ? { ...input, astraExpiresAt: deadline } : input, choices,
+    )
     const winner = choices[selected]
     const pick = survivors.indexOf(winner)
     log.info("max step", {

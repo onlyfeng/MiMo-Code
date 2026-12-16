@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import type { ModelMessage } from "ai"
 import type { Provider } from "@/provider"
-import { and, Database, eq, ne } from "@/storage"
+import { and, Database, desc, eq, ne } from "@/storage"
 import * as NativeWebSearch from "@/tool/websearch/native"
 import { isRecord } from "@/util/record"
 import { MessageV2 } from "./message-v2"
@@ -15,12 +15,21 @@ const reasoning = { experimental: { persistent: { deadline: "24h" } } }
 const clock = { type: "clock" }
 const update = { type: "configuration_update", reasoning, tools: { add: [{ definition: clock }] } }
 const isDeadline = (item: Item) => item.type === "reasoning_deadline"
+const timestamp = (item?: Item) => typeof item?.deadline === "string" ? Date.parse(item.deadline) : undefined
 const isTiming = (item: Item) => isDeadline(item) || item.type === "current_time_reminder" ||
   item.type === "clock_call" || item.type === "clock_call_output"
 export const expired = "Astra hosted Persistent reached its reasoning deadline. Start a new turn to continue with the saved tool results."
 
 export function clear(sessionID: SessionID) {
   Database.use((db) => db.delete(Response).where(eq(Response.session_id, sessionID)).run())
+}
+
+// The first response establishes the cutoff. A later explicit expiry wins.
+export function savedCutoff(sessionID: SessionID, userID: MessageID) {
+  const row = Database.use((db) => db.select({ expired: Response.expired, output: Response.output }).from(Response)
+    .where(and(eq(Response.session_id, sessionID), eq(Response.user_id, userID)))
+    .orderBy(desc(Response.expired), Response.message_id).limit(1).get())
+  return row?.expired ? 0 : timestamp(row?.output.findLast(isDeadline))
 }
 
 function fail(message: string): never {
@@ -126,7 +135,7 @@ export function step(
   const original = new Map(messages.filter((msg) => anchors.has(msg.info.id)).map((msg) => [msg.info.id, digest(msg)]))
   let replay: ReplayRow[] = history
   let deadline = rows.flatMap((row) => row.output).findLast(isDeadline)
-  const cutoff = () => typeof deadline?.deadline === "string" ? Date.parse(deadline.deadline) : undefined
+  const cutoff = () => timestamp(deadline)
   const timing = history.flatMap((row) => row.output.filter(isTiming))
   const floor = JSON.stringify([clock, reasoning, deadline])
   const estimate = (value: string): ModelMessage => ({ role: "system", content: value })
@@ -198,7 +207,11 @@ export function step(
       }
       return { request, capture, complete: () => !!pending, exceeded: () => !!pending?.expired }
     }
-    return { attempt, commit: () => { if (pending) persist(pending) } }
+    return {
+      attempt,
+      get cutoff() { return pending?.expired ? 0 : cutoff() ?? timestamp(pending?.output.findLast(isDeadline)) },
+      commit: () => { if (pending) persist(pending) },
+    }
   }
   const limit = cutoff()
   return {
