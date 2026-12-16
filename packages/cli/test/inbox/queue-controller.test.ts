@@ -534,7 +534,8 @@ describe("Inbox controller", () => {
           }),
           () => storage(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_clock_claim`))).pipe(Effect.orDie),
         )
-        const extended = yield* tq.extendClaim({ ...lane, carryAstraBudget: true }, 5)
+        // A controller wake may start a new run after the original transfer rolls back.
+        const extended = yield* tq.claimNext(lane, 6)
         expect(extended?.receipts).toHaveLength(1)
         expect(extended?.receipts[0]?.inputMessageID).toBe(b.message.id)
         expect(yield* savedBudget(session.id)).toMatchObject({ user_id: b.message.id, expires_at: budget.expiresAt })

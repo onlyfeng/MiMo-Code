@@ -4301,10 +4301,12 @@ End your turn by requesting a necessary clarification or by submitting the finis
     const receiptLeases = new Map<string, Deferred.Deferred<void>>()
     type LaneRun = { done: Deferred.Deferred<void>; blockedRevision?: number }
     const laneRuns = new Map<SessionID, Map<string, LaneRun>>()
-    const blockClaim = Effect.fnUntraced(function* (lane: Lane, revision: number, pending: Receipt[], error: ClaimError) {
+    const blockClaim = Effect.fnUntraced(function* (lane: Lane, revision: number, error: ClaimError) {
       // Keep the input accepted, but release its callers and suppress duplicate wakes for this revision.
       const run = laneRuns.get(lane.sessionID)?.get(lane.agentID)
       if (run) run.blockedRevision = error.inputRevision ?? revision
+      // Include callers accepted between the scheduler snapshot and the failed transaction.
+      const pending = yield* (inboxControllerRef.current?.listAccepted(lane) ?? Effect.succeed([]))
       for (const receipt of pending) {
         const result = receiptResults.get(receipt.id)
         if (result) yield* Deferred.fail(result, error)
@@ -6019,7 +6021,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
               : controller.extendClaim(lane, claimOwner.runId, claimOwner.receipts[0]?.epoch,
                 step === 0 ? MAX_CLAIM_PER_STEP - claimOwner.receipts.length : MAX_CLAIM_PER_STEP))
             if (claim._tag === "Failure") {
-              yield* blockClaim(lane, inputRevision, yield* controller.listAccepted(lane), claim.failure)
+              yield* blockClaim(lane, inputRevision, claim.failure)
               const messages = yield* sessions.messages(lane)
               const last = step > 0 && messages.findLast((msg) => msg.info.role === "assistant")
               if (!last) return messages[messages.length - 1]
@@ -6511,7 +6513,9 @@ End your turn by requesting a necessary clarification or by submitting the finis
           // based on the latest completed assistant message's tokens. These
           // thresholds only keep the checkpoint fresh; `overflowCheck` below is
           // the single trigger for rebuilding the active context.
-          if (!skipOverflowCheck && !usageRecovered && !isBoundedComputation && lastFinished && lastFinished.tokens &&
+          // On recovery the first normal step restores its clock. Defer background work until then.
+          const restoringClock = recovery && step === 1 && lastUser.model.variant === "persistent"
+          if (!restoringClock && !skipOverflowCheck && !usageRecovered && !isBoundedComputation && lastFinished && lastFinished.tokens &&
             (astraExpiresAt == null || Date.now() < astraExpiresAt)) {
             const fireOps = yield* ops()
             yield* prune
@@ -8892,7 +8896,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     claimedCount += claimed.length
                     yield* settleClaims(lane, { runId, receipts: claimed, frontier: undefined }, Exit.failCause(exit.cause))
                   }).pipe(Effect.uninterruptible)
-                : Effect.void), Effect.catch((error) => blockClaim(lane, revision, accepted, error).pipe(Effect.as(undefined))))
+                : Effect.void), Effect.catch((error) => blockClaim(lane, revision, error).pipe(Effect.as(undefined))))
               if (!claim) return undefined
               claimedCount += claim.receipts.length
               const claimOwner: ClaimOwner = { runId, receipts: claim.receipts, frontier: claim.claimFrontier }

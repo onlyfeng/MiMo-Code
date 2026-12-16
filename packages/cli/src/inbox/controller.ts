@@ -171,6 +171,8 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
     const inputWaiters = new Map<string, Set<Deferred.Deferred<number>>>()
     const reconciled = new Set<SessionID>()
     const stopping = new Map<SessionID, number>()
+    // A wake may retry a rolled-back steer as a fresh claim on the same receipt.
+    const pendingSteer = new Map<SessionID, string>()
     const cancelInputs = (db: Database.TxOrDb, sessionID: SessionID, now: number) =>
       db.update(InboxTable).set({
         state: "cancelled",
@@ -616,8 +618,11 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
           )).returning().all()
           if (rows.length === 0) return undefined
           // A restart can resume the last claimed steer before the next model step.
-          if (lane.agentID === "main" && lane.carryAstraBudget)
-            Session.transferAstraBudget(db, lane.sessionID, undefined, eligible[eligible.length - 1].inputMessageID)
+          if (lane.agentID === "main") {
+            if (lane.carryAstraBudget) pendingSteer.set(lane.sessionID, eligible[0].id)
+            if (pendingSteer.get(lane.sessionID) === eligible[0].id)
+              Session.transferAstraBudget(db, lane.sessionID, undefined, eligible[eligible.length - 1].inputMessageID)
+          }
           // Registered inside the transaction so no reconciliation can run between the
           // commit and the registration; a rollback leaves an entry that settling removes.
           liveClaimRuns.add(claimRunKey(lane.sessionID, lane.agentID, runId))
@@ -638,6 +643,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
           bus.publish(Session.Event.Error, { sessionID: lane.sessionID, error: error.toObject() }),
         ))
         if (!batch) return undefined
+        if (lane.agentID === "main") pendingSteer.delete(lane.sessionID)
         // A running turn may take input another process wrote before any wake poll.
         yield* showInputs(lane.sessionID, batch.receipts.map((receipt) => receipt.inputMessageID)).pipe(Effect.catchCause((cause) =>
           Effect.sync(() => log.warn("inbox input announce failed", { sessionID: lane.sessionID, cause: Cause.pretty(cause) }))))
@@ -800,6 +806,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
         }, { behavior: "immediate" }),
       )
       for (const row of stopped.receipts) yield* publish(toReceipt(row))
+      pendingSteer.delete(sessionID)
       log.info("inbox abort", { sessionID, epoch: stopped.epoch })
       return stopped.epoch
     })
