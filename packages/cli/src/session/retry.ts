@@ -334,9 +334,9 @@ function responseBodyOf(error: unknown): string | undefined {
   if (MessageV2.APIError.isInstance(error)) return error.data.responseBody
   if (typeof error === "object" && error !== null) {
     const body = (error as { responseBody?: unknown }).responseBody
+    if (typeof body === "string") return body
     const dataMessage = (error as { data?: { message?: unknown } }).data?.message
     if (typeof dataMessage === "string") return dataMessage
-    return typeof body === "string" ? body : undefined
   }
   return undefined
 }
@@ -430,7 +430,8 @@ export function decide(
 
   const status = statusOf(error)
   const responseBody = responseBodyOf(error)
-  const signals = bodySignals(parseBody(responseBody))
+  const body = parseBody(responseBody)
+  const signals = bodySignals(body)
   const message = messageOf(error)
   const retryAfterMs = MessageV2.APIError.isInstance(error)
     ? (retryAfterFromHeaders(error) ?? retryAfterFromMessage(message))
@@ -472,6 +473,8 @@ export function decide(
     return terminal("Usage limit reached", GO_UPSELL_MESSAGE)
   if (signals.code === "SubscriptionUsageLimitError" || responseBody?.includes("SubscriptionUsageLimitError"))
     return terminal()
+  const quota = ProviderError.quotaMessage(body)
+  if (quota) return terminal(quota)
   if (status === 402 || status === 501 || status === 505) return terminal()
   if (status === 404 && (!MessageV2.APIError.isInstance(error) || error.data.metadata?.allow404Retry !== "true")) return terminal()
   if (signals.code === "stream_read_error" || signals.type === "upstream_error")
