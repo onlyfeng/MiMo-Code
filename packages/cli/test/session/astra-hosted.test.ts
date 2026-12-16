@@ -79,7 +79,7 @@ const message = (text: string, phase = "final_answer") => ({
 })
 
 // Send real, unprojected SSE items through the pinned Responses SDK.
-function response(output: Record<string, unknown>[], options: { exceeded?: boolean; length?: boolean; omitOutput?: boolean; wait?: Promise<void> } = {}) {
+function response(output: Record<string, unknown>[], options: { exceeded?: boolean; length?: boolean; omitOutput?: boolean; wait?: Promise<void>; inputTokens?: number } = {}) {
   const chunks: unknown[] = []
   const emit = (type: string, fields: Record<string, unknown>) =>
     chunks.push({ type, sequence_number: chunks.length + 1, ...fields })
@@ -102,7 +102,7 @@ function response(output: Record<string, unknown>[], options: { exceeded?: boole
     response: {
       output: options.omitOutput ? undefined : output,
       incomplete_details: reason ? { reason } : null,
-      usage: { input_tokens: 100, output_tokens: 12 },
+      usage: { input_tokens: options.inputTokens ?? 100, output_tokens: 12 },
     },
   })
   return raw({ responses: true, head: chunks.slice(0, 1), tail: chunks.slice(1), wait: options.wait })
@@ -394,6 +394,19 @@ it.live("hosted compaction reports a failed continuation and keeps the original 
   }), { config }),
 )
 
+it.live("a late hosted answer over the context threshold does not start compaction", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Late answer" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    yield* llm.push(response([deadline(-1), message("Saved answer.")], { inputTokens: 270000 }))
+    const result = yield* prompt.prompt({ ...base, sessionID })
+    expect(result.parts).toContainEqual(expect.objectContaining({ type: "text", text: "Saved answer." }))
+    expect(yield* llm.hits).toHaveLength(1)
+  }), { config }),
+)
+
 it.live("a hosted answer that arrives after the deadline does not start a goal judge", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
     const sessions = yield* Session.Service
@@ -523,7 +536,7 @@ it.live("hosted Astra saves a deadline before a stream finishes without starting
   }), { config }),
 )
 
-for (const edit of ["remove", "replace", "complete"] as const) {
+for (const edit of ["remove", "replace", "complete", "invalid"] as const) {
   it.live(`hosted Astra honors plugin transforms of assistant history (${edit})`, () =>
     provideTmpdirServer(Effect.fnUntraced(function* ({ dir, llm }) {
       const plugin = path.join(dir, "edit-history.mjs")
@@ -538,6 +551,7 @@ for (const edit of ["remove", "replace", "complete"] as const) {
               if (!text) continue
               if (${edit === "remove"}) messages.splice(messages.indexOf(msg), 1)
               else if (${edit === "replace"}) text.text = "Edited text."
+              else if (${edit === "invalid"}) text.metadata = { value: 1n }
             }
           },
         })
@@ -554,6 +568,11 @@ for (const edit of ["remove", "replace", "complete"] as const) {
         : response([cutoff, message("Original text.")], { length: true })
       yield* llm.push(first, response([message("Done.")]))
       const result = yield* prompt.prompt({ ...base, sessionID })
+      if (edit === "invalid") {
+        expect(result.info).toMatchObject({ error: { name: "ModelError", data: { message: expect.stringContaining("serialize") } } })
+        expect(yield* llm.hits).toHaveLength(1)
+        return
+      }
       expect(result.info).toMatchObject({ finish: "stop" })
       const next = wire((yield* llm.hits)[1].body, false)
       expect(next).toContainEqual(cutoff)
@@ -594,6 +613,20 @@ it.live("hosted Astra replays the saved tool result and cutoff after a hard proc
     expect(after.filter((item) => item.call_id === "once")).toHaveLength(2)
     expect(after.slice(-output.length - 1, -1)).toEqual(output)
   }), { config, git: true }), 90_000,
+)
+
+it.live("MaxMode skips the judge when all hosted candidates exceeded the deadline", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Expired candidates" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const expired = () => response([deadline(), message("Partial.")], { exceeded: true })
+    yield* llm.push(expired(), expired())
+    const result = yield* prompt.prompt({ ...base, sessionID, agent: "max" })
+    expect(result.info).toMatchObject({ error: { name: "ModelError" } })
+    expect(yield* llm.hits).toHaveLength(2)
+  }), { config: (url) => ({ ...config(url), experimental: { maxMode: { candidates: 2 } } }) }),
 )
 
 it.live("MaxMode replays only the winning hosted clock and never gives it to the judge", () =>

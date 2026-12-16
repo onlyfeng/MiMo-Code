@@ -7387,7 +7387,13 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 // task creates, etc.) so each step doesn't replay from the bare
                 // user prompt. Snapshot watermarks are boundary metadata, never a
                 // reason to slice the main request history.
-                const requestMessages = hosted ? hosted.project(msgs) : msgs
+                const requestMessages = hosted
+                  ? yield* Effect.try({ try: () => hosted.project(msgs), catch: (cause) => cause }).pipe(Effect.orElseSucceed(() => undefined))
+                  : msgs
+                if (!requestMessages) {
+                  yield* writeModelError({ assistant: handle.message, reason: "Could not serialize Astra hosted history. Check message transforms before retrying." })
+                  return "break" as const
+                }
                 const initialPrefix = yield* buildLLMRequestPrefix({
                   sessionID,
                   agent,
@@ -7577,6 +7583,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 // The first hosted response can establish the cutoff during this step.
                 astraExpiresAt = timing?.expiresAt ?? hosted?.cutoff
                 if (result === "superseded") return "continue" as const
+                if (result === "overflow" && astraExpiresAt != null && Date.now() >= astraExpiresAt)
+                  return "break" as const
 
                 if (handle.message.time.completed && !handle.message.error) {
                   yield* SessionPrefixSnapshot.advance({

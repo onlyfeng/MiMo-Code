@@ -435,9 +435,14 @@ export const runMaxStep = (input: MaxStepInput): Effect.Effect<SessionProcessor.
       })
     }
 
-    yield* setStatus(`judging ${survivors.length} candidates`)
-    const { pick, usage: judgeUsage } = yield* judge(input, survivors)
-    const winner = survivors[pick]
+    // A first hosted draw can already be expired before it owns the turn.
+    // With no live choice, replay one terminal answer without a judge call.
+    const live = survivors.filter((candidate) => !candidate.astraDraw || candidate.rawFinishReason !== "reasoning_deadline_exceeded")
+    const choices = live.length ? live : survivors.slice(0, 1)
+    if (choices.length > 1) yield* setStatus(`judging ${choices.length} candidates`)
+    const { pick: selected, usage: judgeUsage } = yield* judge(input, choices)
+    const winner = choices[selected]
+    const pick = survivors.indexOf(winner)
     log.info("max step", {
       candidates: n,
       survivors: survivors.length,
