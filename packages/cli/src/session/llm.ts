@@ -892,7 +892,8 @@ const live: Layer.Layer<
                   throw new MessageV2.ModelError({ message: input.astraHosted ? AstraHosted.expired : AstraClock.expired })
                 const forwardRaw = params.includeRawChunks === true
                 params.includeRawChunks = true
-                const hosted = (input.astraDraw ?? input.astraHosted?.draw(false))?.attempt(native.route?.replay === "native")
+                const draw = input.astraDraw ?? input.astraHosted?.draw(false)
+                const hosted = draw?.attempt(native.route?.replay === "native")
                 const result = await Promise.resolve().then(() =>
                   persistent === "local" || persistent === "hosted"
                     ? Astra.dispatch(input.model.api.id, doStream, hosted?.request)
@@ -944,11 +945,18 @@ const live: Layer.Layer<
                           if (!hosted.complete()) throw new MessageV2.ModelError({
                             message: "Astra hosted Persistent did not receive a complete Responses stream.",
                           })
+                          // Drain text and usage even when a client tool has become too late to start.
+                          const expired = hosted.exceeded() || (draw?.cutoff != null && Date.now() >= draw.cutoff &&
+                            held.some((part) => part.type === "tool-call" && !part.providerExecuted))
                           for (const part of held) {
-                            if (hosted.exceeded() && part.type.startsWith("tool-")) continue
+                            if (expired && part.type.startsWith("tool-")) continue
                             controller.enqueue(part)
                           }
                           held.length = 0
+                          if (expired) {
+                            controller.enqueue({ ...next.value, finishReason: { unified: "other", raw: "reasoning_deadline_exceeded" } })
+                            return
+                          }
                         } else if (hosted && (held.length || next.value.type === "tool-call" || next.value.type === "tool-input-start")) {
                           held.push(next.value)
                           continue

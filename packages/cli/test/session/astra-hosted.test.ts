@@ -839,7 +839,7 @@ it.live("MaxMode reports a failed hosted journal write before replaying any tool
   }), { config: (url) => ({ ...config(url), experimental: { maxMode: { candidates: 2 } } }) }),
 )
 
-for (const scenario of ["deadline", "deadline-with-text", "deadline-after-tool", "late-tool", "expiry-write-error", "missing", "changed"] as const) {
+for (const scenario of ["deadline", "deadline-with-text", "deadline-after-tool", "deadline-before-flush", "late-tool", "expiry-write-error", "missing", "changed"] as const) {
   it.live(`hosted Astra halts on ${scenario} and never repeats a completed tool`, () =>
     provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
       const sessions = yield* Session.Service
@@ -858,6 +858,8 @@ for (const scenario of ["deadline", "deadline-with-text", "deadline-after-tool",
         yield* llm.error(400, { error: { type: "invalid_request_error", code: "reasoning_deadline_exceeded", message: "Tool result arrived late" } })
       } else if (scenario === "deadline-after-tool") {
         yield* llm.push(response([deadline(), call("unconfirmed"), message("Partial.")], { exceeded: true }))
+      } else if (scenario === "deadline-before-flush") {
+        yield* llm.push(response([deadline(-1), call("unconfirmed"), message("Partial.")]))
       } else if (scenario === "missing") {
         yield* llm.push(response([call("unconfirmed")]))
       } else if (scenario === "changed") {
@@ -876,8 +878,10 @@ for (const scenario of ["deadline", "deadline-with-text", "deadline-after-tool",
         expect(error.data.message).toContain("expired")
         expect(error.data.message.includes("could not be saved")).toBe(scenario === "expiry-write-error")
       }
-      if (scenario === "deadline-with-text" || scenario === "deadline-after-tool")
+      if (scenario === "deadline-with-text" || scenario === "deadline-after-tool" || scenario === "deadline-before-flush") {
         expect(failed.parts.some((p) => p.type === "text" && p.text === "Partial.")).toBe(true)
+        expect(failed.info.tokens.output).toBe(12)
+      }
       if (scenario === "late-tool" || scenario.startsWith("deadline")) {
         const resumed = yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
         expect(resumed.info).toMatchObject({ error: { name: "ModelError" } })
