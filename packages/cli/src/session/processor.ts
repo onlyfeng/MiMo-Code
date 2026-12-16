@@ -1223,9 +1223,9 @@ export const layer: Layer.Layer<
               (cause) => !Cause.hasInterruptsOnly(cause),
               (cause) => Effect.fail(Cause.squash(cause)),
             ),
-            Effect.tapError(() =>
+            Effect.tapError((error) =>
               Effect.gen(function* () {
-                if (!ctx.retrySafe) return
+                if (!ctx.retrySafe || (MessageV2.ModelError.isInstance(error) && error.data.metadata?.astraDeadline === "true")) return
                 for (const partId of ctx.stepPartIds) {
                   yield* session.removePart({
                     sessionID: ctx.sessionID,

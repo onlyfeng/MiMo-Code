@@ -4854,6 +4854,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
         let textToolCallRetries = 0
         let runFirstUserID: MessageID | undefined
         let astraTime: AstraClock.Turn | undefined
+        let astraExpiresAt: number | undefined
         let astraReminders: AstraClock.Reminders | undefined
         let hostedUser: MessageID | undefined
         const cancelEpoch = CancelEpoch.current(sessionID)
@@ -5338,6 +5339,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
         // error so a flaky judge can never trap the user.
         const goalGate = Effect.fn("SessionPrompt.goalGate")(function* (lastUser: MessageV2.User, assistant: MessageV2.Assistant) {
           if ((agentID ?? "main") !== "main" || assistant.error) return false
+          if (astraExpiresAt != null && Date.now() >= astraExpiresAt) return false
           const active = yield* goal.get(sessionID)
           if (!active) return false
 
@@ -5354,6 +5356,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
               condition: active.condition,
               msgs: transcriptMsgs,
               model: lastUser.model,
+              expiresAt: astraExpiresAt,
             })
             .pipe(
               Effect.catch((err) =>
@@ -5367,6 +5370,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
             )
 
           if (!(yield* latestUserIs(lastUser.id))) return true
+          if (!verdict) return false
 
           if (verdict.ok || verdict.impossible) {
             yield* slog.info("goal satisfied; allowing stop", {
@@ -7570,6 +7574,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   ),
                 )
 
+                // The first hosted response can establish the cutoff during this step.
+                astraExpiresAt = timing?.expiresAt ?? hosted?.cutoff
                 if (result === "superseded") return "continue" as const
 
                 if (handle.message.time.completed && !handle.message.error) {

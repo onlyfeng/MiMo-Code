@@ -94,7 +94,8 @@ export interface Interface {
     condition: string
     msgs: MessageV2.WithParts[]
     model: { providerID: ProviderID; modelID: ModelID }
-  }) => Effect.Effect<Verdict>
+    expiresAt?: number
+  }) => Effect.Effect<Verdict | undefined>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionGoal") {}
@@ -141,11 +142,7 @@ export const layer = Layer.effect(
       return goal.react
     })
 
-    const evaluate = Effect.fn("SessionGoal.evaluate")(function* (input: {
-      condition: string
-      msgs: MessageV2.WithParts[]
-      model: { providerID: ProviderID; modelID: ModelID }
-    }) {
+    const evaluate = Effect.fn("SessionGoal.evaluate")(function* (input: Parameters<Interface["evaluate"]>[0]) {
       const cfg = yield* config.get()
       const resolved = yield* provider.getModel(input.model.providerID, input.model.modelID)
       const language = yield* provider.getLanguage(resolved)
@@ -214,6 +211,7 @@ export const layer = Layer.effect(
         providerOptions: structuredOutput && ProviderTransform.providerOptions(resolved, structuredOutput),
       } satisfies Parameters<typeof generateObject>[0]
 
+      if (input.expiresAt != null && Date.now() >= input.expiresAt) return undefined
       if (isOpenaiOauth) {
         return yield* Effect.promise(async () => {
           const result = streamObject({

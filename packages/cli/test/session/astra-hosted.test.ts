@@ -312,13 +312,14 @@ it.live("a local deadline blocks tool calls arriving late in a Responses stream"
     yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
     const gate = Promise.withResolvers<void>()
     yield* Effect.addFinalizer(() => Effect.sync(() => gate.resolve()))
-    yield* llm.push(response([call("late")], { wait: gate.promise }))
+    yield* llm.push(response([message("Partial."), call("late")], { wait: gate.promise }))
     const run = yield* prompt.prompt({ ...base, sessionID }).pipe(Effect.forkScoped)
     yield* llm.wait(1).pipe(Effect.timeout("8 seconds"))
     yield* Effect.sleep(1600)
     gate.resolve()
     const stopped = yield* Fiber.join(run)
     expect(stopped.info).toMatchObject({ error: { name: "ModelError", data: { message: expect.stringContaining("local Astra") } } })
+    expect(stopped.parts).toContainEqual(expect.objectContaining({ type: "text", text: "Partial." }))
     expect((yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).some((p) => p.type === "tool")).toBe(false)
     expect(yield* llm.hits).toHaveLength(1)
   }), { config: localConfig }),
@@ -390,6 +391,22 @@ it.live("hosted compaction reports a failed continuation and keeps the original 
     })
     expect((yield* journal(sessionID))[0]?.output).toEqual([cutoff, call("once")])
     expect(yield* llm.hits).toHaveLength(3)
+  }), { config }),
+)
+
+it.live("a hosted answer that arrives after the deadline does not start a goal judge", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const goal = yield* Goal.Service
+    const sessionID = (yield* sessions.create({ title: "Late answer" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    yield* goal.set(sessionID, "Run the tests")
+    yield* llm.push(response([deadline(-1), message("Done.")]))
+    const result = yield* prompt.prompt({ ...base, sessionID })
+    expect(result.info).toMatchObject({ finish: "stop" })
+    expect(yield* llm.hits).toHaveLength(1)
+    expect((yield* goal.get(sessionID))?.react).toBe(0)
   }), { config }),
 )
 
