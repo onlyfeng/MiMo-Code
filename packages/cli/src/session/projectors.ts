@@ -186,6 +186,11 @@ export default [
     assertPartOwner(db, data.sessionID, data.part.messageID, data.part.id)
     const { id, messageID, sessionID, ...rest } = data.part
     const current = db.select().from(PartTable).where(eq(PartTable.id, id)).get()
+    if (current?.data.type === "reasoning" || current?.data.type === "text") {
+      const previous = MessageV2.Part.parse({ ...current.data, id, sessionID, messageID })
+      if ((previous.type === "text" || previous.type === "reasoning") && previous.time?.end != null &&
+        (rest.type !== previous.type || rest.text !== previous.text)) forgetResponse(db, sessionID, messageID)
+    }
     if (current?.data.type === "tool" && rest.type !== "tool") throw new Error("Tool part type changed")
     if (rest.type === "tool") {
       if (current && (current.session_id !== sessionID || current.message_id !== messageID ||

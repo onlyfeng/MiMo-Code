@@ -6806,7 +6806,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
 
                 const primary = resolvedAgentID === "main" && !session.parentID && !forkCtx
                 const clock = primary ? Astra.selection(model, lastUser.model.variant) : undefined
-                if (savedClock && clock?.mode !== savedClock) {
+                const activeClock = astraTime ? "local" : hostedUser ? "hosted" : savedClock
+                if (activeClock && (clock || savedClock) && clock?.mode !== activeClock) {
                   yield* writeModelError({ assistant: handle.message, reason: "Astra clock mode changed. Restore the original mode or start a new turn." })
                   return "break" as const
                 }
