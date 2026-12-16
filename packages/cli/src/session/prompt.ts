@@ -7357,12 +7357,13 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 // task creates, etc.) so each step doesn't replay from the bare
                 // user prompt. Snapshot watermarks are boundary metadata, never a
                 // reason to slice the main request history.
+                const requestMessages = hosted ? hosted.project(msgs) : msgs
                 const initialPrefix = yield* buildLLMRequestPrefix({
                   sessionID,
                   agent,
                   model,
                   languageProvider: (yield* provider.getLanguage(model)).provider,
-                  msgs,
+                  msgs: requestMessages,
                   currentUserID: lastUser.id,
                   compactContext,
                   permission: session.permission,
@@ -7421,7 +7422,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     agent,
                     model,
                     languageProvider: (yield* provider.getLanguage(model)).provider,
-                    msgs,
+                    msgs: requestMessages,
                     currentUserID: lastUser.id,
                     compactContext,
                     additions: yield* currentAdditions(),

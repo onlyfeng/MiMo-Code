@@ -60,6 +60,7 @@ const timing = () => [
 const call = (id: string) => ({
   type: "function_call", id: "fc_" + id, call_id: id, name: "glob", arguments: '{"pattern":"*.txt"}', status: "completed",
 })
+const search = { type: "web_search_call", id: "ws_test", status: "completed", action: { type: "search", query: "example" } }
 const message = (text: string, phase = "final_answer") => ({
   type: "message", id: "msg_" + phase, role: "assistant", status: "completed", phase,
   content: [{ type: "output_text", text, annotations: [] }],
@@ -103,6 +104,7 @@ function wire(body: Record<string, unknown>, switched: boolean) {
   expect(body.previous_response_id).toBeUndefined()
   expect(body.reasoning).not.toHaveProperty("effort")
   expect(JSON.stringify(body)).not.toContain("<persistent_mode>")
+  expect(JSON.stringify(body)).not.toContain("[Hosted response]")
   expect(JSON.stringify(body.tools)).not.toContain("clock_sleep")
   expect(JSON.stringify(body.tools)).not.toContain("clock_curr_time")
   const updates = input.filter((item) => item.type === "configuration_update")
@@ -190,14 +192,20 @@ for (const length of [false, true]) {
       const prompt = yield* SessionPrompt.Service
       const sessionID = (yield* sessions.create({ title: "Empty response" })).id
       yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
-      const cutoff = deadline()
-      yield* llm.push(response([cutoff], { length }), response([call("once")]), response([message("Done.")]))
+      const times = timing()
+      yield* llm.push(response(times, { length }), response([call("once")]), response([message("Done.")]))
       const result = yield* prompt.prompt({ ...base, sessionID }).pipe(Effect.timeout("15 seconds"))
       expect(result.info).toMatchObject({ finish: "stop" })
       const hits = yield* llm.hits
       expect(hits).toHaveLength(3)
-      for (const hit of hits.slice(1))
-        expect(wire(hit.body, false).filter((item) => item.type === "reasoning_deadline")).toEqual([cutoff])
+      for (const hit of hits.slice(1)) {
+        const input = wire(hit.body, false)
+        expect(input.filter((item) => item.type === "reasoning_deadline")).toEqual([times[0]])
+        if (length) {
+          const start = input.findIndex((item) => item.id === times[0].id)
+          expect(input.slice(start, start + times.length)).toEqual(times)
+        }
+      }
     }), { config }),
   )
 }
@@ -209,7 +217,6 @@ for (const replay of ["text", "native"] as const) {
       const prompt = yield* SessionPrompt.Service
       const sessionID = (yield* sessions.create({ title: "Search replay" })).id
       yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
-      const search = { type: "web_search_call", id: "ws_test", status: "completed", action: { type: "search", query: "example" } }
       const cutoff = deadline()
       yield* llm.push(response([cutoff, search, call("client")]), response([message("Done.")]))
       const result = yield* prompt.prompt({ ...base, sessionID })
@@ -225,6 +232,23 @@ for (const replay of ["text", "native"] as const) {
     }), { config: (url) => ({ ...config(url), websearch: { native: { test: { replay } } } }) }),
   )
 }
+
+it.live("hosted Astra continues a search-only length limit as text", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Search continuation" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const cutoff = deadline()
+    yield* llm.push(response([cutoff, search], { length: true }), response([message("Done.")]))
+    const result = yield* prompt.prompt({ ...base, sessionID })
+    expect(result.info).toMatchObject({ finish: "stop" })
+    const input = wire((yield* llm.hits)[1].body, false)
+    expect(input).toContainEqual(cutoff)
+    expect(JSON.stringify(input)).not.toContain("web_search_call")
+    expect(JSON.stringify(input)).toContain("[web_search]")
+  }), { config: (url) => ({ ...config(url), websearch: { native: { test: { replay: "text" } } } }) }),
+)
 
 it.live("hosted Astra is unavailable to actors and web helpers", () =>
   provideTmpdirServer(Effect.fnUntraced(function* () {
@@ -357,15 +381,17 @@ it.live("hosted Astra preserves a completed result and reports the unstarted tai
     const saved = wire((yield* llm.hits)[1].body, false).at(-1)!
     expect(saved).toMatchObject({ type: "function_call_output", call_id: "once" })
     // MaxMode persisted both calls before it started the first one.
-    const output = [cutoff, call("once"), call("unstarted")]
+    const output = [cutoff, search, call("once"), call("unstarted")]
     Database.use((db) => db.update(Responses).set({ output }).where(eq(Responses.session_id, sessionID)).run())
     yield* llm.push(response([message("Recovered.")]))
     const resumed = yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
     expect(resumed.info).toMatchObject({ finish: "stop" })
     const hits = yield* llm.hits
     expect(hits).toHaveLength(3)
-    expect(wire(hits[2].body, false).slice(-5)).toEqual([
-      ...output, saved, { type: "function_call_output", call_id: "unstarted", output: expect.stringContaining("not started") },
+    const input = wire(hits[2].body, false)
+    expect(JSON.stringify(input)).toContain("[web_search]")
+    expect(input.slice(-4)).toEqual([
+      call("once"), call("unstarted"), saved, { type: "function_call_output", call_id: "unstarted", output: expect.stringContaining("not started") },
     ])
     const tools = (yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).filter((part) => part.type === "tool")
     expect(tools.map((part) => part.callID)).toEqual(["once"])

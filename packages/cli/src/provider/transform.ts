@@ -1024,7 +1024,7 @@ export function message(
   msgs: ModelMessage[],
   model: Provider.Model,
   options: Record<string, unknown>,
-  hostedTextIDs?: ReadonlySet<string>,
+  hostedAnchors?: ReadonlySet<string>,
 ) {
   // Guard against genuinely-invalid content (object/undefined/null) that would
   // blow up downstream .map() calls. Strings are valid and left untouched.
@@ -1074,8 +1074,8 @@ export function message(
     msgs = mapProviderOptions(msgs, (opts, partType) => {
       if (partType === "reasoning") return opts
       if (!opts?.[key] || !("itemId" in opts[key])) return opts
-      // A text-only hosted step has no call ID to match when continuing after a length limit.
-      if (partType === "text" && hostedTextIDs?.has(opts[key].itemId)) return opts
+      // Hosted replay replaces these request-local positions with the original response before fetch.
+      if (partType === "text" && hostedAnchors?.has(opts[key].itemId)) return opts
       const metadata = { ...opts[key] }
       delete metadata.itemId
       return { ...opts, [key]: metadata }

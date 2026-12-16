@@ -989,7 +989,7 @@ const live: Layer.Layer<
                     NativeWebSearch.downgradeReplay(args.params.prompt, native.route?.replay === "native"),
                     input.model,
                     input.astraHosted ? wireOptions : options,
-                    input.astraHosted?.textIDs,
+                    input.astraHosted?.anchors,
                   )
                 }
                 return args.params

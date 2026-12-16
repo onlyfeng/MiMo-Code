@@ -2,9 +2,10 @@ import { createHash } from "node:crypto"
 import type { ModelMessage } from "ai"
 import type { Provider } from "@/provider"
 import { and, Database, eq, ne } from "@/storage"
+import * as NativeWebSearch from "@/tool/websearch/native"
 import { isRecord } from "@/util/record"
 import { MessageV2 } from "./message-v2"
-import type { MessageID, SessionID } from "./schema"
+import { PartID, type MessageID, type SessionID } from "./schema"
 import { SessionAstraResponseTable as Response } from "./session.sql"
 
 type Item = Record<string, unknown>
@@ -30,22 +31,16 @@ function assistant(item: Item) {
     item.type === "web_search_call" || item.type === "custom_tool_call"
 }
 
-// SDK messages are a lossy projection of response.output. Match a step by
-// item/call identity, then restore the entire ordered block. Function results
+// Match each projected step by its assistant ID and restore its ordered block. Function results
 // belong to the client and must stay in place, including denied tool calls.
 function restore(input: Item[], rows: Row[], nativeSearch: boolean, deadline?: Item) {
   let cursor = 0
   let first = input.length
   for (const row of rows) {
-    if (row.output.every(isTiming)) continue
-    const ids = new Set(row.output.map((item) => item.id).filter((id) => typeof id === "string"))
     const calls = new Set(row.output.filter((item) => item.type === "function_call").map((item) => item.call_id))
-    const anchor = input.findIndex((item, i) => i >= cursor && assistant(item) &&
-      ((typeof item.id === "string" && ids.has(item.id)) || (item.type === "function_call" && calls.has(item.call_id))))
-    if (anchor < 0) fail("Astra hosted Persistent cannot match a previous response to this history. Start a new turn.")
-    let start = anchor
-    while (start > cursor && assistant(input[start - 1])) start--
-    let end = anchor + 1
+    const start = input.findIndex((item, i) => i >= cursor && item.role === "assistant" && item.id === row.message_id)
+    if (start < 0) fail("Astra hosted Persistent cannot match a previous response to this history. Start a new turn.")
+    let end = start + 1
     while (end < input.length && assistant(input[end])) end++
     // MaxMode journals the whole winning batch before starting its tools
     // sequentially. A crash can leave a suffix with no execution record.
@@ -63,10 +58,12 @@ function restore(input: Item[], rows: Row[], nativeSearch: boolean, deadline?: I
       })
     }
     first = Math.min(first, start)
-    // Preserve the SDK's readable search summary on routes that reject native replay.
-    const output = !nativeSearch && row.output.some((item) => item.type === "web_search_call")
-      ? [...row.output.filter(isTiming), ...projected]
-      : row.output
+    // Downgrade only the search, retaining call/result pairs even in an interrupted batch.
+    const output = nativeSearch ? row.output : row.output.map((item) =>
+      item.type === "web_search_call"
+        ? { role: "assistant", content: [{ type: "output_text", text: NativeWebSearch.display(item) ?? "[web_search]" }] }
+        : item,
+    )
     input.splice(start, end - start, ...output)
     cursor = start + output.length
   }
@@ -98,6 +95,7 @@ export function step(
   })
   const visible = new Set(messages.map((message) => message.info.id))
   const history = rows.filter((row) => visible.has(row.message_id))
+  const anchors = new Set(history.map((row) => row.message_id))
   let deadline = rows.flatMap((row) => row.output).findLast(isDeadline)
   const cutoff = () => typeof deadline?.deadline === "string" ? Date.parse(deadline.deadline) : undefined
   const timing = history.flatMap((row) => row.output.filter(isTiming))
@@ -169,9 +167,16 @@ export function step(
   const limit = cutoff()
   return {
     draw,
-    textIDs: new Set(history.flatMap((row) => row.output.flatMap((item) =>
-      item.type === "message" && typeof item.id === "string" ? [item.id] : [],
-    ))),
+    anchors,
+    // Request-local only. Even a clock-only step needs a position in the SDK projection.
+    project: (input: MessageV2.WithParts[]) => input.map((msg): MessageV2.WithParts => {
+      if (!anchors.has(msg.info.id)) return msg
+      const anchor: MessageV2.TextPart = {
+        type: "text", text: "[Hosted response]", synthetic: true, id: PartID.ascending(),
+        sessionID, messageID: msg.info.id, metadata: { openai: { itemId: msg.info.id } },
+      }
+      return { ...msg, parts: [anchor, ...msg.parts] }
+    }),
     cutoff: limit,
     expired: rows.some((row) => row.expired) || (limit != null && limit <= Date.now()),
     markExpired: () => Database.use((db) => db.update(Response).set({ expired: true })
