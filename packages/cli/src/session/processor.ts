@@ -175,6 +175,7 @@ export type ReplayInput = Pick<LLM.StreamInput, "astraExpiresAt" | "astraHosted"
 
 export interface Handle {
   readonly toolGate: ToolGate
+  readonly checkToolTime: Effect.Effect<void, InstanceType<typeof MessageV2.ModelError>>
   readonly registerTool: (name: string) => void
   readonly executeTool: <A, E, R>(
     tool: string,
@@ -1608,6 +1609,7 @@ export const layer: Layer.Layer<
 
       return {
         toolGate,
+        checkToolTime,
         registerTool: (name) => { localTools.add(name) },
         executeTool,
         get message() {

@@ -1134,6 +1134,14 @@ export const layer = Layer.effect(
           }).pipe(Effect.ignore),
         { concurrency: "unbounded", discard: true },
       )
+      // An explicit stop also ends a failed or restored turn with no running fiber.
+      yield* Effect.try({
+        try: () => {
+          AstraHosted.clear(sessionID)
+          AstraClock.clear(sessionID)
+        },
+        catch: (cause) => cause,
+      }).pipe(Effect.catch((cause) => elog.warn("Astra stop cleanup failed", { sessionID, error: String(cause) })))
       // Abort means idle: force-clear session status so a racing kick/settle
       // cannot leave `busy` after process-group kill (C-01 quiet abort).
       yield* status.set(sessionID, { type: "idle" }).pipe(Effect.catch(() => Effect.void))
@@ -2006,7 +2014,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
       turnTools?: Tool.Def[]
       session: Session.Info
       tools?: Record<string, boolean>
-      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "toolGate" | "executeTool" | "registerTool">
+      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "toolGate" | "executeTool" | "registerTool" | "checkToolTime">
       bypassAgentCheck: boolean
       messages: MessageV2.WithParts[]
       agentID?: string
@@ -2200,7 +2208,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
               },
               nested?.abort ?? options.abortSignal,
             )
-            .pipe(RunApproval.provide(runApproval), Effect.orDie),
+            .pipe(RunApproval.provide(runApproval), Effect.andThen(input.processor.checkToolTime), Effect.orDie),
       })
 
       const mcpTools = Object.entries(yield* mcp.tools(input.mcpContext)).toSorted(([a], [b]) => a.localeCompare(b))
@@ -4287,7 +4295,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
       return latest?.info.id === messageID
     })
 
-    const receiptResults = new Map<string, Deferred.Deferred<MessageV2.WithParts>>()
+    type ClaimError = InstanceType<typeof MessageV2.ModelError>
+    const receiptResults = new Map<string, Deferred.Deferred<MessageV2.WithParts, ClaimError>>()
     const receiptPrompts = new Map<string, PromptInput>()
     const receiptLeases = new Map<string, Deferred.Deferred<void>>()
     const laneRuns = new Map<SessionID, Map<string, Deferred.Deferred<void>>>()
@@ -4394,7 +4403,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
           message = { ...MessageV2.get({ sessionID: input.sessionID, messageID: receipt.inputMessageID }), generatedPartIDs: undefined }
           promptReceiptId = receipt.id
           promptReceiptEpoch = receipt.epoch
-          if (!receiptResults.has(receipt.id)) receiptResults.set(receipt.id, yield* Deferred.make<MessageV2.WithParts>())
+          if (!receiptResults.has(receipt.id)) receiptResults.set(receipt.id, yield* Deferred.make<MessageV2.WithParts, ClaimError>())
           receiptPrompts.set(receipt.id, input)
           yield* executionGuard.pipe(Effect.onExit((exit) => Exit.isFailure(exit)
             ? cancelAcceptedPrompt(input.sessionID, receipt.id).pipe(Effect.andThen(settleCancelledReceipts(input.sessionID)))
@@ -4442,6 +4451,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
             Effect.forkIn(scope),
           )
           return yield* Deferred.await(result).pipe(
+            // The controller reported the failure. The saved input remains accepted for retry.
+            Effect.catch(() => Effect.succeed(prepared.message)),
             Effect.onExit(() => {
               const lease = receiptLeases.get(prepared.receiptId!)
               return lease ? Deferred.await(lease) : Effect.void
@@ -4564,13 +4575,13 @@ End your turn by requesting a necessary clarification or by submitting the finis
           const controller = inboxControllerRef.current
           if (!controller || !prepared.receiptId) return undefined
           const runId = nextClaimRunId()
-          const claim = yield* controller.claimNext(lane, runId, prepared.receiptEpoch).pipe(Effect.orDie)
+          const claim = yield* controller.claimNext(lane, runId, prepared.receiptEpoch)
           return claim ? { runId, receipts: claim.receipts, frontier: claim.claimFrontier } satisfies ClaimOwner : undefined
         }),
         (owner) => runLoop(input.sessionID, lane.agentID, input.titleLocale,
           undefined, undefined, undefined, undefined, false, input.source ?? "user", undefined, false, owner?.frontier, owner),
         (owner, exit) => owner ? settleClaims(lane, owner, exit) : Effect.void,
-      ).pipe(Effect.ensuring(Effect.sync(() => {
+      ).pipe(Effect.catch(() => Effect.succeed(prepared.message)), Effect.ensuring(Effect.sync(() => {
         if (!prepared.receiptId) return
         receiptResults.delete(prepared.receiptId)
         receiptLeases.delete(prepared.receiptId)
@@ -8824,7 +8835,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
         }
         const done = yield* Deferred.make<void>()
         const ownedRuns = runs
-        let missingSeedRevision: number | undefined
+        let blockedRevision: number | undefined
         let claimedCount = 0
         let requeue = false
         const exit = yield* Effect.acquireUseRelease(
@@ -8834,7 +8845,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
             if (accepted.length === 0) return
             const revision = yield* (inboxControllerRef.current?.observeInput(lane, -1) ?? Effect.succeed(0))
             if (!(yield* resolveDrainSeed(sessions, actorRegistry, lane.sessionID, lane.agentID))) {
-              missingSeedRevision = revision
+              blockedRevision = revision
               return
             }
             const prompt = requestedPrompt ?? receiptPrompts.get(accepted[0].id)
@@ -8859,7 +8870,15 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     claimedCount += claimed.length
                     yield* settleClaims(lane, { runId, receipts: claimed, frontier: undefined }, Exit.failCause(exit.cause))
                   }).pipe(Effect.uninterruptible)
-                : Effect.void), Effect.orDie)
+                : Effect.void), Effect.catch((error) => Effect.gen(function* () {
+                  // A rolled-back claim must release pending callers without re-kicking the same input.
+                  blockedRevision = revision
+                  for (const receipt of accepted) {
+                    const result = receiptResults.get(receipt.id)
+                    if (result) yield* Deferred.fail(result, error)
+                  }
+                  return undefined
+                })))
               if (!claim) return undefined
               claimedCount += claim.receipts.length
               const claimOwner: ClaimOwner = { runId, receipts: claim.receipts, frontier: claim.claimFrontier }
@@ -8882,7 +8901,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
             const remaining = yield* (inboxControllerRef.current?.listAccepted(lane) ?? Effect.succeed([]))
             const revision = yield* (inboxControllerRef.current?.observeInput(lane, -1) ?? Effect.succeed(0))
             requeue = !(Exit.isFailure(exit) && isTurnCancelled(Exit.failCause(exit.cause))) && (Exit.isSuccess(exit) || claimedCount > 0) &&
-              remaining.length > 0 && (missingSeedRevision === undefined || revision > missingSeedRevision)
+              remaining.length > 0 && (blockedRevision === undefined || revision > blockedRevision)
           }))),
           () => Effect.sync(() => {
             ownedRuns.delete(lane.agentID)

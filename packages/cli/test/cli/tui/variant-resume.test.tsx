@@ -329,7 +329,7 @@ describe("resuming a session's variant (FC-030)", () => {
       expect(h.local.model.variant.list()).toEqual([])
       h.local.model.variant.cycle()
       expect(h.local.model.variant.selected()).toBe("default")
-      await wait(async () => (await savedChoice())["test/plain"] === "default")
+      await wait(() => savedChoice().then((choice) => choice["test/plain"] === "default", () => false))
     } finally {
       h.destroy()
     }

@@ -6,6 +6,7 @@ import z from "zod"
 import { Bus } from "../../src/bus"
 import { AppLayer } from "../../src/effect/app-runtime"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
+import { InboxTable } from "../../src/inbox/inbox.sql"
 import { Provider } from "../../src/provider"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { Session } from "../../src/session"
@@ -489,6 +490,34 @@ const verdict = (ok: boolean) => ({
   usage: { input_tokens: 10, output_tokens: 10 },
 })
 
+it.live("an initial claim rollback reports the failure and leaves the saved input pending", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const bus = yield* Bus.Service
+    const prompt = yield* SessionPrompt.Service
+    yield* rejectWrite(sql`CREATE TEMP TRIGGER reject_astra_write BEFORE UPDATE OF state ON inbox
+      WHEN new.state = 'claimed' BEGIN SELECT RAISE(ABORT, 'claim unavailable'); END`)
+    for (const start of [true, false]) {
+      const sessionID = (yield* sessions.create({ title: "Claim failure" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      const reported = Promise.withResolvers<string>()
+      const off = yield* bus.subscribeCallback(Session.Event.Error, (event) => {
+        if (event.properties.sessionID === sessionID) reported.resolve(JSON.stringify(event.properties.error))
+      })
+      yield* Effect.addFinalizer(() => Effect.sync(off))
+      const input = { ...base, sessionID }
+      const run = start ? yield* prompt.startPrompt(input) : prompt.prompt(input)
+      const result = yield* run.pipe(Effect.timeout("5 seconds"))
+      expect(result.info.role).toBe("user")
+      const row = yield* storage(() => Database.use((db) => db.select().from(InboxTable)
+        .where(eq(InboxTable.input_message_id, result.info.id)).get()))
+      expect(row).toMatchObject({ state: "accepted", consumed: false })
+      expect(yield* Effect.promise(() => reported.promise).pipe(Effect.timeout("3 seconds"))).toContain("Could not claim the pending input")
+    }
+    expect(yield* llm.hits).toHaveLength(0)
+  }), { config }),
+)
+
 it.live("hosted goal re-entry accepts turn_start but keeps the initial task cutoff", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
     const sessions = yield* Session.Service
@@ -516,6 +545,8 @@ it.live("hosted goal re-entry accepts turn_start but keeps the initial task cuto
     const messages = yield* sessions.messages({ sessionID })
     const step = yield* storage(() => Hosted.step(sessionID, rows[0].user_id, undefined, MessageID.ascending(), model, messages))
     expect(step.cutoff).toBe(Date.parse(initial.deadline))
+    yield* prompt.cancel(sessionID)
+    expect(yield* journal(sessionID)).toEqual([])
   }), { config }),
 )
 

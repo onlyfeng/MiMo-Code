@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Schedule } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import z from "zod"
 import { AppLayer } from "../../src/effect/app-runtime"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
+import { Permission } from "../../src/permission"
 import { Provider, ProviderTransform } from "../../src/provider"
 import * as Astra from "../../src/provider/astra"
 import { ModelID, ProviderID } from "../../src/provider/schema"
@@ -349,6 +350,36 @@ it.live("MaxMode never starts proposed tools when the local deadline passes duri
     expect((yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).some((p) => p.type === "tool")).toBe(false)
     expect(yield* llm.hits).toHaveLength(3)
   }), { config: (url) => ({ ...limited(url, 2000), experimental: { maxMode: { candidates: 2 } } }) }),
+)
+
+it.live("an approval after the deadline cannot start the requested tool action", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const permission = yield* Permission.Service
+    const sessionID = (yield* sessions.create({
+      title: "Late approval", permission: [{ permission: "clock_curr_time", pattern: "*", action: "ask" }],
+    })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    yield* llm.tool("clock_curr_time", {})
+    const run = yield* prompt.prompt({
+      sessionID, agent: "build", model: ref, variant: "persistent", parts: [{ type: "text", text: "Check the time." }],
+    }).pipe(Effect.forkScoped)
+    const [request] = yield* permission.list().pipe(
+      Effect.repeat({ until: (pending) => pending.length > 0, schedule: Schedule.spaced("25 millis") }), Effect.timeout("8 seconds"),
+    )
+    expect(request.permission).toBe("clock_curr_time")
+    const cutoff = Date.parse(deadlineOf((yield* llm.hits)[0].body))
+    yield* Effect.sleep(Math.max(0, cutoff - Date.now() + 10))
+    yield* permission.reply({ requestID: request.id, reply: "once" })
+    const stopped = yield* Fiber.join(run)
+    expect(stopped.info).toMatchObject({ error: { name: "ModelError", data: { message: Clock.expired } } })
+    const parts = (yield* sessions.messages({ sessionID })).flatMap((m) => m.parts)
+    expect(parts.find((p) => p.type === "tool")).toMatchObject({ state: { status: "error" } })
+    expect(yield* llm.hits).toHaveLength(1)
+    yield* prompt.cancel(sessionID)
+    expect(yield* savedBudget(sessionID)).toBeUndefined()
+  }), { config: (url) => limited(url, 2000) }),
 )
 
 it.live("a local time limit clamps sleep, stops dispatch and allows an independent new turn", () =>
