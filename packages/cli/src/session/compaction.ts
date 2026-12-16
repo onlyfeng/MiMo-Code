@@ -314,6 +314,7 @@ export interface Interface {
     messages: MessageV2.WithParts[]
     sessionID: SessionID
     auto: boolean
+    astraExpiresAt?: number
     overflow?: boolean
     agentID?: string
     /** A live full-context actor retains the tool and system profile it inherited. */
@@ -547,6 +548,7 @@ export const layer: Layer.Layer<
         agent: parentAgent,
         permission: parentSession.permission,
         sessionID: input.sessionID,
+        astraExpiresAt: input.astraExpiresAt,
         tools: frozen?.tools ? SessionPrefixSnapshot.restoreTools(frozen.tools) : {},
         // compat keeps its active-only membership (DC-CONTEXT-001); the
         // `as const` is main's type narrowing and is adopted.

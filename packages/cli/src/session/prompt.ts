@@ -6425,6 +6425,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
             const parentFork = yield* getForkContext(sessionID, lastUser.agentID)
             const result = yield* compaction.process({
               parentID: lastUser.id,
+              astraExpiresAt,
               onUserCommitted: recoveryCommitted(lastUser.id),
               messages: allMsgs,
               sessionID,
@@ -7483,8 +7484,15 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 const prebuiltSystem = resolvedPrefix.prefix.system
                 const modelMsgs = resolvedPrefix.prefix.inheritedMessages
                 const reminders = timing
-                  ? AstraClock.reminders(modelMsgs, timing, JSON.stringify([model.providerID, model.id, model.api]), astraReminders)
+                  ? yield* Effect.try({
+                      try: () => AstraClock.reminders(modelMsgs, timing, JSON.stringify([model.providerID, model.id, model.api]), astraReminders),
+                      catch: (cause) => cause,
+                    }).pipe(Effect.orElseSucceed(() => undefined))
                   : undefined
+                if (timing && !reminders) {
+                  yield* writeModelError({ assistant: handle.message, reason: "Could not serialize Astra local history. Check message transforms before retrying." })
+                  return "break" as const
+                }
                 astraReminders = reminders?.state
                 lastSystemPrompt = prebuiltSystem
                 const processArgs = {

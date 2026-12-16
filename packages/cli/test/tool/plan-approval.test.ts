@@ -11,6 +11,7 @@ import { MessageID } from "../../src/session/schema"
 import { PlanExitTool } from "../../src/tool/plan"
 import type * as Tool from "../../src/tool/tool"
 import { provideTmpdirInstance } from "../fixture/fixture"
+import { savedBudget, storage } from "../fixture/astra-storage"
 import { testEffect } from "../lib/effect"
 
 const it = testEffect(Layer.mergeAll(AppLayer, CrossSpawnSpawner.defaultLayer))
@@ -80,12 +81,12 @@ it.live("plan exit hands the original Persistent deadline to the approved build 
     const f = yield* setup(dir)
     yield* f.sessions.updateMessage({ ...f.user, model: { ...f.user.model, variant: "persistent" } })
     const start = Date.now()
-    const budget = Clock.advance(f.session.id, f.user.id, undefined, start, 60000)
+    const budget = yield* storage(() => Clock.advance(f.session.id, f.user.id, undefined, start, 60000))
     const fiber = yield* f.tool.execute({}, f.context).pipe(Effect.forkScoped)
     const item = yield* pending(f.question)
     yield* f.question.reply({ requestID: item.id, answers: [["Yes"]] })
     expect((yield* Fiber.join(fiber)).metadata.switched).toBe(true)
-    expect(Clock.advance(f.session.id, f.receipts[0], undefined, start + 1000, 60000).expiresAt).toBe(budget.expiresAt)
+    expect(yield* savedBudget(f.session.id)).toMatchObject({ user_id: f.receipts[0], expires_at: budget.expiresAt })
   })), 10000)
 
 it.live("plan exit cannot replace a newer user turn while approval is pending", () =>

@@ -15,12 +15,13 @@ import { SessionCompaction } from "../../src/session/compaction"
 import { SessionModelSelection } from "../../src/session/model-selection"
 import { SessionPrompt } from "../../src/session/prompt"
 import { MessageID, SessionID } from "../../src/session/schema"
-import { SessionAstraBudgetTable as Budget, SessionPrefixSnapshotTable as Prefix } from "../../src/session/session.sql"
+import { SessionPrefixSnapshotTable as Prefix } from "../../src/session/session.sql"
 import { SystemPrompt } from "../../src/session/system"
 import { Database, eq } from "../../src/storage"
 import { prepareWebModel } from "../../src/tool/web-model"
 import { provideTmpdirServer } from "../fixture/fixture"
 import { astraProcess } from "../fixture/astra-process"
+import { savedBudget, storage } from "../fixture/astra-storage"
 import { testEffect } from "../lib/effect"
 import { TestLLMServer } from "../lib/llm-server"
 
@@ -266,8 +267,6 @@ function deadlineOf(body: Record<string, unknown>) {
   return deadlines[0][1]
 }
 
-const savedBudget = (sessionID: SessionID) =>
-  Database.use((db) => db.select().from(Budget).where(eq(Budget.session_id, sessionID)).get())
 
 it.live("Astra keeps the complete previous request prefix through tools and identical retries", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
@@ -366,7 +365,7 @@ it.live("a local time limit clamps sleep, stops dispatch and allows an independe
     expect(stopped.info).toMatchObject({ error: { name: "ModelError", data: { message: Clock.expired } } })
     const [hit] = yield* llm.hits
     const first = deadlineOf(hit.body)
-    expect(savedBudget(sessionID)?.expires_at).toBe(Date.parse(first))
+    expect((yield* savedBudget(sessionID))?.expires_at).toBe(Date.parse(first))
     const sleep = (yield* sessions.messages({ sessionID })).flatMap((msg) => msg.parts)
       .find((part) => part.type === "tool" && part.tool === "clock_sleep")
     if (sleep?.type !== "tool" || sleep.state.status !== "completed") throw new Error("No completed wait")
@@ -375,7 +374,7 @@ it.live("a local time limit clamps sleep, stops dispatch and allows an independe
     const next = yield* prompt.prompt(input)
     expect(next.info).toMatchObject({ finish: "stop" })
     expect(deadlineOf((yield* llm.hits)[1].body)).not.toBe(first)
-    expect(savedBudget(sessionID)).toBeUndefined()
+    expect(yield* savedBudget(sessionID)).toBeUndefined()
   }), { config: (url) => limited(url, 1500) }),
 )
 
@@ -453,18 +452,18 @@ it.live("a full fork inherits Persistent but gets its own time limit", () =>
     const parts = [{ type: "text" as const, text: "Look at the project." }]
     yield* llm.error(400, { error: { type: "invalid_request_error", message: "Request rejected." } })
     yield* prompt.prompt({ sessionID, agent: "build", model: ref, variant: "persistent", parts })
-    const budget = savedBudget(sessionID)
+    const budget = yield* savedBudget(sessionID)
     expect(budget?.expires_at).toBeGreaterThan(Date.now())
     const fork = yield* sessions.fork({ sessionID })
     yield* Effect.addFinalizer(() => prompt.cancel(fork.id))
-    expect(savedBudget(fork.id)).toBeUndefined()
+    expect(yield* savedBudget(fork.id)).toBeUndefined()
     yield* llm.text("Done.")
     const result = yield* prompt.prompt({ sessionID: fork.id, agent: "build", parts })
     expect(result.info).toMatchObject({ finish: "stop", variant: "persistent" })
     const next = (yield* llm.hits)[1].body
     expect(Date.parse(deadlineOf(next))).toBeGreaterThan(budget!.expires_at!)
-    expect(savedBudget(sessionID)).toEqual(budget)
-    expect(savedBudget(fork.id)).toBeUndefined()
+    expect(yield* savedBudget(sessionID)).toEqual(budget)
+    expect(yield* savedBudget(fork.id)).toBeUndefined()
   }), { config: (url) => limited(url, 60000) }),
 )
 
@@ -478,24 +477,24 @@ it.live("Astra renews durable deadlines and only transfers them with committed c
         sessionID, id: MessageID.ascending(), role: "user", agent: "build",
         time: { created: start }, model: { ...ref, variant: "persistent" },
       }, [])
-      const initial = Clock.advance(sessionID, user.id, undefined, start)
+      const initial = yield* storage(() => Clock.advance(sessionID, user.id, undefined, start))
       const next = { ...user, id: MessageID.ascending(), source: "hook" as const }
       const commit = (expectedUserID: MessageID) => sessions.commitUserMessageIfLatest({
         expectedUserID, continueAstraBudgetFrom: user.id, message: next, parts: [],
       })
       expect(yield* commit(MessageID.ascending())).toBe(false)
-      expect(savedBudget(sessionID)?.user_id).toBe(user.id)
+      expect((yield* savedBudget(sessionID))?.user_id).toBe(user.id)
       expect(yield* commit(user.id)).toBe(true)
-      expect(Clock.advance(sessionID, next.id, undefined, start + 1000).deadline).toBe(initial.deadline)
+      expect((yield* storage(() => Clock.advance(sessionID, next.id, undefined, start + 1000))).deadline).toBe(initial.deadline)
       const noon = Date.parse("2026-01-01T12:00:00Z")
-      const renewed = Clock.advance(sessionID, next.id, undefined, noon)
+      const renewed = yield* storage(() => Clock.advance(sessionID, next.id, undefined, noon))
       expect(renewed.deadline).toBe(Date.parse("2026-01-02T12:00:00Z"))
-      expect(Clock.advance(sessionID, next.id, undefined, noon + 1).deadline).toBe(renewed.deadline)
+      expect((yield* storage(() => Clock.advance(sessionID, next.id, undefined, noon + 1))).deadline).toBe(renewed.deadline)
       yield* sessions.removeMessage({ sessionID, messageID: next.id })
-      expect(savedBudget(sessionID)).toBeUndefined()
-      Clock.advance(sessionID, user.id, undefined, noon)
+      expect(yield* savedBudget(sessionID)).toBeUndefined()
+      yield* storage(() => Clock.advance(sessionID, user.id, undefined, noon))
       yield* sessions.remove(sessionID)
-      expect(savedBudget(sessionID)).toBeUndefined()
+      expect(yield* savedBudget(sessionID)).toBeUndefined()
     }), { config },
   ),
 )
@@ -508,25 +507,25 @@ it.live("Astra keeps only the interrupted main turn's deadline and drops it on a
       const sessionID = (yield* sessions.create({ title: "Budget owner" })).id
       const input = { sessionID, agent: "build", model: ref, parts: [{ type: "text" as const, text: "Work." }] }
       for (let turn = 0; turn < 2; turn++) {
-        const previous = savedBudget(sessionID)
+        const previous = yield* savedBudget(sessionID)
         yield* llm.error(400, { error: { message: "invalid request", type: "invalid_request_error" } })
         const result = yield* prompt.prompt({ ...input, variant: "persistent" })
         if (result.info.role !== "assistant") throw new Error("expected an assistant")
         const deadline = deadlineOf((yield* llm.hits).at(-1)!.body)
-        expect(savedBudget(sessionID)).toEqual({
+        expect(yield* savedBudget(sessionID)).toEqual({
           session_id: sessionID, user_id: result.info.parentID, deadline: Date.parse(deadline), expires_at: null,
         })
         expect(previous?.deadline).not.toBe(Date.parse(deadline))
-        const frozen = Database.use((db) => db.select().from(Prefix).where(eq(Prefix.session_id, sessionID)).all())
+        const frozen = yield* storage(() => Database.use((db) => db.select().from(Prefix).where(eq(Prefix.session_id, sessionID)).all()))
         expect(frozen.length).toBeGreaterThan(0)
         expect(JSON.stringify(frozen)).not.toContain(deadline)
         expect(JSON.stringify(frozen)).not.toContain("clock_curr_time")
       }
       const fork = yield* sessions.fork({ sessionID })
-      expect(savedBudget(fork.id)).toBeUndefined()
+      expect(yield* savedBudget(fork.id)).toBeUndefined()
       yield* llm.text("ordinary")
       yield* prompt.prompt({ ...input, variant: "max" })
-      expect(savedBudget(sessionID)).toBeUndefined()
+      expect(yield* savedBudget(sessionID)).toBeUndefined()
       expect((yield* llm.hits).at(-1)!.body.reasoning).toMatchObject({ effort: "max" })
     }), { config },
   ),
@@ -595,11 +594,11 @@ for (const compact of [false, true]) {
           const provider = yield* Provider.Service
           const model = yield* provider.getModel(ref.providerID, ref.modelID)
           const variants = model.variants
-          const budget = savedBudget(sessionID)
+          const budget = yield* savedBudget(sessionID)
           model.variants = {}
           const rejected = yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
           expect(rejected.info).toMatchObject({ error: { name: "ModelError" } })
-          expect(savedBudget(sessionID)).toEqual(budget)
+          expect(yield* savedBudget(sessionID)).toEqual(budget)
           model.variants = variants
           yield* prompt.resume({ sessionID })
         }
@@ -607,7 +606,7 @@ for (const compact of [false, true]) {
         expect(resumed.reasoning).toMatchObject({ effort: "disabled" })
         expect(toolNames(resumed)).toContain("clock_curr_time")
         expect(deadlineOf(resumed)).toBe(deadline)
-        expect(savedBudget(sessionID)).toBeUndefined()
+        expect(yield* savedBudget(sessionID)).toBeUndefined()
         const history = JSON.stringify(yield* sessions.messages({ sessionID }))
         expect(history).not.toContain(deadline)
         expect(history).not.toContain("<current_time_reminder>")
@@ -644,11 +643,11 @@ for (const action of ["steer", "stop"] as const) {
           }
         }).pipe(Effect.timeout("5 seconds"))
         if (action === "stop") {
-          expect(savedBudget(sessionID)).toBeDefined()
+          expect(yield* savedBudget(sessionID)).toBeDefined()
           yield* prompt.cancel(sessionID)
           yield* Fiber.await(run).pipe(Effect.timeout("5 seconds"))
           expect(yield* llm.hits).toHaveLength(1)
-          expect(savedBudget(sessionID)).toBeUndefined()
+          expect(yield* savedBudget(sessionID)).toBeUndefined()
           return
         }
         yield* prompt.promptAsync({

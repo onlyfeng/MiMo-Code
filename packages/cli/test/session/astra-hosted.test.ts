@@ -19,13 +19,13 @@ import { Database, eq, sql } from "../../src/storage"
 import { prepareWebModel } from "../../src/tool/web-model"
 import { provideTmpdirServer } from "../fixture/fixture"
 import { astraProcess } from "../fixture/astra-process"
+import { storage } from "../fixture/astra-storage"
 import { testEffect } from "../lib/effect"
 import { raw, TestLLMServer } from "../lib/llm-server"
 
 const it = testEffect(Layer.mergeAll(AppLayer, CrossSpawnSpawner.defaultLayer, TestLLMServer.layer))
 const ref = { providerID: ProviderID.make("test"), modelID: ModelID.make("alias") }
 const apiID = "gpt-6.3-astra"
-const storage = <T>(run: () => T) => Effect.try({ try: run, catch: (cause) => new Error("Astra test storage failed", { cause }) })
 const journal = (sessionID: SessionID) => storage(() =>
   Database.use((db) => db.select().from(Responses).where(eq(Responses.session_id, sessionID)).all()),
 )
@@ -350,6 +350,25 @@ it.live("a MaxMode batch stopped at the deadline keeps its completed tool result
     expect(history).toContainEqual(expect.objectContaining({ type: "function_call_output", call_id: calls[0].callID }))
     expect(JSON.stringify(history)).not.toContain("clock_curr_time")
   }), { config: (url) => ({ ...localConfig(url), experimental: { maxMode: { candidates: 2 } } }) }),
+)
+
+it.live("automatic compaction does not send a summary request after the turn cutoff", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const compaction = yield* SessionCompaction.Service
+    const sessionID = (yield* sessions.create({ title: "Late summary" })).id
+    yield* sessions.commitUserMessage({
+      id: MessageID.ascending(), role: "user", sessionID, agent: "build",
+      time: { created: Date.now() }, model: { ...ref, variant: "persistent" },
+    }, [])
+    const parentID = yield* compaction.create({ sessionID, agent: "build", model: ref, auto: true })
+    const messages = yield* sessions.messages({ sessionID })
+    expect(yield* compaction.process({
+      sessionID, parentID, messages, auto: true, astraExpiresAt: Date.now() - 1,
+    })).toBe("stop")
+    expect(yield* llm.hits).toHaveLength(0)
+    expect((yield* sessions.messages({ sessionID })).some((msg) => msg.info.id === parentID)).toBe(false)
+  }), { config }),
 )
 
 it.live("a rejected compaction boundary fails instead of reporting a newer message", () =>
