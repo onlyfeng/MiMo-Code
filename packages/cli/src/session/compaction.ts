@@ -4,7 +4,6 @@ import * as Session from "./session"
 import { SessionID, MessageID, PartID } from "./schema"
 import { Provider } from "../provider"
 import * as Astra from "../provider/astra"
-import * as AstraClock from "./astra-clock"
 import * as AstraHosted from "./astra-hosted"
 import { MessageV2 } from "./message-v2"
 import z from "zod"
@@ -448,13 +447,10 @@ export const layer: Layer.Layer<
       if (input.auto && astraExpiresAt == null && requestUser.info.model.variant === "persistent" &&
         !parentSession.parentID && (input.agentID ?? "main") === "main") {
         const saved = yield* Effect.try({
-          try: () => ({
-            cutoff: AstraClock.restore(input.sessionID, requestUser.info.id, Date.now())?.expiresAt ??
-              AstraHosted.savedCutoff(input.sessionID, requestUser.info.id),
-          }),
+          try: () => AstraHosted.savedClock(input.sessionID, requestUser.info.id),
           catch: (cause) => cause,
         }).pipe(Effect.orElseSucceed(() => undefined))
-        if (!saved) {
+        if (!saved || (saved.mode && saved.mode !== Astra.selection(parentModel, requestUser.info.model.variant)?.mode)) {
           const error = new MessageV2.ModelError({ message: "Could not restore the Astra deadline before compaction." })
           yield* bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: error.toObject() })
           if (compactionPart) yield* session.removeMessage({ sessionID: input.sessionID, messageID: input.parentID })

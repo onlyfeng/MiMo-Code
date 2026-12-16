@@ -5,6 +5,7 @@ import { and, Database, desc, eq, ne } from "@/storage"
 import * as NativeWebSearch from "@/tool/websearch/native"
 import { isRecord } from "@/util/record"
 import { MessageV2 } from "./message-v2"
+import * as AstraClock from "./astra-clock"
 import { PartID, type MessageID, type SessionID } from "./schema"
 import { SessionAstraResponseTable as Response } from "./session.sql"
 
@@ -25,11 +26,13 @@ export function clear(sessionID: SessionID) {
 }
 
 // The first response establishes the cutoff. A later explicit expiry wins.
-export function savedCutoff(sessionID: SessionID, userID: MessageID) {
+export function savedClock(sessionID: SessionID, userID: MessageID) {
+  const local = AstraClock.restore(sessionID, userID, Date.now())
+  if (local) return { mode: "local" as const, cutoff: local.expiresAt }
   const row = Database.use((db) => db.select({ expired: Response.expired, output: Response.output }).from(Response)
     .where(and(eq(Response.session_id, sessionID), eq(Response.user_id, userID)))
     .orderBy(desc(Response.expired), Response.message_id).limit(1).get())
-  return row?.expired ? 0 : timestamp(row?.output.find(isDeadline))
+  return { mode: row ? "hosted" as const : undefined, cutoff: row?.expired ? 0 : timestamp(row?.output.find(isDeadline)) }
 }
 
 function fail(message: string): never {

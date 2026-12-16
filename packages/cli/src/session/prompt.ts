@@ -6513,15 +6513,12 @@ End your turn by requesting a necessary clarification or by submitting the finis
 
           // Recovery can reach both checkpoint paths before the normal step restores its clock.
           if (recovery && step === 1 && lastUser.model.variant === "persistent") {
-            astraExpiresAt = yield* Effect.try({
-              try: () => {
-                const local = AstraClock.restore(sessionID, lastUser.id, Date.now())
-                const cutoff = local ? local.expiresAt : AstraHosted.savedCutoff(sessionID, lastUser.id)
-                savedClock = local ? "local" : cutoff != null ? "hosted" : undefined
-                return cutoff
-              },
+            const saved = yield* Effect.try({
+              try: () => AstraHosted.savedClock(sessionID, lastUser.id),
               catch: (cause) => cause,
-            }).pipe(Effect.orElseSucceed(() => 0))
+            }).pipe(Effect.orElseSucceed(() => ({ mode: undefined, cutoff: 0 })))
+            savedClock = saved.mode
+            astraExpiresAt = saved.cutoff
           }
           if (astraExpiresAt != null && Date.now() >= astraExpiresAt) skipOverflowCheck = true
           // Fire background checkpoint writers for any newly-crossed thresholds
