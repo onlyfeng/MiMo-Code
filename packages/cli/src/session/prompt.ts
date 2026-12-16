@@ -4900,8 +4900,13 @@ End your turn by requesting a necessary clarification or by submitting the finis
             if (astraTime || hostedUser) {
               const completed = Exit.isSuccess(exit) && exit.value.info.role === "assistant" && !exit.value.info.error
               if (completed || cancelled || CancelEpoch.current(sessionID) !== cancelEpoch) {
-                if (astraTime) AstraClock.clear(sessionID)
-                if (hostedUser) AstraHosted.clear(sessionID)
+                yield* Effect.try({
+                  try: () => {
+                    if (astraTime) AstraClock.clear(sessionID)
+                    if (hostedUser) AstraHosted.clear(sessionID)
+                  },
+                  catch: (cause) => cause,
+                }).pipe(Effect.catch((cause) => slog.warn("Astra turn cleanup failed", { sessionID, error: String(cause) })))
               }
             }
             const sliceMsgs = yield* MessageV2.filterCompactedEffect(sessionID, {
@@ -6743,18 +6748,29 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   return "break" as const
                 }
                 const leaving = astraTime || hostedUser || lastAssistant?.variant === "persistent" || lastUser.model.variant === "persistent"
-                if (primary && leaving) {
-                  if (clock?.mode !== "local") AstraClock.clear(sessionID)
-                  if (clock?.mode !== "hosted") AstraHosted.clear(sessionID)
+                const clockState = yield* Effect.try({
+                  try: () => {
+                    if (primary && leaving) {
+                      if (clock?.mode !== "local") AstraClock.clear(sessionID)
+                      if (clock?.mode !== "hosted") AstraHosted.clear(sessionID)
+                    }
+                    const timing = clock?.mode === "local"
+                      ? AstraClock.advance(sessionID, lastUser.id, astraTime, Date.now(), clock.duration)
+                      : undefined
+                    const hosted = clock?.mode === "hosted"
+                      ? AstraHosted.step(sessionID, lastUser.id, hostedUser, handle.message.id, model, msgs)
+                      : undefined
+                    return { timing, hosted }
+                  },
+                  catch: (cause) => cause,
+                }).pipe(Effect.catch((cause) => slog.warn("Astra turn setup failed", { sessionID, error: String(cause) })))
+                if (!clockState) {
+                  yield* writeModelError({ assistant: handle.message, reason: "Could not prepare Astra Persistent recovery state. Check local storage before retrying." })
+                  return "break" as const
                 }
-                astraTime = clock?.mode === "local"
-                  ? AstraClock.advance(sessionID, lastUser.id, astraTime, Date.now(), clock.duration)
-                  : undefined
-                const timing = astraTime
+                const { timing, hosted } = clockState
+                astraTime = timing
                 if (!timing) astraReminders = undefined
-                const hosted = clock?.mode === "hosted"
-                  ? AstraHosted.step(sessionID, lastUser.id, hostedUser, handle.message.id, model, msgs)
-                  : undefined
                 hostedUser = hosted ? lastUser.id : undefined
                 if ((timing?.expiresAt != null && timing.now >= timing.expiresAt) || hosted?.expired) {
                   yield* writeModelError({ assistant: handle.message, reason: hosted ? AstraHosted.expired : AstraClock.expired })

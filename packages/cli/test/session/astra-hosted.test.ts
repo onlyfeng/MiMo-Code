@@ -267,6 +267,22 @@ it.live("hosted Astra keeps the mode switch on an empty response retry", () =>
   }), { config }),
 )
 
+it.live("hosted Astra switches before the actual prompt on the last allowed step", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Last allowed step" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    yield* llm.text("Earlier answer.")
+    yield* prompt.prompt({ ...base, sessionID, variant: "high" })
+    yield* llm.push(response([deadline(), message("Done.")]))
+    yield* prompt.prompt({ ...base, sessionID })
+    const input = wire((yield* llm.hits)[1].body, true)
+    expect(JSON.stringify(input.at(-1))).toContain("MAXIMUM STEPS")
+    expect(JSON.stringify(input[input.findIndex((item) => item.type === "configuration_update") + 1])).toContain("Check the project.")
+  }), { config: (url) => ({ ...config(url), agent: { build: { steps: 1 } } }) }),
+)
+
 it.live("hosted Astra is unavailable to actors and web helpers", () =>
   provideTmpdirServer(Effect.fnUntraced(function* () {
     const provider = yield* Provider.Service
@@ -328,6 +344,24 @@ it.live("MaxMode replays only the winning hosted clock and never gives it to the
       expect(JSON.stringify(hits[i].body.input)).not.toContain("reasoning_deadline")
     }
   }), { config: (url) => ({ ...config(url), experimental: { maxMode: { candidates: 2 } } }) }),
+)
+
+it.live("hosted journal cleanup failure preserves a completed turn and blocks an unsafe next dispatch", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Cleanup error" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    Database.use((db) => db.run(sql`CREATE TEMP TRIGGER reject_cleanup BEFORE DELETE ON session_astra_response
+      BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`))
+    yield* Effect.addFinalizer(() => Effect.sync(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_cleanup`))))
+    yield* llm.push(response([deadline(), message("Done.")]))
+    const result = yield* prompt.prompt({ ...base, sessionID })
+    expect(result.info).toMatchObject({ finish: "stop" })
+    const next = yield* prompt.prompt({ ...base, sessionID, variant: "high" })
+    expect(next.info).toMatchObject({ error: { name: "ModelError", data: { message: expect.stringContaining("local storage") } } })
+    expect(yield* llm.hits).toHaveLength(1)
+  }), { config }),
 )
 
 it.live("MaxMode reports a failed hosted journal write before replaying any tools", () =>
@@ -516,6 +550,8 @@ it.live("hosted Astra keeps the cutoff when recovery drops a step before its fir
     const prompt = yield* SessionPrompt.Service
     const sessionID = (yield* sessions.create({ title: "Empty step" })).id
     yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    yield* llm.text("Earlier answer.")
+    yield* prompt.prompt({ ...base, sessionID, variant: "high" })
     const cutoff = deadline()
     yield* llm.push(response([cutoff, call("unstarted")]))
     yield* llm.error(400, { error: { message: "Invalid parameter", type: "invalid_request_error" } })
@@ -527,7 +563,7 @@ it.live("hosted Astra keeps the cutoff when recovery drops a step before its fir
     const resumed = yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
     expect(resumed.info).toMatchObject({ finish: "stop" })
     expect((yield* sessions.messages({ sessionID })).some((m) => m.info.id === tool.messageID)).toBe(false)
-    const input = wire((yield* llm.hits).at(-1)!.body, false)
+    const input = wire((yield* llm.hits).at(-1)!.body, true)
     expect(input.filter((item) => item.type === "reasoning_deadline")).toEqual([cutoff])
     expect(input).not.toContainEqual(call("unstarted"))
   }), { config }),

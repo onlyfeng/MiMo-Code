@@ -5,6 +5,7 @@ import { and, Database, eq, ne } from "@/storage"
 import * as NativeWebSearch from "@/tool/websearch/native"
 import { isRecord } from "@/util/record"
 import { MessageV2 } from "./message-v2"
+import MAX_STEPS from "./prompt/max-steps.txt"
 import { PartID, type MessageID, type SessionID } from "./schema"
 import { SessionAstraResponseTable as Response } from "./session.sql"
 
@@ -71,7 +72,9 @@ function restore(input: Item[], rows: Row[], nativeSearch: boolean, deadline?: I
     input.splice(start, end - start, ...output)
     cursor = start + output.length
   }
-  const user = input.slice(0, first).findLastIndex((item) => item.role === "user")
+  // The final-step reminder is appended after the actual request as a separate user item.
+  const user = input.slice(0, first).findLastIndex((item) => item.role === "user" &&
+    !(Array.isArray(item.content) && item.content.length === 1 && item.content[0]?.text === MAX_STEPS))
   // Local compaction replaces old turns. Retain the original server cutoff,
   // never the compacted calls, their encrypted reasoning or a fresh update.
   if (deadline && !input.some(isDeadline)) input.splice(first, 0, deadline)
@@ -106,7 +109,9 @@ export function step(
       ? [{ ...row, output: row.output.filter(isDeadline) }]
       : [row]
   })
-  let switchedBefore = history.at(0)?.switched
+  const parent = visible.get(userID)
+  let switchedBefore = history.at(0)?.switched ??
+    (parent?.role === "user" && parent.source !== "hook" ? rows.at(0)?.switched : undefined)
   const anchors = new Set(history.map((row) => row.message_id))
   let deadline = rows.flatMap((row) => row.output).findLast(isDeadline)
   const cutoff = () => typeof deadline?.deadline === "string" ? Date.parse(deadline.deadline) : undefined
