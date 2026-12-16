@@ -80,7 +80,11 @@ export interface KeyedOutcome {
   revived?: boolean
 }
 
-type ClaimLane = Lane & { astraBudgetOwner?: MessageID }
+type ClaimLane = Lane & { carryAstraBudget?: boolean }
+type Claim = Effect.Effect<
+  { receipts: Receipt[]; claimFrontier: MessageID | undefined } | undefined,
+  InstanceType<typeof MessageV2.ModelError>
+>
 
 export interface Interface {
   readonly accept: (
@@ -93,7 +97,7 @@ export interface Interface {
     lane: ClaimLane,
     runId: number,
     expectedEpoch?: number,
-  ) => Effect.Effect<{ receipts: Receipt[]; claimFrontier: MessageID | undefined } | undefined>
+  ) => Claim
   readonly ack: (
     lane: Lane,
     claimFrontier: MessageID | undefined,
@@ -105,7 +109,7 @@ export interface Interface {
     runId: number,
     expectedEpoch?: number,
     limit?: number,
-  ) => Effect.Effect<{ receipts: Receipt[]; claimFrontier: MessageID | undefined } | undefined>
+  ) => Claim
   readonly observeInput: (
     lane: Lane,
     afterRevision: number,
@@ -557,7 +561,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
       Effect.gen(function* () {
         if (limit === 0) return undefined
         const identity = yield* ExecutionOwnership.captureIdentity
-        const batch = yield* Effect.sync(() => Database.transaction((db) => {
+        const commit = () => Database.transaction((db) => {
           ExecutionOwnership.assertOwnership(db, lane.sessionID, identity)
           if (stopping.has(lane.sessionID)) return undefined
           const epoch = db.select().from(InboxSessionEpochTable)
@@ -609,8 +613,8 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
           )).returning().all()
           if (rows.length === 0) return undefined
           // A restart can resume the last claimed steer before the next model step.
-          if (lane.agentID === "main" && lane.astraBudgetOwner)
-            Session.transferAstraBudget(db, lane.sessionID, lane.astraBudgetOwner, eligible[eligible.length - 1].inputMessageID)
+          if (lane.agentID === "main" && lane.carryAstraBudget)
+            Session.transferAstraBudget(db, lane.sessionID, undefined, eligible[eligible.length - 1].inputMessageID)
           // Registered inside the transaction so no reconciliation can run between the
           // commit and the registration; a rollback leaves an entry that settling removes.
           liveClaimRuns.add(claimRunKey(lane.sessionID, lane.agentID, runId))
@@ -621,7 +625,15 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
           }
         // Ownership is read before the claim writes; start with the write lock
         // so another process's commit makes this wait instead of fail.
-        }, { behavior: "immediate" }))
+        }, { behavior: "immediate" })
+        const batch = yield* Effect.try({
+          try: commit,
+          catch: (cause) => new MessageV2.ModelError({
+            message: "Could not claim the pending input. Check local storage before retrying.",
+          }, { cause }),
+        }).pipe(Effect.tapError((error) =>
+          bus.publish(Session.Event.Error, { sessionID: lane.sessionID, error: error.toObject() }),
+        ))
         if (!batch) return undefined
         // A running turn may take input another process wrote before any wake poll.
         yield* showInputs(lane.sessionID, batch.receipts.map((receipt) => receipt.inputMessageID)).pipe(Effect.catchCause((cause) =>

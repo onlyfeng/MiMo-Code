@@ -4564,7 +4564,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
           const controller = inboxControllerRef.current
           if (!controller || !prepared.receiptId) return undefined
           const runId = nextClaimRunId()
-          const claim = yield* controller.claimNext(lane, runId, prepared.receiptEpoch)
+          const claim = yield* controller.claimNext(lane, runId, prepared.receiptEpoch).pipe(Effect.orDie)
           return claim ? { runId, receipts: claim.receipts, frontier: claim.claimFrontier } satisfies ClaimOwner : undefined
         }),
         (owner) => runLoop(input.sessionID, lane.agentID, input.titleLocale,
@@ -5992,7 +5992,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
           // in DB), agentID === "explore-1" => only explore-1's slice.
           if (!recovery && inboxControllerRef.current) {
             const controller = inboxControllerRef.current
-            const lane = { sessionID, agentID: resolvedAgentID, astraBudgetOwner: hostedUser ?? astraTime?.userID }
+            const lane = { sessionID, agentID: resolvedAgentID, carryAstraBudget: !!(hostedUser || astraTime) }
             const extended = claimOwner.receipts.length === 0
               ? yield* controller.claimNext(lane, claimOwner.runId)
               : yield* controller.extendClaim(lane, claimOwner.runId, claimOwner.receipts[0]?.epoch,
@@ -8859,7 +8859,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     claimedCount += claimed.length
                     yield* settleClaims(lane, { runId, receipts: claimed, frontier: undefined }, Exit.failCause(exit.cause))
                   }).pipe(Effect.uninterruptible)
-                : Effect.void))
+                : Effect.void), Effect.orDie)
               if (!claim) return undefined
               claimedCount += claim.receipts.length
               const claimOwner: ClaimOwner = { runId, receipts: claim.receipts, frontier: claim.claimFrontier }

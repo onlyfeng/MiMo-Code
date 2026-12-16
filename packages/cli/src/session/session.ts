@@ -775,11 +775,13 @@ export interface Interface {
   readonly lastMainMessageID: (sessionID: SessionID) => Effect.Effect<MessageID | undefined>
 }
 
-export function transferAstraBudget(tx: Database.TxOrDb, sessionID: SessionID, from: MessageID, to: MessageID) {
+// Only a live steering claim carries the entire current turn. A hook may
+// already have moved its owner since the last model step.
+export function transferAstraBudget(tx: Database.TxOrDb, sessionID: SessionID, from: MessageID | undefined, to: MessageID) {
   for (const table of [SessionAstraBudgetTable, SessionAstraResponseTable]) {
     tx.update(table)
       .set({ user_id: to })
-      .where(and(eq(table.session_id, sessionID), eq(table.user_id, from)))
+      .where(and(eq(table.session_id, sessionID), from ? eq(table.user_id, from) : undefined))
       .run()
   }
 }

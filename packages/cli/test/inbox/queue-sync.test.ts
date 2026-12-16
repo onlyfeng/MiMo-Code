@@ -204,7 +204,7 @@ describe("turn queue sync transport", () => {
         return transaction(callback, options)
       })
       try {
-        const action = operation === "admit" ? (() => { const u = makeUser(session.id); return tq.accept({ lane, message: u.message, parts: u.parts, type: "prompt" }) })()
+        const action: Effect.Effect<unknown, unknown> = operation === "admit" ? (() => { const u = makeUser(session.id); return tq.accept({ lane, message: u.message, parts: u.parts, type: "prompt" }) })()
           : operation === "claim" ? tq.claimNext(lane, 2)
           : operation === "extend" ? tq.extendClaim(lane, 1)
           : operation === "ack" ? tq.ack(lane, claim?.claimFrontier, [{ receiptId: first.id, outcome: "success" }], 1)
