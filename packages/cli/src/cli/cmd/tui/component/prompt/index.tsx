@@ -721,7 +721,7 @@ export function Prompt(props: PromptProps) {
           if (side && msg.time.created <= side.created && msg.model.variant === "persistent" &&
             side.modelID === msg.model.modelID && side.providerID === msg.model.providerID)
             local.model.variant.resume(side, sessionID)
-          else local.model.variant.resume(msg.model)
+          else local.model.variant.resume(msg.model, sessionID)
         }
       }
     }

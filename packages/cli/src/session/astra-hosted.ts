@@ -29,7 +29,7 @@ export function savedCutoff(sessionID: SessionID, userID: MessageID) {
   const row = Database.use((db) => db.select({ expired: Response.expired, output: Response.output }).from(Response)
     .where(and(eq(Response.session_id, sessionID), eq(Response.user_id, userID)))
     .orderBy(desc(Response.expired), Response.message_id).limit(1).get())
-  return row?.expired ? 0 : timestamp(row?.output.findLast(isDeadline))
+  return row?.expired ? 0 : timestamp(row?.output.find(isDeadline))
 }
 
 function fail(message: string): never {
@@ -146,7 +146,8 @@ export function step(
   const persist = (row: Row) => {
     // An empty first response can be retried with this same assistant ID.
     // Keep its confirmed deadline when replacing the discarded output.
-    if (!rows.length && deadline && !row.output.some(isDeadline)) row.output = [deadline, ...row.output]
+    if (!rows.length && deadline && timestamp(row.output.find(isDeadline)) !== timestamp(deadline))
+      row.output = [deadline, ...row.output]
     Database.use((db) => db.insert(Response).values(row).onConflictDoUpdate({ target: Response.message_id, set: row }).run())
     deadline ??= row.output.findLast(isDeadline)
   }

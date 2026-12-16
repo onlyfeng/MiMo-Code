@@ -343,6 +343,8 @@ describe("resuming a session's variant (FC-030)", () => {
       await wait(() => resumed(h))
       expect(h.local.model.variant.selected()).toBe("default")
       expect(h.local.model.variant.forRequest()).toBe("")
+      h.route.navigate({ type: "home" })
+      await wait(() => h.local.model.variant.selected() === "persistent")
       await unchanged({ "test/other-model": "persistent" })
     } finally {
       h.destroy()
