@@ -81,9 +81,10 @@ export interface KeyedOutcome {
 }
 
 type ClaimLane = Lane & { carryAstraBudget?: boolean }
+export type ClaimError = InstanceType<typeof MessageV2.ModelError> & { inputRevision?: number }
 type Claim = Effect.Effect<
   { receipts: Receipt[]; claimFrontier: MessageID | undefined } | undefined,
-  InstanceType<typeof MessageV2.ModelError>
+  ClaimError
 >
 
 export interface Interface {
@@ -561,6 +562,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
       Effect.gen(function* () {
         if (limit === 0) return undefined
         const identity = yield* ExecutionOwnership.captureIdentity
+        let inputRevision: number | undefined
         const commit = () => Database.transaction((db) => {
           ExecutionOwnership.assertOwnership(db, lane.sessionID, identity)
           if (stopping.has(lane.sessionID)) return undefined
@@ -581,10 +583,11 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
             promptOnly,
           )).all()
           if (requireOwner && owned.length === 0) return undefined
-          const frontier = db.select().from(InboxLaneStateTable).where(and(
+          const laneState = db.select().from(InboxLaneStateTable).where(and(
             eq(InboxLaneStateTable.session_id, lane.sessionID),
             eq(InboxLaneStateTable.agent_id, lane.agentID),
-          )).get()?.consumed_frontier ?? undefined
+          )).get()
+          inputRevision = laneState?.input_revision ?? 0
           const eligible = db.select().from(InboxTable).where(and(
             eq(InboxTable.receiver_session_id, lane.sessionID),
             eq(InboxTable.receiver_actor_id, lane.agentID),
@@ -593,7 +596,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
             eq(InboxTable.epoch, epoch),
           )).orderBy(InboxTable.id).limit(limit).all().map(toReceipt)
           if (eligible.length === 0) return undefined
-          let claimFrontier = frontier
+          let claimFrontier = laneState?.consumed_frontier ?? undefined
           for (const row of owned) {
             claimFrontier = laterMessage(db, claimFrontier, row.claim_frontier ?? undefined)
           }
@@ -628,9 +631,9 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
         }, { behavior: "immediate" })
         const batch = yield* Effect.try({
           try: commit,
-          catch: (cause) => new MessageV2.ModelError({
+          catch: (cause) => Object.assign(new MessageV2.ModelError({
             message: "Could not claim the pending input. Check local storage before retrying.",
-          }, { cause }),
+          }, { cause }), { inputRevision }),
         }).pipe(Effect.tapError((error) =>
           bus.publish(Session.Event.Error, { sessionID: lane.sessionID, error: error.toObject() }),
         ))

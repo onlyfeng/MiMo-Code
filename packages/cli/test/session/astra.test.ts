@@ -375,7 +375,7 @@ it.live("an approval after the deadline cannot start the requested tool action",
     const stopped = yield* Fiber.join(run)
     expect(stopped.info).toMatchObject({ error: { name: "ModelError", data: { message: Clock.expired } } })
     const parts = (yield* sessions.messages({ sessionID })).flatMap((m) => m.parts)
-    expect(parts.find((p) => p.type === "tool")).toMatchObject({ state: { status: "error" } })
+    expect(parts.find((p) => p.type === "tool")).toMatchObject({ state: { status: "error", error: Clock.expired } })
     expect(yield* llm.hits).toHaveLength(1)
     yield* prompt.cancel(sessionID)
     expect(yield* savedBudget(sessionID)).toBeUndefined()

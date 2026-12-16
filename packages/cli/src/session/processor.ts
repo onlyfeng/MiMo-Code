@@ -175,7 +175,7 @@ export type ReplayInput = Pick<LLM.StreamInput, "astraExpiresAt" | "astraHosted"
 
 export interface Handle {
   readonly toolGate: ToolGate
-  readonly checkToolTime: Effect.Effect<void, InstanceType<typeof MessageV2.ModelError>>
+  readonly afterToolApproval: (callID: string) => Effect.Effect<void>
   readonly registerTool: (name: string) => void
   readonly executeTool: <A, E, R>(
     tool: string,
@@ -1609,7 +1609,11 @@ export const layer: Layer.Layer<
 
       return {
         toolGate,
-        checkToolTime,
+        // Tool.Context.ask has no error channel. Settle the typed failure here
+        // before interrupting just the tool that was waiting for approval.
+        afterToolApproval: (callID) => checkToolTime.pipe(
+          Effect.catch((error) => failToolCall(callID, error.data.message).pipe(Effect.andThen(Effect.interrupt))),
+        ),
         registerTool: (name) => { localTools.add(name) },
         executeTool,
         get message() {

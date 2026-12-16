@@ -35,6 +35,7 @@ import { Agent, resolveStoredAgent } from "../agent/agent"
 import { decideAskRouting, resolveInvalidOutputPolicy, SYSTEM_SPAWNED_AGENT_TYPES } from "@/agent/config"
 import { makeTerminalNotifier } from "@/actor/notification"
 import { claimRunKey, inboxControllerRef, liveClaimRuns, nextClaimRunId, schedulerRef, type Lane } from "@/inbox"
+import type { ClaimError } from "@/inbox/controller"
 import { MAX_CLAIM_PER_STEP, type Receipt } from "@/inbox/schema"
 import { ActorExecution } from "@/actor/execution"
 import { DEFAULT_LIVENESS_STALL_MS } from "@/actor/schema"
@@ -2014,7 +2015,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
       turnTools?: Tool.Def[]
       session: Session.Info
       tools?: Record<string, boolean>
-      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "toolGate" | "executeTool" | "registerTool" | "checkToolTime">
+      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "toolGate" | "executeTool" | "registerTool" | "afterToolApproval">
       bypassAgentCheck: boolean
       messages: MessageV2.WithParts[]
       agentID?: string
@@ -2208,7 +2209,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
               },
               nested?.abort ?? options.abortSignal,
             )
-            .pipe(RunApproval.provide(runApproval), Effect.andThen(input.processor.checkToolTime), Effect.orDie),
+            .pipe(RunApproval.provide(runApproval), Effect.orDie, Effect.andThen(input.processor.afterToolApproval(options.toolCallId))),
       })
 
       const mcpTools = Object.entries(yield* mcp.tools(input.mcpContext)).toSorted(([a], [b]) => a.localeCompare(b))
@@ -4295,7 +4296,6 @@ End your turn by requesting a necessary clarification or by submitting the finis
       return latest?.info.id === messageID
     })
 
-    type ClaimError = InstanceType<typeof MessageV2.ModelError>
     const receiptResults = new Map<string, Deferred.Deferred<MessageV2.WithParts, ClaimError>>()
     const receiptPrompts = new Map<string, PromptInput>()
     const receiptLeases = new Map<string, Deferred.Deferred<void>>()
@@ -4304,7 +4304,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
     const blockClaim = Effect.fnUntraced(function* (lane: Lane, revision: number, pending: Receipt[], error: ClaimError) {
       // Keep the input accepted, but release its callers and suppress duplicate wakes for this revision.
       const run = laneRuns.get(lane.sessionID)?.get(lane.agentID)
-      if (run) run.blockedRevision = revision
+      if (run) run.blockedRevision = error.inputRevision ?? revision
       for (const receipt of pending) {
         const result = receiptResults.get(receipt.id)
         if (result) yield* Deferred.fail(result, error)
@@ -6511,7 +6511,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
           // based on the latest completed assistant message's tokens. These
           // thresholds only keep the checkpoint fresh; `overflowCheck` below is
           // the single trigger for rebuilding the active context.
-          if (!skipOverflowCheck && !usageRecovered && !isBoundedComputation && lastFinished && lastFinished.tokens) {
+          if (!skipOverflowCheck && !usageRecovered && !isBoundedComputation && lastFinished && lastFinished.tokens &&
+            (astraExpiresAt == null || Date.now() < astraExpiresAt)) {
             const fireOps = yield* ops()
             yield* prune
               .fireCheckpoints({
@@ -8851,7 +8852,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
         if (existing) {
           yield* Deferred.await(existing.done)
           if (existing.blockedRevision != null && inboxControllerRef.current &&
-            (yield* inboxControllerRef.current.observeInput(lane, -1)) <= existing.blockedRevision) return
+            (yield* inboxControllerRef.current.observeInput(lane, -1)) <= existing.blockedRevision) return undefined
           return yield* laneKick(lane, guard, requestedPrompt)
         }
         const done = yield* Deferred.make<void>()

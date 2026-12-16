@@ -528,6 +528,7 @@ describe("Inbox controller", () => {
           () => Effect.gen(function* () {
             const error = yield* tq.extendClaim({ ...lane, carryAstraBudget: true }, 5).pipe(Effect.flip)
             expect(error.name).toBe("ModelError")
+            expect(error.inputRevision).toBe(yield* tq.observeInput(lane, -1))
             expect((yield* savedBudget(session.id))?.user_id).toBe(hook.id)
             expect(yield* tq.listAccepted(lane)).toHaveLength(1)
           }),
