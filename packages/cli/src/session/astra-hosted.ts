@@ -33,10 +33,11 @@ function assistant(item: Item) {
 // SDK messages are a lossy projection of response.output. Match a step by
 // item/call identity, then restore the entire ordered block. Function results
 // belong to the client and must stay in place, including denied tool calls.
-function restore(input: Item[], rows: Row[], deadline?: Item) {
+function restore(input: Item[], rows: Row[], nativeSearch: boolean, deadline?: Item) {
   let cursor = 0
   let first = input.length
   for (const row of rows) {
+    if (row.output.every(isTiming)) continue
     const ids = new Set(row.output.map((item) => item.id).filter((id) => typeof id === "string"))
     const calls = new Set(row.output.filter((item) => item.type === "function_call").map((item) => item.call_id))
     const anchor = input.findIndex((item, i) => i >= cursor && assistant(item) &&
@@ -48,7 +49,8 @@ function restore(input: Item[], rows: Row[], deadline?: Item) {
     while (end < input.length && assistant(input[end])) end++
     // MaxMode journals the whole winning batch before starting its tools
     // sequentially. A crash can leave a suffix with no execution record.
-    const started = new Set(input.slice(start, end).map((item) => item.call_id))
+    const projected = input.slice(start, end)
+    const started = new Set(projected.map((item) => item.call_id))
     const results = new Set<unknown>()
     let after = end
     while (input[after]?.type === "function_call_output") results.add(input[after++].call_id)
@@ -61,8 +63,12 @@ function restore(input: Item[], rows: Row[], deadline?: Item) {
       })
     }
     first = Math.min(first, start)
-    input.splice(start, end - start, ...row.output)
-    cursor = start + row.output.length
+    // Preserve the SDK's readable search summary on routes that reject native replay.
+    const output = !nativeSearch && row.output.some((item) => item.type === "web_search_call")
+      ? [...row.output.filter(isTiming), ...projected]
+      : row.output
+    input.splice(start, end - start, ...output)
+    cursor = start + output.length
   }
   const user = input.slice(0, first).findLastIndex((item) => item.role === "user")
   // Local compaction replaces old turns. Retain the original server cutoff,
@@ -92,21 +98,25 @@ export function step(
   })
   const visible = new Set(messages.map((message) => message.info.id))
   const history = rows.filter((row) => visible.has(row.message_id))
-  const deadline = rows.flatMap((row) => row.output).findLast(isDeadline)
-  const cutoff = typeof deadline?.deadline === "string" ? Date.parse(deadline.deadline) : undefined
+  let deadline = rows.flatMap((row) => row.output).findLast(isDeadline)
+  const cutoff = () => typeof deadline?.deadline === "string" ? Date.parse(deadline.deadline) : undefined
   const timing = history.flatMap((row) => row.output.filter(isTiming))
   const floor = JSON.stringify([clock, reasoning, deadline])
   const estimate = (value: string): ModelMessage => ({ role: "system", content: value })
   const owner = { session_id: sessionID, user_id: userID }
-  const persist = (row: Row) => Database.use((db) =>
-    db.insert(Response).values(row).onConflictDoUpdate({ target: Response.message_id, set: row }).run(),
-  )
+  const persist = (row: Row) => {
+    // An empty first response can be retried with this same assistant ID.
+    // Keep its confirmed deadline when replacing the discarded output.
+    if (!rows.length && deadline && !row.output.some(isDeadline)) row.output = [deadline, ...row.output]
+    Database.use((db) => db.insert(Response).values(row).onConflictDoUpdate({ target: Response.message_id, set: row }).run())
+    deadline ??= row.output.findLast(isDeadline)
+  }
 
   // One draw per candidate. Only the winner may commit before executing
   // tools. A retry creates a fresh collector with the same immutable history.
   function draw(defer: boolean) {
     let pending: Row | undefined
-    function attempt() {
+    function attempt(nativeSearch: boolean) {
       pending = undefined
       let route: string | undefined
       let switched = false
@@ -115,9 +125,10 @@ export function step(
         route = createHash("sha256").update(JSON.stringify([model.providerID, model.id, model.api.id, url.href])).digest("hex")
         if (rows.some((row) => row.route !== route))
           fail("The Astra hosted Persistent route changed. Start a new turn on the selected route.")
-        if (cutoff != null && Date.now() >= cutoff) fail(expired)
+        const limit = cutoff()
+        if (limit != null && Date.now() >= limit) fail(expired)
         if (!Array.isArray(body.input) || !body.input.every(isRecord)) fail("Unexpected Responses input")
-        switched = restore(body.input, history, deadline)
+        switched = restore(body.input, history, nativeSearch, deadline)
         const tools = Array.isArray(body.tools) ? body.tools.filter((item) => isRecord(item) && item.type !== "clock") : []
         const options = isRecord(body.reasoning) ? body.reasoning : {}
         delete options.effort
@@ -146,7 +157,7 @@ export function step(
         if (!exceeded && (next || !deadline) &&
           (typeof next?.deadline !== "string" || !Number.isFinite(Date.parse(next.deadline)) || !next.id))
           fail("Astra hosted Persistent requires a reasoning_deadline item. Check the route or select a fixed effort.")
-        if (!exceeded && next && cutoff != null && Date.parse(String(next.deadline)) !== cutoff)
+        if (!exceeded && next && deadline && Date.parse(String(next.deadline)) !== cutoff())
           fail("Astra hosted Persistent received a different deadline during a continuation.")
         pending = { ...owner, message_id: messageID, route, switched, output, expired: exceeded }
         if (!defer) persist(pending)
@@ -155,13 +166,14 @@ export function step(
     }
     return { attempt, commit: () => { if (pending) persist(pending) } }
   }
+  const limit = cutoff()
   return {
     draw,
     textIDs: new Set(history.flatMap((row) => row.output.flatMap((item) =>
       item.type === "message" && typeof item.id === "string" ? [item.id] : [],
     ))),
-    cutoff,
-    expired: rows.some((row) => row.expired) || (cutoff != null && cutoff <= Date.now()),
+    cutoff: limit,
+    expired: rows.some((row) => row.expired) || (limit != null && limit <= Date.now()),
     markExpired: () => Database.use((db) => db.update(Response).set({ expired: true })
       .where(and(eq(Response.session_id, sessionID), eq(Response.user_id, userID))).run()),
     floor: [estimate(floor)],

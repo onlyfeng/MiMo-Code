@@ -183,6 +183,49 @@ it.live("hosted Astra continues a text-only length limit with the original deadl
   } }),
 )
 
+for (const length of [false, true]) {
+  it.live(`hosted Astra retains the cutoff from a timing-only response (length=${length})`, () =>
+    provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const sessionID = (yield* sessions.create({ title: "Empty response" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      const cutoff = deadline()
+      yield* llm.push(response([cutoff], { length }), response([call("once")]), response([message("Done.")]))
+      const result = yield* prompt.prompt({ ...base, sessionID }).pipe(Effect.timeout("15 seconds"))
+      expect(result.info).toMatchObject({ finish: "stop" })
+      const hits = yield* llm.hits
+      expect(hits).toHaveLength(3)
+      for (const hit of hits.slice(1))
+        expect(wire(hit.body, false).filter((item) => item.type === "reasoning_deadline")).toEqual([cutoff])
+    }), { config }),
+  )
+}
+
+for (const replay of ["text", "native"] as const) {
+  it.live(`hosted Astra respects ${replay} search replay alongside a client tool`, () =>
+    provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const sessionID = (yield* sessions.create({ title: "Search replay" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      const search = { type: "web_search_call", id: "ws_test", status: "completed", action: { type: "search", query: "example" } }
+      const cutoff = deadline()
+      yield* llm.push(response([cutoff, search, call("client")]), response([message("Done.")]))
+      const result = yield* prompt.prompt({ ...base, sessionID })
+      expect(result.info).toMatchObject({ finish: "stop" })
+      const input = wire((yield* llm.hits)[1].body, false)
+      expect(input).toContainEqual(cutoff)
+      expect(input.at(-1)).toMatchObject({ type: "function_call_output", call_id: "client" })
+      if (replay === "native") expect(input).toContainEqual(search)
+      else {
+        expect(JSON.stringify(input)).not.toContain("web_search_call")
+        expect(JSON.stringify(input)).toContain("[web_search]")
+      }
+    }), { config: (url) => ({ ...config(url), websearch: { native: { test: { replay } } } }) }),
+  )
+}
+
 it.live("hosted Astra is unavailable to actors and web helpers", () =>
   provideTmpdirServer(Effect.fnUntraced(function* () {
     const provider = yield* Provider.Service

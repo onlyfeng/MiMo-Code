@@ -147,7 +147,7 @@ for (const compact of [false, true]) {
 it.live("the legacy clock plugin retains ownership only when it activates the request", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ dir, llm }) {
     const plugin = path.join(dir, "clock-plugin.mjs")
-    yield* Effect.promise(() => Bun.write(plugin, `
+    yield* Effect.tryPromise(() => Bun.write(plugin, `
       const key = "x-mimocode-local-astra-persistent"
       const time = { description: "Read the clock", args: {}, execute: async () => "ok" }
       export default async () => ({
@@ -173,7 +173,7 @@ it.live("the legacy clock plugin retains ownership only when it activates the re
       })
     `))
     const settings = config(llm.url)
-    yield* Effect.promise(() => Bun.write(path.join(dir, "mimocode.json"), JSON.stringify({
+    yield* Effect.tryPromise(() => Bun.write(path.join(dir, "mimocode.json"), JSON.stringify({
       ...settings, plugin: [pathToFileURL(plugin).href],
       provider: { test: { ...settings.provider.test, models: { alias: { id: apiID }, inactive: { id: apiID } } } },
     })))
@@ -301,7 +301,7 @@ it.live("a local time limit that expires in a plugin hook stops dispatch", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ dir, llm }) {
     const plugin = path.join(dir, "slow-headers.mjs")
     const marker = path.join(dir, "headers.txt")
-    yield* Effect.promise(() => Bun.write(plugin, `
+    yield* Effect.tryPromise(() => Bun.write(plugin, `
       export default async () => ({
         "chat.headers": async () => {
           await Bun.write(${JSON.stringify(marker)}, "started")
@@ -309,7 +309,7 @@ it.live("a local time limit that expires in a plugin hook stops dispatch", () =>
         },
       })
     `))
-    yield* Effect.promise(() => Bun.write(path.join(dir, "mimocode.json"), JSON.stringify({
+    yield* Effect.tryPromise(() => Bun.write(path.join(dir, "mimocode.json"), JSON.stringify({
       ...limited(llm.url, 1500), plugin: [pathToFileURL(plugin).href],
     })))
     const sessions = yield* Session.Service
@@ -320,7 +320,7 @@ it.live("a local time limit that expires in a plugin hook stops dispatch", () =>
       sessionID, agent: "build", model: ref, variant: "persistent",
       parts: [{ type: "text", text: "Check the project." }],
     })
-    expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(true)
+    expect(yield* Effect.tryPromise(() => Bun.file(marker).exists())).toBe(true)
     expect(stopped.info).toMatchObject({ error: { name: "ModelError", data: { message: Clock.expired } } })
     expect(yield* llm.hits).toHaveLength(0)
   })),
@@ -693,7 +693,7 @@ it.live("Persistent can narrow a rejected directory search to an exact file in t
       const prompt = yield* SessionPrompt.Service
       const session = yield* sessions.create({ title: "Bounded search" })
       yield* Effect.addFinalizer(() => prompt.cancel(session.id))
-      yield* Effect.promise(() => Bun.write(path.join(dir, "data", "example.txt"), "needle 42\n"))
+      yield* Effect.tryPromise(() => Bun.write(path.join(dir, "data", "example.txt"), "needle 42\n"))
       yield* llm.tool("glob", { path: "data", pattern: "*.txt" })
       yield* llm.tool("grep", { path: "data/example.txt", pattern: "needle" })
       yield* llm.text("done")

@@ -892,7 +892,7 @@ const live: Layer.Layer<
                   throw new MessageV2.ModelError({ message: input.astraHosted ? AstraHosted.expired : AstraClock.expired })
                 const forwardRaw = params.includeRawChunks === true
                 params.includeRawChunks = true
-                const hosted = (input.astraDraw ?? input.astraHosted?.draw(false))?.attempt()
+                const hosted = (input.astraDraw ?? input.astraHosted?.draw(false))?.attempt(native.route?.replay === "native")
                 const result = await Promise.resolve().then(() =>
                   persistent === "local" || persistent === "hosted"
                     ? Astra.dispatch(input.model.api.id, doStream, hosted?.request)
