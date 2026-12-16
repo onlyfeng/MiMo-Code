@@ -2000,9 +2000,11 @@ own source list remains the complete watch surface.
   capacity heuristic (`retryConstraint(error) === "terminal"` precedes
   `exhausted`/`unavailable`, upstream `8fd65328`), so HTTP 403 membership or
   subscription refusals and HTTP 402 balance refusals make one request and
-  settle as an assistant API error; complete HTTP 429, `code`/`type` limitation
-  and exact quota-exhausted signals are terminal regardless of provider and
-  survive serialization, with host decisions taking precedence. Ordinary 429
+  settle as an assistant API error. The exact HTTP 429 limitation response
+  with `quota exhausted` remains terminal. Explicit account limits in either
+  `error.code` or `error.type` also end retries across HTTP, stream and restored
+  errors, with host decisions taking precedence. A provider's `resets_at`
+  timestamp is displayed without scheduling a retry. Ordinary 429
   keeps the bounded request budget and the persistent live-step rate-limit
   budget. `InvalidOutputError` is retryable unknown: `SessionRetry.policy` owns a
   genuinely empty attempt only when it is replay-safe, tool-free,

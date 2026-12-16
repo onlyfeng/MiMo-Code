@@ -32,10 +32,15 @@ test.each([
     message: "本周用量已满，请等待额度重置或升级套餐" },
   { status: 402, code: "402", type: "insufficient_balance",
     message: "Insufficient account balance" },
+  { status: 429, code: "spend_limit_reached", type: "usage_limit_reached",
+    message: "Spend limit reached" },
+  { status: 429, code: "credit_balance_exhausted", type: "insufficient_quota",
+    message: "Credit balance exhausted" },
 ])("HTTP $status $code finishes the prompt and releases the session", async ({ status, ...error }) => {
   let requests = 0
   let refused = true
-  const server = Bun.serve({ port: 0, fetch() {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    await request.text()
     requests++
     if (!refused) return new Response(textStopResponse("Recovered answer").join(""), {
       headers: { "content-type": "text/event-stream" },
@@ -47,7 +52,7 @@ test.each([
       enabled_providers: ["fixture"], model: "fixture/text", model_groups: { lite: "fixture/text" },
       provider: { fixture: {
         npm: "@ai-sdk/openai-compatible", env: [],
-        options: { apiKey: "fixture", baseURL: `http://localhost:${server.port}/v1` },
+        options: { apiKey: "fixture", baseURL: `${server.url.origin}/v1` },
         models: { text: { name: "Text", tool_call: true, limit: { context: 128000, output: 1000 },
           modalities: { input: ["text"], output: ["text"] } } },
       } },
