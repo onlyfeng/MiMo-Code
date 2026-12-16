@@ -9,6 +9,7 @@ import { Global } from "@/global"
 import { iife } from "@/util/iife"
 import { useToast } from "../ui/toast"
 import { useArgs } from "./args"
+import { useRoute } from "./route"
 import { useSDK } from "./sdk"
 import { RGBA } from "@opentui/core"
 import { Filesystem } from "@/util"
@@ -20,6 +21,7 @@ export { parse as parseModel } from "../util/model"
 export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
   name: "Local",
   init: () => {
+    const route = useRoute()
     const sync = useSync()
     const sdk = useSDK()
     const toast = useToast()
@@ -178,7 +180,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
       // FC-030: the variant a resumed session ran at stays in memory, like the
       // resumed model. model.json holds the saved choice every TUI process shares.
-      const [resumed, setResumed] = createSignal<{ key: string; value: string }>()
+      const [resumed, setResumed] = createSignal<{ key: string; value: string; sessionID?: string }>()
 
       function save() {
         if (!modelStore.ready) {
@@ -359,7 +361,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             if (!m) return undefined
             const key = `${m.providerID}/${m.modelID}`
             const r = resumed()
-            if (r?.key === key) return r.value
+            if (r?.key === key && (!r.sessionID || (route.data.type === "session" && route.data.sessionID === r.sessionID)))
+              return r.value
             return modelStore.variant[key]
           },
           current() {
@@ -387,8 +390,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           // Shows the variant a resumed session's message ran at, while its model
           // is the current one, without saving it. A message without one is no
           // choice, so the saved choice shows instead.
-          resume(model: { providerID: string; modelID: string; variant?: string }) {
-            setResumed(model.variant ? { key: `${model.providerID}/${model.modelID}`, value: model.variant } : undefined)
+          resume(model: { providerID: string; modelID: string; variant?: string }, sessionID?: string) {
+            setResumed(model.variant ? { key: `${model.providerID}/${model.modelID}`, value: model.variant, sessionID } : undefined)
           },
           cycle() {
             const variants = this.list()

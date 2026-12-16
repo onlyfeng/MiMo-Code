@@ -1031,8 +1031,10 @@ export const layer: Layer.Layer<
           /reasoning_deadline_exceeded|(?:reasoning |persistent )?deadline (?:has )?(?:expired|exceeded|passed)/i.test(
             error.data.responseBody ?? error.data.message,
           )) {
-          stream.astraHosted.markExpired()
+          const recorded = yield* Effect.try({ try: stream.astraHosted.markExpired, catch: (cause) => cause })
+            .pipe(Effect.catch(() => Effect.succeed(false)))
           error.data.message += "\nAstra hosted Persistent expired. Start a new turn with the saved tool results."
+          if (!recorded) error.data.message += " The expiry could not be saved locally."
         }
         ctx.assistantMessage.error = error
         yield* bus.publish(Session.Event.Error, {

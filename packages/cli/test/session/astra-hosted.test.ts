@@ -348,16 +348,22 @@ it.live("MaxMode reports a failed hosted journal write before replaying any tool
   }), { config: (url) => ({ ...config(url), experimental: { maxMode: { candidates: 2 } } }) }),
 )
 
-for (const scenario of ["deadline", "deadline-with-text", "deadline-after-tool", "late-tool", "missing", "changed"] as const) {
+for (const scenario of ["deadline", "deadline-with-text", "deadline-after-tool", "late-tool", "expiry-write-error", "missing", "changed"] as const) {
   it.live(`hosted Astra halts on ${scenario} and never repeats a completed tool`, () =>
     provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
       const sessions = yield* Session.Service
       const prompt = yield* SessionPrompt.Service
       const sessionID = (yield* sessions.create({ title: "Unusable response" })).id
       yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
-      const tool = scenario === "late-tool" || scenario === "changed"
+      const late = scenario === "late-tool" || scenario === "expiry-write-error"
+      const tool = late || scenario === "changed"
       if (tool) yield* llm.push(response([deadline(), call("saved")]))
-      if (scenario === "late-tool") {
+      if (scenario === "expiry-write-error") {
+        Database.use((db) => db.run(sql`CREATE TEMP TRIGGER reject_expiry BEFORE UPDATE OF expired ON session_astra_response
+          BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`))
+        yield* Effect.addFinalizer(() => Effect.sync(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_expiry`))))
+      }
+      if (late) {
         yield* llm.error(400, { error: { type: "invalid_request_error", code: "reasoning_deadline_exceeded", message: "Tool result arrived late" } })
       } else if (scenario === "deadline-after-tool") {
         yield* llm.push(response([deadline(), call("unconfirmed"), message("Partial.")], { exceeded: true }))
@@ -370,13 +376,14 @@ for (const scenario of ["deadline", "deadline-with-text", "deadline-after-tool",
       }
       const failed = yield* prompt.prompt({ ...base, sessionID }).pipe(Effect.timeout("10 seconds"))
       if (failed.info.role !== "assistant") throw new Error("Expected an assistant error")
-      expect(failed.info.error?.name).toBe(scenario === "late-tool" ? "APIError" : "ModelError")
+      expect(failed.info.error?.name).toBe(late ? "APIError" : "ModelError")
       const error = failed.info.error
       if (!error || !("message" in error.data)) throw new Error("Expected a visible diagnostic")
       expect(error.data.message).toContain("Astra hosted Persistent")
-      if (scenario === "late-tool") {
+      if (late) {
         expect(error.data.message).toContain("Tool result arrived late")
         expect(error.data.message).toContain("expired")
+        expect(error.data.message.includes("could not be saved")).toBe(scenario === "expiry-write-error")
       }
       if (scenario === "deadline-with-text" || scenario === "deadline-after-tool")
         expect(failed.parts.some((p) => p.type === "text" && p.text === "Partial.")).toBe(true)
@@ -479,6 +486,29 @@ for (const compact of [false, true]) {
     }), { config }),
   )
 }
+
+it.live("hosted recovery keeps adjacent assistant steps separate before replaying a tool result", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Partial response" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const partial = [deadline(), message("Started.", "commentary")]
+    yield* llm.push(response([...partial, call("removed")]))
+    yield* llm.error(400, { error: { message: "Invalid parameter", type: "invalid_request_error" } })
+    const failed = yield* prompt.prompt({ ...base, sessionID })
+    // Recreate the partial reply left on disk before any tool was recorded.
+    const tool = (yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).find((p) => p.type === "tool")!
+    yield* sessions.removePart({ sessionID, messageID: tool.messageID, partID: tool.id })
+    Database.use((db) => db.update(Responses).set({ output: partial }).where(eq(Responses.message_id, tool.messageID)).run())
+    yield* llm.push(response([call("once")]), response([message("Recovered.")]))
+    const resumed = yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
+    expect(resumed.info).toMatchObject({ finish: "stop" })
+    const input = wire((yield* llm.hits).at(-1)!.body, false)
+    expect(input.slice(-4, -1)).toEqual([...partial, call("once")])
+    expect(input.at(-1)).toMatchObject({ type: "function_call_output", call_id: "once" })
+  }), { config }),
+)
 
 it.live("hosted Astra keeps the cutoff when recovery drops a step before its first tool", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {

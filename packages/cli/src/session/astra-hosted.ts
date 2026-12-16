@@ -36,12 +36,16 @@ function assistant(item: Item) {
 function restore(input: Item[], rows: Row[], nativeSearch: boolean, deadline?: Item, switchedBefore?: boolean) {
   let cursor = 0
   let first = input.length
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     const calls = new Set(row.output.filter((item) => item.type === "function_call").map((item) => item.call_id))
     const start = input.findIndex((item, i) => i >= cursor && item.role === "assistant" && item.id === row.message_id)
     if (start < 0) fail("Astra hosted Persistent cannot match a previous response to this history. Start a new turn.")
     let end = start + 1
-    while (end < input.length && assistant(input[end])) end++
+    const next = rows[index + 1]
+    while (end < input.length && assistant(input[end])) {
+      if (next && input[end].id === next.message_id) break
+      end++
+    }
     // MaxMode journals the whole winning batch before starting its tools
     // sequentially. A crash can leave a suffix with no execution record.
     const projected = input.slice(start, end)
@@ -93,11 +97,15 @@ export function step(
     return db.select().from(Response).where(and(eq(Response.session_id, sessionID), eq(Response.user_id, userID)))
       .orderBy(Response.message_id).all()
   })
-  // Discarded repair attempts have no projected assistant. Their cutoff still applies.
-  const visible = new Set(messages.flatMap(({ info }) =>
-    info.role === "assistant" && (!info.error || MessageV2.AbortedError.isInstance(info.error)) ? [info.id] : [],
-  ))
-  const history = rows.filter((row) => visible.has(row.message_id))
+  // Discarded attempts retain their position and cutoff, never their rejected content.
+  const visible = new Map(messages.map(({ info }) => [info.id, info]))
+  const history = rows.flatMap((row) => {
+    const info = visible.get(row.message_id)
+    if (info?.role !== "assistant") return []
+    return info.error && !MessageV2.AbortedError.isInstance(info.error)
+      ? [{ ...row, output: row.output.filter(isDeadline) }]
+      : [row]
+  })
   let switchedBefore = history.at(0)?.switched
   const anchors = new Set(history.map((row) => row.message_id))
   let deadline = rows.flatMap((row) => row.output).findLast(isDeadline)
@@ -175,17 +183,20 @@ export function step(
     anchors,
     // Request-local only. Even a clock-only step needs a position in the SDK projection.
     project: (input: MessageV2.WithParts[]) => input.map((msg): MessageV2.WithParts => {
-      if (!anchors.has(msg.info.id)) return msg
+      if (msg.info.role !== "assistant" || !anchors.has(msg.info.id)) return msg
       const anchor: MessageV2.TextPart = {
         type: "text", text: "[Hosted response]", synthetic: true, id: PartID.ascending(),
         sessionID, messageID: msg.info.id, metadata: { openai: { itemId: msg.info.id } },
       }
+      if (msg.info.error && !MessageV2.AbortedError.isInstance(msg.info.error))
+        return { info: { ...msg.info, error: undefined }, parts: [anchor] }
       return { ...msg, parts: [anchor, ...msg.parts] }
     }),
     cutoff: limit,
     expired: rows.some((row) => row.expired) || (limit != null && limit <= Date.now()),
     markExpired: () => Database.use((db) => db.update(Response).set({ expired: true })
-      .where(and(eq(Response.session_id, sessionID), eq(Response.user_id, userID))).run()),
+      .where(and(eq(Response.session_id, sessionID), eq(Response.user_id, userID)))
+      .returning({ id: Response.message_id }).all().length > 0),
     floor: [estimate(floor)],
     estimate: [estimate(JSON.stringify([clock, reasoning, timing.length ? timing : deadline]))],
     added: [JSON.stringify(history.at(-1)?.output.filter(isTiming) ?? update)],

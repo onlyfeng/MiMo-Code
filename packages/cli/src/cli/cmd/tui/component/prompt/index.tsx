@@ -718,12 +718,10 @@ export function Prompt(props: PromptProps) {
         if (!args.agent) local.agent.set(msg.agent)
         if (msg.model) {
           local.model.set(msg.model)
-          local.model.variant.resume(
-            side && msg.time.created <= side.created && msg.model.variant === "persistent" &&
-              side.modelID === msg.model.modelID && side.providerID === msg.model.providerID
-              ? side
-              : msg.model,
-          )
+          if (side && msg.time.created <= side.created && msg.model.variant === "persistent" &&
+            side.modelID === msg.model.modelID && side.providerID === msg.model.providerID)
+            local.model.variant.resume(side, sessionID)
+          else local.model.variant.resume(msg.model)
         }
       }
     }

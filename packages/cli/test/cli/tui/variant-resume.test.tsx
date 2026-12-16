@@ -111,7 +111,7 @@ function createFetch(input: { entries: Entry[]; other?: Entry[]; history?: Promi
     if (url.pathname === "/session") return ok([row(SESSION), row(OTHER)])
     const session = url.pathname.match(/^\/session\/(ses_[a-z]+)$/)?.[1]
     if (session && request.method === "GET") return ok(row(session))
-    const messages = url.pathname.match(/^\/session\/(ses_[a-z]+)\/message$/)?.[1]
+    const messages = url.pathname.match(/^\/session\/([^/]+)\/message$/)?.[1]
     if (messages && request.method === "GET") {
       await input.history
       return ok(history(messages, entries[messages] ?? []))
@@ -293,6 +293,10 @@ describe("resuming a session's variant (FC-030)", () => {
       h.route.navigate({ type: "session", sessionID: OTHER })
       await wait(() => h.local.agent.current()?.name === "plan")
       expect(h.local.model.variant.current()).toBe("low")
+      h.route.navigate({ type: "home" })
+      await h.app.renderOnce()
+      await unchanged({ "test/other-model": "persistent" })
+      expect(h.local.model.variant.current()).toBe("persistent")
     } finally {
       h.kv.delete(`side_chat:${OTHER}`)
       h.destroy()
