@@ -66,7 +66,7 @@ const message = (text: string, phase = "final_answer") => ({
 })
 
 // Send real, unprojected SSE items through the pinned Responses SDK.
-function response(output: Record<string, unknown>[], options: { exceeded?: boolean; omitOutput?: boolean; wait?: Promise<void> } = {}) {
+function response(output: Record<string, unknown>[], options: { exceeded?: boolean; length?: boolean; omitOutput?: boolean; wait?: Promise<void> } = {}) {
   const chunks: unknown[] = []
   const emit = (type: string, fields: Record<string, unknown>) =>
     chunks.push({ type, sequence_number: chunks.length + 1, ...fields })
@@ -84,10 +84,11 @@ function response(output: Record<string, unknown>[], options: { exceeded?: boole
     }
     emit("response.output_item.done", { output_index, item })
   }
-  emit(options.exceeded ? "response.incomplete" : "response.completed", {
+  const reason = options.exceeded ? "reasoning_deadline_exceeded" : options.length ? "max_output_tokens" : undefined
+  emit(reason ? "response.incomplete" : "response.completed", {
     response: {
       output: options.omitOutput ? undefined : output,
-      incomplete_details: options.exceeded ? { reason: "reasoning_deadline_exceeded" } : null,
+      incomplete_details: reason ? { reason } : null,
       usage: { input_tokens: 100, output_tokens: 12 },
     },
   })
@@ -159,6 +160,28 @@ for (const switched of [false, true]) {
     }), { config }),
   )
 }
+
+it.live("hosted Astra continues a text-only length limit with the original deadline and message", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Long answer" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const first = [deadline(), message("Part one.")]
+    yield* llm.push(response(first, { length: true }), response([{ ...message("Part two."), id: "msg_two" }]))
+    const result = yield* prompt.prompt({ ...base, sessionID })
+    expect(result.info).toMatchObject({ finish: "stop" })
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(2)
+    const next = wire(hits[1].body, false)
+    expect(next.slice(-3, -1)).toEqual(first)
+    expect(next.at(-1)?.role).toBe("user")
+  }), { config: (url) => {
+    const cfg = config(url)
+    cfg.provider.test.models.alias.options.store = false
+    return cfg
+  } }),
+)
 
 it.live("hosted Astra is unavailable to actors and web helpers", () =>
   provideTmpdirServer(Effect.fnUntraced(function* () {
@@ -266,7 +289,13 @@ for (const scenario of ["deadline", "deadline-with-text", "deadline-after-tool",
       yield* llm.text("ordinary")
       const next = yield* prompt.prompt({ ...base, sessionID, variant: "medium" })
       expect(next.info).toMatchObject({ finish: "stop", variant: "medium" })
-      expect(JSON.stringify((yield* llm.hits).at(-1)!.body)).not.toContain("reasoning_deadline")
+      const ordinary = JSON.stringify((yield* llm.hits).at(-1)!.body)
+      expect(ordinary).not.toContain("reasoning_deadline")
+      if (scenario === "deadline-with-text" || scenario === "deadline-after-tool") {
+        expect(ordinary).toContain("Partial.")
+        expect(ordinary).not.toContain("unconfirmed")
+        expect(ordinary).not.toContain("msg_final_answer")
+      }
     }), { config }),
   )
 }

@@ -1376,6 +1376,17 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
         return native
       }
 
+      // Keep the delivered portion of a timed-out answer as ordinary text.
+      // The hosted reasoning, timing and unexecuted calls belong to the expired turn.
+      if (msg.info.variant === "persistent" && msg.info.rawFinish === "reasoning_deadline_exceeded") {
+        const parts = msg.parts.flatMap((part) =>
+          part.type === "text" && !part.synthetic && !part.ignored && part.text.trim()
+            ? [{ type: "text" as const, text: part.text }]
+            : [],
+        )
+        if (parts.length) result.push({ id: msg.info.id, role: "assistant", parts })
+        continue
+      }
       if (
         msg.info.error &&
         !(

@@ -157,6 +157,9 @@ export function step(
   }
   return {
     draw,
+    textIDs: new Set(history.flatMap((row) => row.output.flatMap((item) =>
+      item.type === "message" && typeof item.id === "string" ? [item.id] : [],
+    ))),
     cutoff,
     expired: rows.some((row) => row.expired) || (cutoff != null && cutoff <= Date.now()),
     markExpired: () => Database.use((db) => db.update(Response).set({ expired: true })

@@ -988,7 +988,8 @@ const live: Layer.Layer<
                   args.params.prompt = ProviderTransform.message(
                     NativeWebSearch.downgradeReplay(args.params.prompt, native.route?.replay === "native"),
                     input.model,
-                    options,
+                    input.astraHosted ? wireOptions : options,
+                    input.astraHosted?.textIDs,
                   )
                 }
                 return args.params
