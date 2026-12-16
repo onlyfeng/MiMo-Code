@@ -95,6 +95,7 @@ export interface Interface {
     msgs: MessageV2.WithParts[]
     model: { providerID: ProviderID; modelID: ModelID }
     expiresAt?: number
+    hosted?: boolean
   }) => Effect.Effect<Verdict | undefined, Error>
 }
 
@@ -210,7 +211,9 @@ export const layer = Layer.effect(
         ],
         model: language,
         schema: Verdict,
-        providerOptions: structuredOutput && ProviderTransform.providerOptions(resolved, structuredOutput),
+        providerOptions: input.hosted || structuredOutput
+          ? ProviderTransform.providerOptions(resolved, { ...structuredOutput, ...(input.hosted && { store: false }) })
+          : undefined,
       } satisfies Parameters<typeof generateObject>[0]
 
       if (input.expiresAt != null && Date.now() >= input.expiresAt) return undefined

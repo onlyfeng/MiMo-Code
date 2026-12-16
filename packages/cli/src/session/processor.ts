@@ -584,9 +584,18 @@ export const layer: Layer.Layer<
         if (ctx.textNgramMonitor.append(text)) ctx.textNgramRepeat = true
       }
 
+      let lateTool: InstanceType<typeof MessageV2.ModelError> | undefined
       const handleEvent = Effect.fnUntraced(function* (value: StreamEvent) {
-        if ((value.type === "tool-input-start" || value.type === "tool-call") && !value.providerExecuted)
-          yield* checkToolTime
+        if ((value.type === "tool-input-start" || value.type === "tool-call") && !value.providerExecuted) {
+          const check = yield* Effect.result(checkToolTime)
+          if (check._tag === "Failure") {
+            // Keep draining the stream while earlier tools finish. The executor
+            // checks the same cutoff before starting this call.
+            lateTool = check.failure
+            if (value.type === "tool-call") yield* Deferred.succeed(toolReady(value.toolCallId), undefined)
+            return
+          }
+        }
         switch (value.type) {
           case "start":
             // First provider frame of this process() marks busy. Later frames belong
@@ -848,10 +857,10 @@ export const layer: Layer.Layer<
                 messageID: ctx.assistantMessage.parentID,
               })
               .pipe(Effect.ignore, Effect.forkIn(scope))
-            if (value.rawFinishReason === "reasoning_deadline_exceeded" && ctx.assistantMessage.variant === "persistent") {
+            if (lateTool || (value.rawFinishReason === "reasoning_deadline_exceeded" && ctx.assistantMessage.variant === "persistent")) {
               // This is a terminal provider finish, not a broken stream.
               // Keep the partial text and the provider's usage accounting.
-              yield* halt(new MessageV2.ModelError({ message: AstraHosted.expired }))
+              yield* halt(lateTool ?? new MessageV2.ModelError({ message: AstraHosted.expired }))
               return
             }
             if (
@@ -1483,6 +1492,7 @@ export const layer: Layer.Layer<
 
             for (const call of input.toolCalls) {
               if (ctx.needsOverflowHandling || ctx.blocked) break
+              yield* checkToolTime
               yield* handleEvent({
                 type: "tool-input-start",
                 id: call.toolCallId,

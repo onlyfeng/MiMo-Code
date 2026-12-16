@@ -323,6 +323,7 @@ it.live("a local deadline blocks tool calls arriving late in a Responses stream"
     const stopped = yield* Fiber.join(run)
     expect(stopped.info).toMatchObject({ error: { name: "ModelError", data: { message: expect.stringContaining("local Astra") } } })
     expect(stopped.parts).toContainEqual(expect.objectContaining({ type: "text", text: "Partial." }))
+    expect(stopped.info).toMatchObject({ tokens: { output: 12 } })
     expect((yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).some((p) => p.type === "tool")).toBe(false)
     expect(yield* llm.hits).toHaveLength(1)
   }), { config: localConfig }),
@@ -536,6 +537,8 @@ it.live("hosted goal re-entry accepts turn_start but keeps the initial task cuto
     expect(stopped.info).toMatchObject({ error: { name: "APIError" } })
     const hits = yield* llm.hits
     expect(hits).toHaveLength(4)
+    expect(hits[1].body.store).toBe(false)
+    expect(JSON.stringify(hits[1].body.input)).toContain("I checked the files.")
     const items = wire(hits[3].body, false)
     expect(items.filter((item) => item.type === "reasoning_deadline")).toEqual([initial, renewal])
     expect(items.at(-1)).toMatchObject({ type: "function_call_output", call_id: "test" })

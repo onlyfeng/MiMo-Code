@@ -5380,6 +5380,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
               msgs: transcriptMsgs,
               model: lastUser.model,
               expiresAt: astraExpiresAt,
+              hosted: !!hostedUser,
             })
             .pipe(
               Effect.catch((err) =>
