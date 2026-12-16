@@ -395,7 +395,10 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           },
           cycle() {
             const variants = this.list()
-            if (variants.length === 0) return
+            if (variants.length === 0) {
+              if (this.selected() === "persistent") this.set(undefined)
+              return
+            }
             const current = this.current()
             if (!current) {
               this.set(variants[0])

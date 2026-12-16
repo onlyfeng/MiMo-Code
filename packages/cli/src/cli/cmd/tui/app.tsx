@@ -680,7 +680,7 @@ export function App(props: { onSnapshot?: () => Promise<string[]> }) {
       value: "variant.list",
       keybind: "variant_list",
       category: "agent",
-      hidden: local.model.variant.list().length === 0,
+      hidden: local.model.variant.list().length === 0 && local.model.variant.selected() !== "persistent",
       slash: {
         name: "variants",
       },

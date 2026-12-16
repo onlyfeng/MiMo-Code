@@ -344,7 +344,7 @@ export interface Interface {
     onCreated?: (messageID: MessageID) => void
     /** Internal receipt; never inferred by scanning hook messages. */
     onUserCommitted?: (message: MessageV2.User) => void
-  }) => Effect.Effect<boolean>
+  }) => Effect.Effect<boolean, InstanceType<typeof FailedError>>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionCompaction") {}
@@ -1085,13 +1085,18 @@ export const layer: Layer.Layer<
     ) {
       const next = boundary(input)
       const created = yield* session.commitUserMessageIfLatest({
-            hideUnconsumedQueue: input.onUserCommitted != null,
+        hideUnconsumedQueue: input.onUserCommitted != null,
         expectedUserID: input.expectedUserID,
         message: next.message,
         parts: [next.part],
-      }).pipe(Effect.catch((error) =>
-        bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: error.toObject() }).pipe(Effect.as(false)),
-      ))
+      }).pipe(
+        Effect.mapError(() => new FailedError({
+          sessionID: input.sessionID, message: "Could not save the compaction boundary. Check local storage before retrying.",
+        })),
+        Effect.tapError((error) => bus.publish(Session.Event.Error, {
+          sessionID: input.sessionID, error: new MessageV2.ModelError({ message: error.data.message }).toObject(),
+        })),
+      )
       if (!created) return false
       input.onCreated?.(next.message.id)
       input.onUserCommitted?.(next.message)

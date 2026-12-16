@@ -351,6 +351,22 @@ it.live("a MaxMode batch stopped at the deadline keeps its completed tool result
   }), { config: (url) => ({ ...localConfig(url), experimental: { maxMode: { candidates: 2 } } }) }),
 )
 
+it.live("a rejected compaction boundary fails instead of reporting a newer message", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* () {
+    const sessions = yield* Session.Service
+    const compaction = yield* SessionCompaction.Service
+    const sessionID = (yield* sessions.create({ title: "Boundary failure" })).id
+    yield* rejectWrite(sql`CREATE TEMP TRIGGER reject_astra_write BEFORE INSERT ON message
+      WHEN json_extract(new.data, '$.source') = 'hook'
+      BEGIN SELECT RAISE(ABORT, 'message unavailable'); END`)
+    const error = yield* compaction.createIfLatest({
+      sessionID, agent: "build", model: ref, auto: true, expectedUserID: undefined,
+    }).pipe(Effect.flip)
+    expect(error).toMatchObject({ name: "SessionCompactionFailedError", data: { sessionID } })
+    expect(yield* sessions.messages({ sessionID })).toEqual([])
+  }), { config }),
+)
+
 it.live("hosted compaction reports a failed continuation and keeps the original deadline", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
     const sessions = yield* Session.Service
@@ -413,9 +429,9 @@ it.live("hosted continuation rollback reports a transfer failure and preserves t
     const prompt = yield* SessionPrompt.Service
     const sessionID = (yield* sessions.create({ title: "Transfer failure" })).id
     yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
-    const errors: string[] = []
+    const reported = Promise.withResolvers<string>()
     const off = yield* bus.subscribeCallback(Session.Event.Error, (event) => {
-      if (event.properties.sessionID === sessionID) errors.push(JSON.stringify(event.properties.error))
+      if (event.properties.sessionID === sessionID) reported.resolve(JSON.stringify(event.properties.error))
     })
     yield* Effect.addFinalizer(() => Effect.sync(off))
     yield* rejectWrite(sql`CREATE TEMP TRIGGER reject_astra_write BEFORE UPDATE OF user_id ON session_astra_response
@@ -427,7 +443,8 @@ it.live("hosted continuation rollback reports a transfer failure and preserves t
     expect(stopped.info).toMatchObject({ error: { name: "ModelError" } })
     const users = (yield* sessions.messages({ sessionID })).filter((msg) => msg.info.role === "user")
     expect(users).toHaveLength(1)
-    expect(errors.join()).toContain("Could not save the continuation")
+    expect(stopped.info).toMatchObject({ error: { data: { message: expect.stringContaining("save the continuation") } } })
+    expect(yield* Effect.promise(() => reported.promise).pipe(Effect.timeout("3 seconds"))).toContain("Could not save the continuation")
     expect((yield* journal(sessionID))[0]?.user_id).toBe(users[0].info.id)
     expect(yield* llm.hits).toHaveLength(1)
   }), { config }),

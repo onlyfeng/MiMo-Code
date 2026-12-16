@@ -8150,7 +8150,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
             agentID: lastUser?.info.agentID ?? "main",
             task_id: lastUser?.info.role === "user" ? lastUser.info.task_id : undefined,
             expectedUserID: lastUser?.info.role === "user" ? lastUser.info.id : undefined,
-          })
+          }).pipe(Effect.orElseSucceed(() => false))
           if (!compacted) {
             if (!runnerOwnsIdle)
               yield* status.set(input.sessionID, { type: "idle" }).pipe(Effect.catch(() => Effect.void))

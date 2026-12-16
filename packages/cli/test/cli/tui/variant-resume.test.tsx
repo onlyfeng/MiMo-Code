@@ -71,7 +71,10 @@ const PROVIDERS = [
     source: "config",
     env: [],
     options: { apiKey: "k", baseURL: "http://127.0.0.1:0" },
-    models: { "test-model": model("test-model"), "other-model": model("other-model") },
+    models: {
+      "test-model": model("test-model"), "other-model": model("other-model"),
+      plain: { ...model("plain"), variants: {} },
+    },
   },
 ]
 
@@ -313,6 +316,20 @@ describe("resuming a session's variant (FC-030)", () => {
       await wait(() => h.local.agent.current()?.name === "plan")
       expect(h.local.model.variant.current()).toBe("persistent")
       expect(h.kv.get(`side_chat:${OTHER}`)).toBeUndefined()
+    } finally {
+      h.destroy()
+    }
+  }, 20000)
+
+  test("cycling clears stale Persistent when only Default remains", async () => {
+    await saveChoice({})
+    const h = await mountAfterLoad([{ model: { providerID: "test", modelID: "plain", variant: "persistent" } }])
+    try {
+      await wait(() => h.local.model.variant.selected() === "persistent")
+      expect(h.local.model.variant.list()).toEqual([])
+      h.local.model.variant.cycle()
+      expect(h.local.model.variant.selected()).toBe("default")
+      await wait(async () => (await savedChoice())["test/plain"] === "default")
     } finally {
       h.destroy()
     }

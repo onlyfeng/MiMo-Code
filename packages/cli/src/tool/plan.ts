@@ -110,6 +110,7 @@ export const PlanExitTool = Tool.define(
             if (ctx.abort.aborted) return yield* Effect.interrupt
             const committed = yield* session.commitUserMessageIfLatest({
               expectedUserID: user.id,
+              continueAstraBudgetFrom: user.id,
               message: msg,
               parts: [{
                 id: PartID.ascending(),
