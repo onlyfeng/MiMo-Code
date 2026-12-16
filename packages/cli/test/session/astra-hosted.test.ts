@@ -336,18 +336,21 @@ it.live("hosted Astra saves a deadline before a stream finishes without starting
   }), { config }),
 )
 
-for (const remove of [false, true]) {
-  it.live(`hosted Astra honors plugin transforms of assistant history (remove=${remove})`, () =>
+for (const edit of ["remove", "replace", "complete"] as const) {
+  it.live(`hosted Astra honors plugin transforms of assistant history (${edit})`, () =>
     provideTmpdirServer(Effect.fnUntraced(function* ({ dir, llm }) {
       const plugin = path.join(dir, "edit-history.mjs")
       yield* Effect.tryPromise(() => Bun.write(plugin, `
         export default async () => ({
+          "experimental.text.complete": async (_, output) => {
+            if (${edit === "complete"} && output.text === "Original text.") output.text = "Edited text."
+          },
           "experimental.chat.messages.transform": async (_, { messages }) => {
             for (const msg of messages) {
               const text = msg.parts.find(p => p.type === "text" && p.text === "Original text.")
               if (!text) continue
-              if (${remove}) messages.splice(messages.indexOf(msg), 1)
-              else text.text = "Edited text."
+              if (${edit === "remove"}) messages.splice(messages.indexOf(msg), 1)
+              else if (${edit === "replace"}) text.text = "Edited text."
             }
           },
         })
@@ -360,13 +363,16 @@ for (const remove of [false, true]) {
       const sessionID = (yield* sessions.create({ title: "Edited history" })).id
       yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
       const cutoff = deadline()
-      yield* llm.push(response([cutoff, message("Original text.")], { length: true }), response([message("Done.")]))
+      const first = edit === "complete" ? response([cutoff, message("Original text."), call("once")])
+        : response([cutoff, message("Original text.")], { length: true })
+      yield* llm.push(first, response([message("Done.")]))
       const result = yield* prompt.prompt({ ...base, sessionID })
       expect(result.info).toMatchObject({ finish: "stop" })
       const next = wire((yield* llm.hits)[1].body, false)
       expect(next).toContainEqual(cutoff)
       expect(JSON.stringify(next)).not.toContain("Original text.")
-      expect(JSON.stringify(next).includes("Edited text.")).toBe(!remove)
+      expect(JSON.stringify(next).includes("Edited text.")).toBe(edit !== "remove")
+      if (edit === "complete") expect(next.at(-1)).toMatchObject({ type: "function_call_output", call_id: "once" })
     })),
   )
 }
@@ -482,6 +488,7 @@ for (const scenario of ["deadline", "deadline-with-text", "deadline-after-tool",
       if (tool) yield* llm.push(response([deadline(), call("saved")]))
       if (scenario === "expiry-write-error") {
         Database.use((db) => db.run(sql`CREATE TEMP TRIGGER reject_expiry BEFORE UPDATE OF expired ON session_astra_response
+          WHEN new.expired <> old.expired
           BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`))
         yield* Effect.addFinalizer(() => Effect.sync(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_expiry`))))
       }
@@ -609,28 +616,33 @@ for (const compact of [false, true]) {
   )
 }
 
-it.live("hosted recovery keeps adjacent assistant steps separate before replaying a tool result", () =>
-  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
-    const sessions = yield* Session.Service
-    const prompt = yield* SessionPrompt.Service
-    const sessionID = (yield* sessions.create({ title: "Partial response" })).id
-    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
-    const partial = [deadline(), message("Started.", "commentary")]
-    yield* llm.push(response([...partial, call("removed")]))
-    yield* llm.error(400, { error: { message: "Invalid parameter", type: "invalid_request_error" } })
-    const failed = yield* prompt.prompt({ ...base, sessionID })
-    // Recreate the partial reply left on disk before any tool was recorded.
-    const tool = (yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).find((p) => p.type === "tool")!
-    yield* sessions.removePart({ sessionID, messageID: tool.messageID, partID: tool.id })
-    Database.use((db) => db.update(Responses).set({ output: partial }).where(eq(Responses.message_id, tool.messageID)).run())
-    yield* llm.push(response([call("once")]), response([message("Recovered.")]))
-    const resumed = yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
-    expect(resumed.info).toMatchObject({ finish: "stop" })
-    const input = wire((yield* llm.hits).at(-1)!.body, false)
-    expect(input.slice(-4, -1)).toEqual([...partial, call("once")])
-    expect(input.at(-1)).toMatchObject({ type: "function_call_output", call_id: "once" })
-  }), { config }),
-)
+for (const provisional of [false, true]) {
+  it.live(`hosted recovery keeps adjacent assistant steps separate (provisional=${provisional})`, () =>
+    provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const sessionID = (yield* sessions.create({ title: "Partial response" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      const partial = [deadline(), message("Started.", "commentary")]
+      yield* llm.push(response([...partial, call("removed")]))
+      yield* llm.error(400, { error: { message: "Invalid parameter", type: "invalid_request_error" } })
+      const failed = yield* prompt.prompt({ ...base, sessionID })
+      // Recreate the partial reply left on disk before any tool was recorded.
+      const tool = (yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).find((p) => p.type === "tool")!
+      yield* sessions.removePart({ sessionID, messageID: tool.messageID, partID: tool.id })
+      const output = provisional ? partial.slice(0, 1) : partial
+      Database.use((db) => db.update(Responses).set({ output }).where(eq(Responses.message_id, tool.messageID)).run())
+      yield* llm.push(response([call("once")]), response([message("Recovered.")]))
+      const resumed = yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
+      expect(resumed.info).toMatchObject({ finish: "stop" })
+      const input = wire((yield* llm.hits).at(-1)!.body, false)
+      expect(input).toContainEqual(partial[0])
+      expect(JSON.stringify(input)).toContain("Started.")
+      expect(input.at(-2)).toEqual(call("once"))
+      expect(input.at(-1)).toMatchObject({ type: "function_call_output", call_id: "once" })
+    }), { config }),
+  )
+}
 
 it.live("hosted Astra keeps the cutoff when recovery drops a step before its first tool", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {

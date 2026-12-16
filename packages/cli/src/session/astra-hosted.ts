@@ -11,6 +11,7 @@ import { SessionAstraResponseTable as Response } from "./session.sql"
 
 type Item = Record<string, unknown>
 type Row = typeof Response.$inferSelect
+type ReplayRow = Row & { edited?: boolean }
 const reasoning = { experimental: { persistent: { deadline: "24h" } } }
 const clock = { type: "clock" }
 const update = { type: "configuration_update", reasoning, tools: { add: [{ definition: clock }] } }
@@ -34,13 +35,21 @@ function assistant(item: Item) {
 
 // Match each projected step by its assistant ID and restore its ordered block. Function results
 // belong to the client and must stay in place, including denied tool calls.
-function restore(input: Item[], rows: Row[], nativeSearch: boolean, deadline?: Item, switchedBefore?: boolean) {
+function restore(input: Item[], rows: ReplayRow[], nativeSearch: boolean, deadline?: Item, switchedBefore?: boolean) {
   let cursor = 0
   let first = input.length
   for (const [index, row] of rows.entries()) {
     const calls = new Set(row.output.filter((item) => item.type === "function_call").map((item) => item.call_id))
     const start = input.findIndex((item, i) => i >= cursor && item.role === "assistant" && item.id === row.message_id)
     if (start < 0) fail("Astra hosted Persistent cannot match a previous response to this history. Start a new turn.")
+    first = Math.min(first, start)
+    if (row.edited) {
+      // The SDK projection already contains the delivered or edited content.
+      const timing = row.output.filter(isTiming)
+      input.splice(start, 1, ...timing)
+      cursor = start + timing.length
+      continue
+    }
     let end = start + 1
     const next = rows[index + 1]
     while (end < input.length && assistant(input[end])) {
@@ -62,7 +71,6 @@ function restore(input: Item[], rows: Row[], nativeSearch: boolean, deadline?: I
         type: "function_call_output", call_id: id, output: "[Tool was not started before interruption.]",
       })
     }
-    first = Math.min(first, start)
     // Downgrade only the search, retaining call/result pairs even in an interrupted batch.
     const output = nativeSearch ? row.output : row.output.map((item) =>
       item.type === "web_search_call"
@@ -117,7 +125,7 @@ export function step(
   // is valid only while the corresponding projection is still unchanged.
   const digest = (msg: MessageV2.WithParts) => createHash("sha256").update(JSON.stringify(msg)).digest("hex")
   const original = new Map(messages.filter((msg) => anchors.has(msg.info.id)).map((msg) => [msg.info.id, digest(msg)]))
-  let replay = history
+  let replay: ReplayRow[] = history
   let deadline = rows.flatMap((row) => row.output).findLast(isDeadline)
   const cutoff = () => typeof deadline?.deadline === "string" ? Date.parse(deadline.deadline) : undefined
   const timing = history.flatMap((row) => row.output.filter(isTiming))
@@ -200,11 +208,20 @@ export function step(
     anchors,
     // Request-local only. Even a clock-only step needs a position in the SDK projection.
     project(input: MessageV2.WithParts[]) {
-      const unchanged = new Set(input.filter((msg) => anchors.has(msg.info.id) && original.get(msg.info.id) === digest(msg))
-        .map((msg) => msg.info.id))
-      replay = history.filter((row) => unchanged.has(row.message_id))
+      const current = new Map(input.map((msg) => [msg.info.id, msg]))
+      replay = history.flatMap((row): ReplayRow[] => {
+        const msg = current.get(row.message_id)
+        if (msg?.info.role !== "assistant") return []
+        // Compare with the actual transcript as well as the pre-transform snapshot:
+        // a text-completion hook can have edited it before this step began.
+        const raw = row.output.flatMap((item) => item.type === "message" && Array.isArray(item.content)
+          ? item.content.flatMap((part) => isRecord(part) && part.type === "output_text" ? [part.text] : [])
+          : []).join("")
+        const text = msg.parts.flatMap((part) => part.type === "text" ? [part.text] : []).join("")
+        return [{ ...row, edited: raw !== text || original.get(msg.info.id) !== digest(msg) }]
+      })
       return input.map((msg): MessageV2.WithParts => {
-        if (msg.info.role !== "assistant" || !unchanged.has(msg.info.id)) return msg
+        if (msg.info.role !== "assistant" || !anchors.has(msg.info.id)) return msg
         const anchor: MessageV2.TextPart = {
           type: "text", text: "[Hosted response]", synthetic: true, id: PartID.ascending(),
           sessionID, messageID: msg.info.id, metadata: { openai: { itemId: msg.info.id } },
