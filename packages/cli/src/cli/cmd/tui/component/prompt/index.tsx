@@ -1232,29 +1232,6 @@ export function Prompt(props: PromptProps) {
       return false
     }
 
-    submitLock = true
-    try {
-
-    let sessionID = props.sessionID
-    if (sessionID == null) {
-      const res = await sdk.client.session.create({ workspace: props.workspaceID })
-
-      if (res.error) {
-        console.log("Creating a session failed:", res.error)
-
-        toast.show({
-          message: "Creating a session failed. Open console for more details.",
-          variant: "error",
-        })
-
-        return true
-      }
-
-      sessionID = res.data.id
-    }
-
-    const messageID = MessageID.ascending()
-
     // Expand pasted text inline before submitting. Extmark offsets are
     // display-width based while plainText is UTF-16, so expandPlaceholders
     // bridges the two coordinate systems (otherwise CJK content desyncs them).
@@ -1286,6 +1263,29 @@ export function Prompt(props: PromptProps) {
       toast.show({ message: "Persistent is unavailable for this model. Choose a current variant in /variants.", variant: "error" })
       return false
     }
+
+    submitLock = true
+    try {
+
+    let sessionID = props.sessionID
+    if (sessionID == null) {
+      const res = await sdk.client.session.create({ workspace: props.workspaceID })
+
+      if (res.error) {
+        console.log("Creating a session failed:", res.error)
+
+        toast.show({
+          message: "Creating a session failed. Open console for more details.",
+          variant: "error",
+        })
+
+        return true
+      }
+
+      sessionID = res.data.id
+    }
+
+    const messageID = MessageID.ascending()
 
     if (store.mode === "shell") {
       void sdk.client.session.shell({

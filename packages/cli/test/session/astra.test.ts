@@ -477,6 +477,15 @@ it.live("Astra keeps only the interrupted main turn's deadline and drops it on a
   ),
 )
 
+it.live("Astra restart reports the child error and stderr when there is no interrupted turn", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ dir }) {
+    const child = yield* astraProcess("resume", dir, SessionID.descending())
+    const error = yield* Effect.flip(child.done).pipe(Effect.timeout("30 seconds"))
+    expect(error.message).toContain("resume exited")
+    expect(error.message).toContain("Session not found")
+  }), { config, git: true }), 45_000,
+)
+
 it.live("Astra restores the deadline in a new process after a hard stop during dispatch", () =>
   provideTmpdirServer(
     Effect.fnUntraced(function* ({ dir, llm }) {
@@ -528,7 +537,16 @@ for (const compact of [false, true]) {
           yield* prompt.loop({ sessionID })
         } else {
           expect(yield* prompt.recovery({ sessionID })).toMatchObject([{ kind: "assistant", assistantMessageID: failed.info.id }])
-          yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
+          const provider = yield* Provider.Service
+          const model = yield* provider.getModel(ref.providerID, ref.modelID)
+          const variants = model.variants
+          const budget = savedBudget(sessionID)
+          model.variants = {}
+          const rejected = yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
+          expect(rejected.info).toMatchObject({ error: { name: "ModelError" } })
+          expect(savedBudget(sessionID)).toEqual(budget)
+          model.variants = variants
+          yield* prompt.resume({ sessionID })
         }
         const resumed = (yield* llm.hits).at(-1)!.body
         expect(resumed.reasoning).toMatchObject({ effort: "disabled" })

@@ -46,9 +46,19 @@ function restore(input: Item[], rows: Row[], deadline?: Item) {
     while (start > cursor && assistant(input[start - 1])) start--
     let end = anchor + 1
     while (end < input.length && assistant(input[end])) end++
+    // MaxMode journals the whole winning batch before starting its tools
+    // sequentially. A crash can leave a suffix with no execution record.
+    const started = new Set(input.slice(start, end).map((item) => item.call_id))
+    const results = new Set<unknown>()
+    let after = end
+    while (input[after]?.type === "function_call_output") results.add(input[after++].call_id)
     for (const id of calls) {
-      if (!input.slice(end).some((item) => item.type === "function_call_output" && item.call_id === id))
+      if (results.has(id)) continue
+      if (typeof id !== "string" || started.has(id))
         fail("Astra hosted Persistent is missing a saved tool result. Verify the operation before continuing.")
+      input.splice(after++, 0, {
+        type: "function_call_output", call_id: id, output: "[Tool was not started before interruption.]",
+      })
     }
     first = Math.min(first, start)
     input.splice(start, end - start, ...row.output)

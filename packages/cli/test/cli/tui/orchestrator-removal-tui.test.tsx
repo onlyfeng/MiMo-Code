@@ -371,6 +371,32 @@ describe("orchestrator removal TUI receipt (production paths)", () => {
     expect(tips).not.toContain("tui.tips.tab_agent_orchestrator")
   })
 
+  test("home rejects an unavailable Persistent selection before creating a session", async () => {
+    const h = await mountApp(createFetch(), {})
+    try {
+      await wait(async () => {
+        await h.app.renderOnce()
+        return h.promptRef.current != null && h.local.model.current() != null && h.local.agent.current() != null
+      })
+      h.local.model.variant.resume({ ...h.local.model.current()!, variant: "persistent" })
+      expect(h.local.model.variant.current()).toBeUndefined()
+      const prompt = h.promptRef.current!
+      prompt.set({ input: SUBMIT, parts: [] })
+      prompt.submit()
+      await wait(async () => {
+        await h.app.renderOnce()
+        return h.app.captureCharFrame().includes("Persistent is unavailable")
+      })
+      expect(h.http.posts.filter((post) => post.path === "/session")).toHaveLength(0)
+    } finally {
+      try {
+        h.app.renderer.destroy()
+      } finally {
+        h.restore()
+      }
+    }
+  }, 20000)
+
   test("production App -c continues the existing root (history + same-session submit + stable dir)", async () => {
     const http = createFetch({ sessions: { [DIR]: ["ses_existing_root"] } })
     const h = await mountApp(http, { continue: true })

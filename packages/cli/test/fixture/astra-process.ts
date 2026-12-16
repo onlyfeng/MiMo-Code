@@ -14,9 +14,12 @@ export const astraProcess = Effect.fnUntraced(function* (mode: "start" | "resume
     await child.exited
   })
   yield* Effect.addFinalizer(() => stop)
-  const done = Effect.promise(async () => {
-    const code = await child.exited
-    if (code !== 0) throw new Error(`${mode} exited ${code}: ${await errors}`)
+  const done = Effect.gen(function* () {
+    const code = yield* Effect.promise(() => child.exited)
+    if (code !== 0) {
+      const stderr = yield* Effect.promise(() => errors)
+      yield* Effect.fail(new Error(`${mode} exited ${code}: ${stderr}`))
+    }
   })
   return { stop, done }
 })

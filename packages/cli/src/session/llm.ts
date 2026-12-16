@@ -941,7 +941,10 @@ const live: Layer.Layer<
                           if (!hosted.complete()) throw new MessageV2.ModelError({
                             message: "Astra hosted Persistent did not receive a complete Responses stream.",
                           })
-                          if (!hosted.exceeded()) for (const part of held) controller.enqueue(part)
+                          for (const part of held) {
+                            if (hosted.exceeded() && part.type.startsWith("tool-")) continue
+                            controller.enqueue(part)
+                          }
                           held.length = 0
                         } else if (hosted && (held.length || next.value.type === "tool-call" || next.value.type === "tool-input-start")) {
                           held.push(next.value)

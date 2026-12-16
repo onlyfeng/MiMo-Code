@@ -6738,14 +6738,14 @@ End your turn by requesting a necessary clarification or by submitting the finis
 
                 const primary = resolvedAgentID === "main" && !session.parentID && !forkCtx
                 const clock = primary ? Astra.selection(model, lastUser.model.variant) : undefined
+                if (primary && Astra.reserved(model, lastUser.model.variant) && !clock) {
+                  yield* writeModelError({ assistant: handle.message, reason: Astra.unavailable })
+                  return "break" as const
+                }
                 const leaving = astraTime || hostedUser || lastAssistant?.variant === "persistent" || lastUser.model.variant === "persistent"
                 if (primary && leaving) {
                   if (clock?.mode !== "local") AstraClock.clear(sessionID)
                   if (clock?.mode !== "hosted") AstraHosted.clear(sessionID)
-                }
-                if (primary && Astra.reserved(model, lastUser.model.variant) && !clock) {
-                  yield* writeModelError({ assistant: handle.message, reason: Astra.unavailable })
-                  return "break" as const
                 }
                 astraTime = clock?.mode === "local"
                   ? AstraClock.advance(sessionID, lastUser.id, astraTime, Date.now(), clock.duration)

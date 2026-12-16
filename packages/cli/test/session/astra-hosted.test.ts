@@ -223,7 +223,7 @@ it.live("MaxMode replays only the winning hosted clock and never gives it to the
   }), { config: (url) => ({ ...config(url), experimental: { maxMode: { candidates: 2 } } }) }),
 )
 
-for (const scenario of ["deadline", "deadline-with-text", "late-tool", "missing", "changed"] as const) {
+for (const scenario of ["deadline", "deadline-with-text", "deadline-after-tool", "late-tool", "missing", "changed"] as const) {
   it.live(`hosted Astra halts on ${scenario} and never repeats a completed tool`, () =>
     provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
       const sessions = yield* Session.Service
@@ -234,6 +234,8 @@ for (const scenario of ["deadline", "deadline-with-text", "late-tool", "missing"
       if (tool) yield* llm.push(response([deadline(), call("saved")]))
       if (scenario === "late-tool") {
         yield* llm.error(400, { error: { type: "invalid_request_error", code: "reasoning_deadline_exceeded", message: "Tool result arrived late" } })
+      } else if (scenario === "deadline-after-tool") {
+        yield* llm.push(response([deadline(), call("unconfirmed"), message("Partial.")], { exceeded: true }))
       } else if (scenario === "missing") {
         yield* llm.push(response([call("unconfirmed")]))
       } else if (scenario === "changed") {
@@ -251,7 +253,8 @@ for (const scenario of ["deadline", "deadline-with-text", "late-tool", "missing"
         expect(error.data.message).toContain("Tool result arrived late")
         expect(error.data.message).toContain("expired")
       }
-      if (scenario === "deadline-with-text") expect(failed.parts.some((p) => p.type === "text" && p.text === "Partial.")).toBe(true)
+      if (scenario === "deadline-with-text" || scenario === "deadline-after-tool")
+        expect(failed.parts.some((p) => p.type === "text" && p.text === "Partial.")).toBe(true)
       if (scenario === "late-tool" || scenario.startsWith("deadline")) {
         const resumed = yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
         expect(resumed.info).toMatchObject({ error: { name: "ModelError" } })
@@ -267,6 +270,35 @@ for (const scenario of ["deadline", "deadline-with-text", "late-tool", "missing"
     }), { config }),
   )
 }
+
+it.live("hosted Astra preserves a completed result and reports the unstarted tail of a winning batch", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Interrupted batch" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const cutoff = deadline()
+    yield* llm.push(response([cutoff, call("once")]))
+    yield* llm.error(400, { error: { message: "Invalid parameter", type: "invalid_request_error" } })
+    const failed = yield* prompt.prompt({ ...base, sessionID })
+    expect(failed.info).toMatchObject({ error: { name: "APIError" } })
+    const saved = wire((yield* llm.hits)[1].body, false).at(-1)!
+    expect(saved).toMatchObject({ type: "function_call_output", call_id: "once" })
+    // MaxMode persisted both calls before it started the first one.
+    const output = [cutoff, call("once"), call("unstarted")]
+    Database.use((db) => db.update(Responses).set({ output }).where(eq(Responses.session_id, sessionID)).run())
+    yield* llm.push(response([message("Recovered.")]))
+    const resumed = yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
+    expect(resumed.info).toMatchObject({ finish: "stop" })
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(3)
+    expect(wire(hits[2].body, false).slice(-5)).toEqual([
+      ...output, saved, { type: "function_call_output", call_id: "unstarted", output: expect.stringContaining("not started") },
+    ])
+    const tools = (yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).filter((part) => part.type === "tool")
+    expect(tools.map((part) => part.callID)).toEqual(["once"])
+  }), { config }),
+)
 
 for (const compact of [false, true]) {
   it.live(`hosted Astra restores the cutoff on the same interrupted turn (compact=${compact})`, () =>
@@ -291,9 +323,19 @@ for (const compact of [false, true]) {
         const summary = (yield* llm.hits).at(-1)!.body
         expect(JSON.stringify(summary.input)).not.toContain("reasoning_deadline")
         expect(summary.tools ?? []).not.toContainEqual(clock)
+      } else {
+        const provider = yield* Provider.Service
+        const model = yield* provider.getModel(ref.providerID, ref.modelID)
+        const variants = model.variants
+        model.variants = {}
+        const rejected = yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
+        expect(rejected.info).toMatchObject({ error: { name: "ModelError" } })
+        expect(yield* llm.hits).toHaveLength(2)
+        expect(Database.use((db) => db.select().from(Responses).where(eq(Responses.session_id, sessionID)).get())?.output).toEqual(output)
+        model.variants = variants
       }
       yield* llm.push(response([message("Done.")]))
-      const resumed = compact ? yield* prompt.loop({ sessionID }) : yield* prompt.resume({ sessionID, assistantMessageID: failed.info.id })
+      const resumed = compact ? yield* prompt.loop({ sessionID }) : yield* prompt.resume({ sessionID })
       expect(resumed.info).toMatchObject({ finish: "stop", variant: "persistent" })
       const hits = yield* llm.hits
       const input = wire(hits.at(-1)!.body, false)
