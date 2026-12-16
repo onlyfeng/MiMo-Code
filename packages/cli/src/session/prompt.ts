@@ -6511,8 +6511,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
             }
           }
 
-          // Recovery can reach both checkpoint paths before the normal step restores its clock.
-          if (recovery && step === 1 && lastUser.model.variant === "persistent") {
+          // Recovery and retried inbox claims can both own a previously saved clock.
+          if (step === 1 && resolvedAgentID === "main" && !session.parentID && lastUser.model.variant === "persistent") {
             const saved = yield* Effect.try({
               try: () => AstraHosted.savedClock(sessionID, lastUser.id),
               catch: (cause) => cause,
