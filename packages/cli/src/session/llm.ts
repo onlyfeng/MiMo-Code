@@ -948,8 +948,12 @@ const live: Layer.Layer<
                           // Drain text and usage even when a client tool has become too late to start.
                           const expired = hosted.exceeded() || (draw?.cutoff != null && Date.now() >= draw.cutoff &&
                             held.some((part) => part.type === "tool-call" && !part.providerExecuted))
+                          const completed = new Set(held.flatMap((part) => part.type === "tool-result" ? [part.toolCallId] : []))
                           for (const part of held) {
-                            if (expired && part.type.startsWith("tool-")) continue
+                            if (expired && part.type.startsWith("tool-")) {
+                              const id = "toolCallId" in part ? part.toolCallId : "id" in part ? part.id : undefined
+                              if (!id || !completed.has(id)) continue
+                            }
                             controller.enqueue(part)
                           }
                           held.length = 0

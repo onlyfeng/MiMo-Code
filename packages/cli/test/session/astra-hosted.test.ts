@@ -170,6 +170,7 @@ for (const switched of [false, true]) {
       yield* prompt.prompt({ ...base, sessionID, variant: "max" })
       const ordinary = (yield* llm.hits).at(-1)!.body
       expect(ordinary.reasoning).toMatchObject({ effort: "max" })
+      expect(JSON.stringify(ordinary.input)).toContain("Finished.")
       expect(JSON.stringify(ordinary)).not.toContain("reasoning_deadline")
       expect(ordinary.tools).not.toContainEqual(clock)
       yield* llm.push(response([deadline(), message("New task.")]))
@@ -862,7 +863,7 @@ for (const scenario of ["deadline", "deadline-with-text", "deadline-after-tool",
       } else if (scenario === "deadline-after-tool") {
         yield* llm.push(response([deadline(), call("unconfirmed"), message("Partial.")], { exceeded: true }))
       } else if (scenario === "deadline-before-flush") {
-        yield* llm.push(response([deadline(-1), call("unconfirmed"), message("Partial.")]))
+        yield* llm.push(response([deadline(-1), search, call("unconfirmed"), message("Partial.")]))
       } else if (scenario === "missing") {
         yield* llm.push(response([call("unconfirmed")]))
       } else if (scenario === "changed") {
@@ -891,7 +892,8 @@ for (const scenario of ["deadline", "deadline-with-text", "deadline-after-tool",
       }
       const parts = (yield* sessions.messages({ sessionID })).flatMap((m) => m.parts)
       const executed = parts.filter((part) => part.type === "tool" && part.state.status === "completed")
-      expect(executed).toHaveLength(tool ? 1 : 0)
+      if (scenario === "deadline-before-flush") expect(executed).toMatchObject([{ tool: "web_search" }])
+      else expect(executed).toHaveLength(tool ? 1 : 0)
       expect(yield* llm.hits).toHaveLength(tool ? 2 : 1)
       yield* llm.text("ordinary")
       const next = yield* prompt.prompt({ ...base, sessionID, variant: "medium" })
@@ -903,7 +905,9 @@ for (const scenario of ["deadline", "deadline-with-text", "deadline-after-tool",
         expect(ordinary).not.toContain("unconfirmed")
         expect(ordinary).not.toContain("msg_final_answer")
       }
-    }), { config }),
+    }), { config: (url) => scenario === "deadline-before-flush"
+      ? { ...config(url), websearch: { native: { test: { replay: "native" } } } }
+      : config(url) }),
   )
 }
 

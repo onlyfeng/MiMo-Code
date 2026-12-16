@@ -883,14 +883,15 @@ export const layer: Layer.Layer<
               type: "text",
               text: "",
               time: { start: Date.now() },
-              metadata: value.providerMetadata,
+              // Hosted replies are never stored by the provider. Their IDs cannot be referenced on later turns.
+              metadata: clock?.astraHosted ? undefined : value.providerMetadata,
             }
             ctx.textPartPersisted = false
             return
 
           case "text-delta":
             if (!ctx.currentText) return
-            if (value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
+            if (!clock?.astraHosted && value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
             if (!value.text) return
             if (!ctx.firstTokenAt) ctx.firstTokenAt = Date.now()
             if (!ctx.textPartPersisted) {
@@ -926,7 +927,7 @@ export const layer: Layer.Layer<
               const end = Date.now()
               ctx.currentText.time = { start: ctx.currentText.time?.start ?? end, end }
             }
-            if (value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
+            if (!clock?.astraHosted && value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
             if (!ctx.currentText.text) {
               if (ctx.textPartPersisted) {
                 const partID = yield* session.removePart({

@@ -4878,6 +4878,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
         let runFirstUserID: MessageID | undefined
         let astraTime: AstraClock.Turn | undefined
         let astraExpiresAt: number | undefined
+        let savedClock: "local" | "hosted" | undefined
         let astraReminders: AstraClock.Reminders | undefined
         let hostedUser: MessageID | undefined
         const cancelEpoch = CancelEpoch.current(sessionID)
@@ -6513,8 +6514,12 @@ End your turn by requesting a necessary clarification or by submitting the finis
           // Recovery can reach both checkpoint paths before the normal step restores its clock.
           if (recovery && step === 1 && lastUser.model.variant === "persistent") {
             astraExpiresAt = yield* Effect.try({
-              try: () => AstraClock.restore(sessionID, lastUser.id, Date.now())?.expiresAt ??
-                AstraHosted.savedCutoff(sessionID, lastUser.id),
+              try: () => {
+                const local = AstraClock.restore(sessionID, lastUser.id, Date.now())
+                const cutoff = local ? local.expiresAt : AstraHosted.savedCutoff(sessionID, lastUser.id)
+                savedClock = local ? "local" : cutoff != null ? "hosted" : undefined
+                return cutoff
+              },
               catch: (cause) => cause,
             }).pipe(Effect.orElseSucceed(() => 0))
           }
@@ -6804,6 +6809,10 @@ End your turn by requesting a necessary clarification or by submitting the finis
 
                 const primary = resolvedAgentID === "main" && !session.parentID && !forkCtx
                 const clock = primary ? Astra.selection(model, lastUser.model.variant) : undefined
+                if (savedClock && clock?.mode !== savedClock) {
+                  yield* writeModelError({ assistant: handle.message, reason: "Astra clock mode changed. Restore the original mode or start a new turn." })
+                  return "break" as const
+                }
                 if (primary && Astra.reserved(model, lastUser.model.variant) && !clock) {
                   yield* writeModelError({ assistant: handle.message, reason: Astra.unavailable })
                   return "break" as const
