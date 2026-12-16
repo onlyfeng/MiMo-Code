@@ -715,7 +715,7 @@ export const layer: Layer.Layer<
                 time: { start: Date.now() },
               },
               metadata: match.metadata?.providerExecuted || value.providerExecuted
-                ? { ...value.providerMetadata, providerExecuted: true }
+                ? { ...value.providerMetadata, providerExecuted: true, ...(clock?.astraHosted && { astraHosted: true }) }
                 : value.providerMetadata,
             }))
             yield* Deferred.succeed(toolReady(value.toolCallId), undefined)

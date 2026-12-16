@@ -47,10 +47,10 @@ export function selection(model: Model, variant: string | undefined) {
 // The pinned OpenAI SDK removes "disabled" from GPT-6 requests. Carry the selection
 // through this invocation of doStream, without mutating a shared SDK or adding headers.
 type Hosted = (body: Record<string, unknown>, url: URL) => void
-const persistent = new AsyncLocalStorage<{ apiID: string; hosted?: Hosted }>()
+const persistent = new AsyncLocalStorage<{ apiID: string; hosted?: Hosted; beforeSend?: () => void }>()
 
-export function dispatch<T>(apiID: string, send: () => T, hosted?: Hosted): T {
-  return persistent.run({ apiID, hosted }, send)
+export function dispatch<T>(apiID: string, send: () => T, hosted?: Hosted, beforeSend?: () => void): T {
+  return persistent.run({ apiID, hosted, beforeSend }, send)
 }
 
 export function request<T extends RequestInit>(input: RequestInfo | URL, init: T): T {
@@ -69,5 +69,7 @@ export function request<T extends RequestInit>(input: RequestInfo | URL, init: T
     const reasoning = isRecord(body.reasoning) ? body.reasoning : {}
     body.reasoning = { ...reasoning, effort: "disabled" }
   }
-  return { ...init, body: JSON.stringify(body) }
+  const serialized = JSON.stringify(body)
+  selected.beforeSend?.()
+  return { ...init, body: serialized }
 }

@@ -26,7 +26,6 @@ import { capUtf8TextByBytes, MODEL_VISIBLE_TEXT_CAP_BYTES } from "@/util/text-tr
 import { safeStringify } from "@/util/safe-stringify"
 import type { Provider } from "@/provider"
 import { ModelID, ProviderID } from "@/provider/schema"
-import * as Astra from "@/provider/astra"
 import { Effect } from "effect"
 import { EffectLogger } from "@/effect"
 import {
@@ -1012,7 +1011,7 @@ function hydrate(rows: (typeof MessageTable.$inferSelect)[]) {
 
 function providerMeta(metadata: Record<string, any> | undefined) {
   if (!metadata) return undefined
-  const { providerExecuted: _, ...rest } = metadata
+  const { providerExecuted: _, astraHosted: _hosted, ...rest } = metadata
   return Object.keys(rest).length > 0 ? rest : undefined
 }
 
@@ -1437,7 +1436,7 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
               !part.state.time.compacted &&
               !differentModel &&
               // The live journal restores native searches. Later turns need their inline output.
-              !(part.metadata?.providerExecuted && Astra.reserved(model, msg.info.variant)) &&
+              !part.metadata?.astraHosted &&
               part.state.providerOutput !== undefined &&
               Buffer.byteLength(safeStringify(part.state.providerOutput, { bigint: true }).serialized, "utf8") <=
                 MODEL_VISIBLE_TEXT_CAP_BYTES

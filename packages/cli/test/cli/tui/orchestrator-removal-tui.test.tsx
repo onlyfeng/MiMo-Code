@@ -143,7 +143,9 @@ function createFetch(input: { sessions?: Record<string, string[]>; includeOrches
     if (url.pathname === "/provider") return ok({ all: PROVIDERS, default: {}, connected: [], authenticated: [] })
     if (url.pathname === "/vcs") return ok({ branch: "main" })
     if (url.pathname === "/agent") return ok(agents)
-    if (url.pathname === "/command") return ok([])
+    if (url.pathname === "/skill") return ok([])
+    if (url.pathname === "/command")
+      return ok([{ name: "delegate", model: "test/model", subtask: true, template: "test", hints: [] }])
     if (url.pathname === "/experimental/workspace" || url.pathname === "/experimental/workspace/status") return ok([])
     if (url.pathname === "/session" && request.method === "POST") {
       const id = `ses_created_${Date.now()}`
@@ -371,7 +373,7 @@ describe("orchestrator removal TUI receipt (production paths)", () => {
     expect(tips).not.toContain("tui.tips.tab_agent_orchestrator")
   })
 
-  test("home rejects an unavailable Persistent selection before creating a session", async () => {
+  test.each([SUBMIT, "/delegate"])("home rejects an unavailable Persistent selection for %s before creating a session", async (input) => {
     const h = await mountApp(createFetch(), {})
     try {
       await wait(async () => {
@@ -381,7 +383,7 @@ describe("orchestrator removal TUI receipt (production paths)", () => {
       h.local.model.variant.resume({ ...h.local.model.current()!, variant: "persistent" })
       expect(h.local.model.variant.current()).toBeUndefined()
       const prompt = h.promptRef.current!
-      prompt.set({ input: SUBMIT, parts: [] })
+      prompt.set({ input, parts: [] })
       prompt.submit()
       await wait(async () => {
         await h.app.renderOnce()

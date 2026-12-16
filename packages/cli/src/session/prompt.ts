@@ -4878,7 +4878,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
         let runFirstUserID: MessageID | undefined
         let astraTime: AstraClock.Turn | undefined
         let astraExpiresAt: number | undefined
-        let savedClock: "local" | "hosted" | undefined
+        let savedClock: "local" | "hosted" | "unreadable" | undefined
         let astraReminders: AstraClock.Reminders | undefined
         let hostedUser: MessageID | undefined
         const cancelEpoch = CancelEpoch.current(sessionID)
@@ -6516,7 +6516,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
             const saved = yield* Effect.try({
               try: () => AstraHosted.savedClock(sessionID, lastUser.id),
               catch: (cause) => cause,
-            }).pipe(Effect.orElseSucceed(() => ({ mode: undefined, cutoff: 0 })))
+            }).pipe(Effect.orElseSucceed(() => ({ mode: "unreadable" as const, cutoff: 0 })))
             savedClock = saved.mode
             astraExpiresAt = saved.cutoff
           }
@@ -6808,7 +6808,9 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 const clock = primary ? Astra.selection(model, lastUser.model.variant) : undefined
                 const activeClock = astraTime ? "local" : hostedUser ? "hosted" : savedClock
                 if (activeClock && (clock || savedClock) && clock?.mode !== activeClock) {
-                  yield* writeModelError({ assistant: handle.message, reason: "Astra clock mode changed. Restore the original mode or start a new turn." })
+                  yield* writeModelError({ assistant: handle.message, reason: savedClock === "unreadable"
+                    ? "Could not read the Astra clock. Check local storage before retrying."
+                    : "Astra clock mode changed. Restore the original mode or start a new turn." })
                   return "break" as const
                 }
                 if (primary && Astra.reserved(model, lastUser.model.variant) && !clock) {

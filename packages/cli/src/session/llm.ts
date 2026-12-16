@@ -896,7 +896,11 @@ const live: Layer.Layer<
                 const hosted = draw?.attempt(native.route?.replay === "native")
                 const result = await Promise.resolve().then(() =>
                   persistent === "local" || persistent === "hosted"
-                    ? Astra.dispatch(input.model.api.id, doStream, hosted?.request)
+                    ? Astra.dispatch(input.model.api.id, doStream, hosted?.request, () => {
+                        const cutoff = draw?.cutoff ?? input.astraExpiresAt
+                        if (cutoff != null && Date.now() >= cutoff)
+                          throw new MessageV2.ModelError({ message: hosted ? AstraHosted.expired : AstraClock.expired })
+                      })
                     : doStream(),
                 ).catch((error: unknown) => {
                   bindHostError(error, { providerID: input.model.providerID })
