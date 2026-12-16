@@ -79,6 +79,14 @@ function assertPartOwner(db: Database.TxOrDb, sessionID: SessionID, messageID: M
     throw new SyncEvent.ReplayValidationError("Part ID belongs to another message or session")
 }
 
+// Never replay deleted content. Keep the original time limit on the remaining turn.
+function forgetResponse(db: Database.TxOrDb, sessionID: SessionID, messageID: MessageID) {
+  const response = SessionAstraResponseTable
+  const match = and(eq(response.session_id, sessionID), eq(response.message_id, messageID))
+  const row = db.select({ output: response.output }).from(response).where(match).get()
+  if (row) db.update(response).set({ output: row.output.filter((item) => item.type === "reasoning_deadline") }).where(match).run()
+}
+
 export default [
   SyncEvent.project(Session.Event.Created, (db, data) => {
     if (data.info.id !== data.sessionID) throw new SyncEvent.ReplayValidationError("Created session ID does not match aggregate")
@@ -155,11 +163,7 @@ export default [
   SyncEvent.project(MessageV2.Event.Removed, (db, data) => {
     MessageV2.Event.Removed.schema.parse(data)
     assertMessageOwner(db, data.sessionID, data.messageID)
-    // Forget the deleted response without granting a fresh clock to a resumed turn.
-    const response = SessionAstraResponseTable
-    const match = and(eq(response.session_id, data.sessionID), eq(response.message_id, data.messageID))
-    const row = db.select({ output: response.output }).from(response).where(match).get()
-    if (row) db.update(response).set({ output: row.output.filter((item) => item.type === "reasoning_deadline") }).where(match).run()
+    forgetResponse(db, data.sessionID, data.messageID)
     db.delete(MessageTable)
       .where(and(eq(MessageTable.id, data.messageID), eq(MessageTable.session_id, data.sessionID)))
       .run()
@@ -168,9 +172,11 @@ export default [
   SyncEvent.project(MessageV2.Event.PartRemoved, (db, data) => {
     MessageV2.Event.PartRemoved.schema.parse(data)
     assertPartOwner(db, data.sessionID, data.messageID, data.partID)
-    db.delete(PartTable)
+    const removed = db.delete(PartTable)
       .where(and(eq(PartTable.id, data.partID), eq(PartTable.session_id, data.sessionID)))
-      .run()
+      .returning({ data: PartTable.data }).get()
+    if (removed && ["text", "reasoning", "tool"].includes(removed.data.type))
+      forgetResponse(db, data.sessionID, data.messageID)
   }),
 
   SyncEvent.project(MessageV2.Event.PartUpdated, (db, data, source) => {

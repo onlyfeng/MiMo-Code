@@ -249,7 +249,7 @@ export function step(
           ? item.content.flatMap((part) => isRecord(part) && part.type === "output_text" ? [part.text] : [])
           : []).join("")
         const text = msg.parts.flatMap((part) => part.type === "text" ? [part.text] : []).join("")
-        replay.push({ message_id: msg.info.id, output, edited: !row || raw !== text || original.get(msg.info.id) !== digest(msg) })
+        replay.push({ message_id: msg.info.id, output, edited: output.every(isDeadline) || raw !== text || original.get(msg.info.id) !== digest(msg) })
         const anchor: MessageV2.TextPart = {
           type: "text", text: "[Hosted response]", synthetic: true, id: PartID.ascending(),
           sessionID, messageID: msg.info.id, metadata: { openai: { itemId: msg.info.id } },
