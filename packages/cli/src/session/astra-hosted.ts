@@ -113,6 +113,11 @@ export function step(
   let switchedBefore = history.at(0)?.switched ??
     (parent?.role === "user" && parent.source !== "hook" ? rows.at(0)?.switched : undefined)
   const anchors = new Set(history.map((row) => row.message_id))
+  // A plugin may rewrite or remove a message before dispatch. The raw response
+  // is valid only while the corresponding projection is still unchanged.
+  const digest = (msg: MessageV2.WithParts) => createHash("sha256").update(JSON.stringify(msg)).digest("hex")
+  const original = new Map(messages.filter((msg) => anchors.has(msg.info.id)).map((msg) => [msg.info.id, digest(msg)]))
+  let replay = history
   let deadline = rows.flatMap((row) => row.output).findLast(isDeadline)
   const cutoff = () => typeof deadline?.deadline === "string" ? Date.parse(deadline.deadline) : undefined
   const timing = history.flatMap((row) => row.output.filter(isTiming))
@@ -144,7 +149,7 @@ export function step(
         const limit = cutoff()
         if (limit != null && Date.now() >= limit) fail(expired)
         if (!Array.isArray(body.input) || !body.input.every(isRecord)) fail("Unexpected Responses input")
-        switched = restore(body.input, history, nativeSearch, deadline, switchedBefore)
+        switched = restore(body.input, replay, nativeSearch, deadline, switchedBefore)
         const tools = Array.isArray(body.tools) ? body.tools.filter((item) => isRecord(item) && item.type !== "clock") : []
         const options = isRecord(body.reasoning) ? body.reasoning : {}
         delete options.effort
@@ -159,8 +164,15 @@ export function step(
       }
       const capture = (frame: unknown) => {
         if (!isRecord(frame)) return
-        if (frame.type === "response.output_item.done" && isRecord(frame.item) && typeof frame.output_index === "number")
+        if (frame.type === "response.output_item.done" && isRecord(frame.item) && typeof frame.output_index === "number") {
           done.set(frame.output_index, frame.item)
+          const item = frame.item
+          if (!defer && !deadline && route && isDeadline(item) && item.id &&
+            typeof item.deadline === "string" && Number.isFinite(Date.parse(item.deadline))) {
+            // Only the cutoff is committed early. Never expose unfinished calls or losing candidates.
+            persist({ ...owner, message_id: messageID, route, switched, output: [item], expired: false })
+          }
+        }
         if (frame.type !== "response.completed" && frame.type !== "response.incomplete") return
         const response = frame.response
         if (!route || !isRecord(response)) fail("Astra hosted Persistent did not receive a valid Responses stream.")
@@ -187,16 +199,21 @@ export function step(
     draw,
     anchors,
     // Request-local only. Even a clock-only step needs a position in the SDK projection.
-    project: (input: MessageV2.WithParts[]) => input.map((msg): MessageV2.WithParts => {
-      if (msg.info.role !== "assistant" || !anchors.has(msg.info.id)) return msg
-      const anchor: MessageV2.TextPart = {
-        type: "text", text: "[Hosted response]", synthetic: true, id: PartID.ascending(),
-        sessionID, messageID: msg.info.id, metadata: { openai: { itemId: msg.info.id } },
-      }
-      if (msg.info.error && !MessageV2.AbortedError.isInstance(msg.info.error))
-        return { info: { ...msg.info, error: undefined }, parts: [anchor] }
-      return { ...msg, parts: [anchor, ...msg.parts] }
-    }),
+    project(input: MessageV2.WithParts[]) {
+      const unchanged = new Set(input.filter((msg) => anchors.has(msg.info.id) && original.get(msg.info.id) === digest(msg))
+        .map((msg) => msg.info.id))
+      replay = history.filter((row) => unchanged.has(row.message_id))
+      return input.map((msg): MessageV2.WithParts => {
+        if (msg.info.role !== "assistant" || !unchanged.has(msg.info.id)) return msg
+        const anchor: MessageV2.TextPart = {
+          type: "text", text: "[Hosted response]", synthetic: true, id: PartID.ascending(),
+          sessionID, messageID: msg.info.id, metadata: { openai: { itemId: msg.info.id } },
+        }
+        if (msg.info.error && !MessageV2.AbortedError.isInstance(msg.info.error))
+          return { info: { ...msg.info, error: undefined }, parts: [anchor] }
+        return { ...msg, parts: [anchor, ...msg.parts] }
+      })
+    },
     cutoff: limit,
     expired: rows.some((row) => row.expired) || (limit != null && limit <= Date.now()),
     markExpired: () => Database.use((db) => db.update(Response).set({ expired: true })

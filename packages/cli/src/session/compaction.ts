@@ -962,7 +962,9 @@ export const layer: Layer.Layer<
                 },
               } satisfies MessageV2.TextPart,
             ],
-          })
+          }).pipe(Effect.catch((error) =>
+            bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: error.toObject() }).pipe(Effect.as(false)),
+          ))
           if (created) {
             continuationMessageID = continueMsg.id
             input.onUserCommitted?.(continueMsg)
@@ -1081,7 +1083,9 @@ export const layer: Layer.Layer<
         expectedUserID: input.expectedUserID,
         message: next.message,
         parts: [next.part],
-      })
+      }).pipe(Effect.catch((error) =>
+        bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: error.toObject() }).pipe(Effect.as(false)),
+      ))
       if (!created) return false
       input.onCreated?.(next.message.id)
       input.onUserCommitted?.(next.message)

@@ -5215,12 +5215,16 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 recovery.currentUserID = user.id
               }
             : undefined
-        const commitContinuation = (input: Parameters<typeof sessions.commitUserMessageIfLatest>[0]) =>
+        const commitContinuation = (input: Parameters<typeof sessions.commitUserMessageIfLatest>[0], assistant?: MessageV2.Assistant) =>
           sessions.commitUserMessageIfLatest({
             ...input,
             hideUnconsumedQueue: Boolean(recovery),
             continueAstraBudgetFrom: input.expectedUserID,
           }).pipe(
+            Effect.catch((error) => (assistant
+              ? writeModelError({ assistant, reason: error.data.message })
+              : bus.publish(Session.Event.Error, { sessionID, error: error.toObject() })
+            ).pipe(Effect.as(false))),
             Effect.map((created) => {
               if (created) recoveryCommitted(input.expectedUserID)?.(input.message)
               return created
@@ -5312,7 +5316,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 ].join("\n"),
               } satisfies MessageV2.TextPart,
             ],
-          })
+          }, input.assistant)
           if (!created) return false
           outputLengthContinuations++
           yield* slog.info("auto-continuing output length", { attempt: outputLengthContinuations })

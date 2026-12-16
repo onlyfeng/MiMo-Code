@@ -1,6 +1,9 @@
 import { expect } from "bun:test"
-import { Effect, Fiber, Layer } from "effect"
+import path from "node:path"
+import { pathToFileURL } from "node:url"
+import { Effect, Fiber, Layer, Schedule } from "effect"
 import z from "zod"
+import { Bus } from "../../src/bus"
 import { AppLayer } from "../../src/effect/app-runtime"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { Provider } from "../../src/provider"
@@ -282,6 +285,91 @@ it.live("hosted Astra switches before the actual prompt on the last allowed step
     expect(JSON.stringify(input[input.findIndex((item) => item.type === "configuration_update") + 1])).toContain("Check the project.")
   }), { config: (url) => ({ ...config(url), agent: { build: { steps: 1 } } }) }),
 )
+
+it.live("hosted continuation rollback reports a transfer failure and preserves the previous parent", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const bus = yield* Bus.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Transfer failure" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const errors: string[] = []
+    const off = yield* bus.subscribeCallback(Session.Event.Error, (event) => {
+      if (event.properties.sessionID === sessionID) errors.push(JSON.stringify(event.properties.error))
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(off))
+    Database.use((db) => db.run(sql`CREATE TEMP TRIGGER reject_transfer BEFORE UPDATE OF user_id ON session_astra_response
+      WHEN new.user_id <> old.user_id
+      BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`))
+    yield* Effect.addFinalizer(() => Effect.sync(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_transfer`))))
+    yield* llm.push(response([deadline(), message("Part one.")], { length: true }))
+    yield* llm.error(400, { error: { message: "Unexpected dispatch", type: "invalid_request_error" } })
+    const stopped = yield* prompt.prompt({ ...base, sessionID }).pipe(Effect.timeout("10 seconds"))
+    expect(stopped.info).toMatchObject({ error: { name: "ModelError" } })
+    const users = (yield* sessions.messages({ sessionID })).filter((msg) => msg.info.role === "user")
+    expect(users).toHaveLength(1)
+    expect(errors.join()).toContain("Could not save the continuation")
+    expect(Database.use((db) => db.select().from(Responses).where(eq(Responses.session_id, sessionID)).get())?.user_id).toBe(users[0].info.id)
+    expect(yield* llm.hits).toHaveLength(1)
+  }), { config }),
+)
+
+it.live("hosted Astra saves a deadline before a stream finishes without starting tools", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Incomplete stream" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const cutoff = deadline()
+    const item = response([cutoff, call("unconfirmed")])
+    if (item.type !== "sse") throw new Error("Expected SSE fixture")
+    yield* llm.push(raw({ responses: true, head: [...item.head, ...item.tail.slice(0, -1)], hang: true }))
+    const run = yield* prompt.prompt({ ...base, sessionID }).pipe(Effect.forkScoped)
+    const saved = yield* Effect.sync(() => Database.use((db) => db.select().from(Responses)
+      .where(eq(Responses.session_id, sessionID)).get())).pipe(
+        Effect.repeat({ until: (row) => !!row, schedule: Schedule.spaced("25 millis") }), Effect.timeout("10 seconds"),
+      )
+    expect(saved?.output).toEqual([cutoff])
+    expect((yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).some((part) => part.type === "tool")).toBe(false)
+    yield* prompt.cancel(sessionID)
+    yield* Fiber.await(run)
+  }), { config }),
+)
+
+for (const remove of [false, true]) {
+  it.live(`hosted Astra honors plugin transforms of assistant history (remove=${remove})`, () =>
+    provideTmpdirServer(Effect.fnUntraced(function* ({ dir, llm }) {
+      const plugin = path.join(dir, "edit-history.mjs")
+      yield* Effect.tryPromise(() => Bun.write(plugin, `
+        export default async () => ({
+          "experimental.chat.messages.transform": async (_, { messages }) => {
+            for (const msg of messages) {
+              const text = msg.parts.find(p => p.type === "text" && p.text === "Original text.")
+              if (!text) continue
+              if (${remove}) messages.splice(messages.indexOf(msg), 1)
+              else text.text = "Edited text."
+            }
+          },
+        })
+      `))
+      yield* Effect.tryPromise(() => Bun.write(path.join(dir, "mimocode.json"), JSON.stringify({
+        ...config(llm.url), plugin: [pathToFileURL(plugin).href],
+      })))
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const sessionID = (yield* sessions.create({ title: "Edited history" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      const cutoff = deadline()
+      yield* llm.push(response([cutoff, message("Original text.")], { length: true }), response([message("Done.")]))
+      const result = yield* prompt.prompt({ ...base, sessionID })
+      expect(result.info).toMatchObject({ finish: "stop" })
+      const next = wire((yield* llm.hits)[1].body, false)
+      expect(next).toContainEqual(cutoff)
+      expect(JSON.stringify(next)).not.toContain("Original text.")
+      expect(JSON.stringify(next).includes("Edited text.")).toBe(!remove)
+    })),
+  )
+}
 
 it.live("hosted Astra is unavailable to actors and web helpers", () =>
   provideTmpdirServer(Effect.fnUntraced(function* () {
