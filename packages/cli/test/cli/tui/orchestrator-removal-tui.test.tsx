@@ -392,6 +392,8 @@ describe("orchestrator removal TUI receipt (production paths)", () => {
       expect(h.http.posts.filter((post) => post.path === "/session")).toHaveLength(0)
     } finally {
       try {
+        // A rejected prompt would otherwise be stashed for the next app mount.
+        h.promptRef.current?.reset()
         h.app.renderer.destroy()
       } finally {
         h.restore()

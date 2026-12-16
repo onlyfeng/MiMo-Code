@@ -15,7 +15,7 @@ import * as Clock from "../../src/session/astra-clock"
 import { SessionCompaction } from "../../src/session/compaction"
 import { SessionModelSelection } from "../../src/session/model-selection"
 import { SessionPrompt } from "../../src/session/prompt"
-import { MessageID, SessionID } from "../../src/session/schema"
+import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { SessionPrefixSnapshotTable as Prefix } from "../../src/session/session.sql"
 import { SystemPrompt } from "../../src/session/system"
 import { Database, eq } from "../../src/storage"
@@ -295,6 +295,28 @@ it.live("Astra keeps the complete previous request prefix through tools and iden
     expect(JSON.stringify(three).match(/<persistent_mode>/g)).toHaveLength(1)
     expect(JSON.stringify(yield* sessions.messages({ sessionID }))).not.toContain("<current_time_reminder>")
   }), { config }),
+)
+
+it.live("an expired turn stops before dispatching a queued subtask", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Queued command" })).id
+    const id = MessageID.ascending()
+    yield* sessions.commitUserMessage({
+      id, sessionID, role: "user", agent: "build", time: { created: Date.now() },
+      model: { ...ref, variant: "persistent" },
+    }, [{
+      id: PartID.ascending(), messageID: id, sessionID, type: "subtask",
+      agent: "explore", command: "delegate", prompt: "Inspect the project.", description: "Inspect",
+    }])
+    yield* storage(() => Clock.advance(sessionID, id, undefined, Date.now() - 2000, 1000))
+    yield* llm.text("Unexpected subtask")
+    const stopped = yield* prompt.loop({ sessionID })
+    expect(stopped.info).toMatchObject({ error: { name: "ModelError", data: { message: Clock.expired } } })
+    expect((yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).some((p) => p.type === "tool")).toBe(false)
+    expect(yield* llm.hits).toHaveLength(0)
+  }), { config: (url) => limited(url, 1000) }),
 )
 
 it.live("a local time limit that expires in a plugin hook stops dispatch", () =>

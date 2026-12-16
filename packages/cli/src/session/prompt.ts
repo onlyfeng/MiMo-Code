@@ -6442,9 +6442,21 @@ End your turn by requesting a necessary clarification or by submitting the finis
           // that changed it fails closed here as well as at the HTTP boundary.
           if (resumeIdentity && prefixModelIdentity(model, sessionPrompt.harness) !== resumeIdentity)
             return yield* Effect.die(new Error("Actor model identity changed during recovery"))
-          const task = tasks.pop()
+          // Recovery and retried inbox claims can both own a previously saved clock.
+          if (step === 1 && resolvedAgentID === "main" && !session.parentID && lastUser.model.variant === "persistent") {
+            const saved = yield* Effect.try({
+              try: () => AstraHosted.savedClock(sessionID, lastUser.id),
+              catch: (cause) => cause,
+            }).pipe(Effect.orElseSucceed(() => ({ mode: "unreadable" as const, cutoff: 0 })))
+            savedClock = saved.mode
+            astraExpiresAt = saved.cutoff
+          }
+          const expired = astraExpiresAt != null && Date.now() >= astraExpiresAt
+          if (expired) skipOverflowCheck = true
 
-          if (task?.type === "subtask") {
+          // Expired tasks fall through to the parent turn's existing error handling.
+          const task = tasks.pop()
+          if (task?.type === "subtask" && !expired) {
             yield* handleSubtask({
               task, model, lastUser, sessionID, session, msgs,
               onDelivery: (messageID) => recordDelivery(messageID, msgs),
@@ -6511,16 +6523,6 @@ End your turn by requesting a necessary clarification or by submitting the finis
             }
           }
 
-          // Recovery and retried inbox claims can both own a previously saved clock.
-          if (step === 1 && resolvedAgentID === "main" && !session.parentID && lastUser.model.variant === "persistent") {
-            const saved = yield* Effect.try({
-              try: () => AstraHosted.savedClock(sessionID, lastUser.id),
-              catch: (cause) => cause,
-            }).pipe(Effect.orElseSucceed(() => ({ mode: "unreadable" as const, cutoff: 0 })))
-            savedClock = saved.mode
-            astraExpiresAt = saved.cutoff
-          }
-          if (astraExpiresAt != null && Date.now() >= astraExpiresAt) skipOverflowCheck = true
           // Fire background checkpoint writers for any newly-crossed thresholds
           // based on the latest completed assistant message's tokens. These
           // thresholds only keep the checkpoint fresh; `overflowCheck` below is
