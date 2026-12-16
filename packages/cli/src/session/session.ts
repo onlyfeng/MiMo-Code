@@ -775,6 +775,29 @@ export interface Interface {
   readonly lastMainMessageID: (sessionID: SessionID) => Effect.Effect<MessageID | undefined>
 }
 
+function transferAstraBudget(tx: Database.TxOrDb, sessionID: SessionID, from: MessageID, to: MessageID) {
+  for (const table of [SessionAstraBudgetTable, SessionAstraResponseTable]) {
+    tx.update(table)
+      .set({ user_id: to })
+      .where(and(eq(table.session_id, sessionID), eq(table.user_id, from)))
+      .run()
+  }
+}
+
+// Steering superseded a committed hook. Move its budget back to the live
+// turn before deleting the hook can cascade to either clock's storage.
+export function discardContinuation(sessionID: SessionID, messageID: MessageID, previous: MessageID) {
+  return Effect.try({
+    try: () => Database.transaction((tx) => {
+      transferAstraBudget(tx, sessionID, messageID, previous)
+      SyncEvent.run(MessageV2.Event.Removed, { sessionID, messageID })
+    }, { behavior: "immediate" }),
+    catch: (cause) => new MessageV2.ModelError({
+      message: "Could not discard the continuation. Check local storage before retrying.",
+    }, { cause }),
+  })
+}
+
 export class Service extends Context.Service<Service, Interface>()("@opencode/Session") {}
 
 type Patch = Omit<z.infer<typeof Event.Updated.schema>["info"], "title" | "titleSource" | "titleRevision">
@@ -1384,12 +1407,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
               (parsed.message.agentID ?? "main") === "main" &&
               parsed.message.model.variant === "persistent"
             ) {
-              for (const table of [SessionAstraBudgetTable, SessionAstraResponseTable]) {
-                tx.update(table)
-                  .set({ user_id: parsed.message.id })
-                  .where(and(eq(table.session_id, parsed.message.sessionID), eq(table.user_id, input.continueAstraBudgetFrom)))
-                  .run()
-              }
+              transferAstraBudget(tx, parsed.message.sessionID, input.continueAstraBudgetFrom, parsed.message.id)
             }
             return true
           },

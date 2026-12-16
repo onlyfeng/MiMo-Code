@@ -198,7 +198,11 @@ export function step(
       }
       return { request, capture, complete: () => !!pending, exceeded: () => !!pending?.expired }
     }
-    return { attempt, commit: () => { if (pending) persist(pending) } }
+    function commit() {
+      if (pending) persist(pending)
+      return cutoff()
+    }
+    return { attempt, commit }
   }
   const limit = cutoff()
   return {

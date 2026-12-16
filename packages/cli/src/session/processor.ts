@@ -137,7 +137,8 @@ export type ProposedToolCall = {
  * execute the tool calls via the execute-bearing tools.
  */
 export type ReplayInput = {
-  commitHosted?: () => void
+  commitHosted?: () => number | undefined
+  astraExpiresAt?: number
   reasoning?: string
   reasoningMetadata?: Record<string, any>
   text?: string
@@ -1400,12 +1401,12 @@ export const layer: Layer.Layer<
 
         return yield* Effect.gen(function* () {
           yield* Effect.gen(function* () {
-            if (input.commitHosted) yield* Effect.try({
+            const expiresAt = input.commitHosted ? yield* Effect.try({
               try: input.commitHosted,
               catch: (cause) => new MessageV2.ModelError({
                 message: "Could not save the Astra hosted response. No tools were started.",
               }, { cause }),
-            })
+            }) : input.astraExpiresAt
             ctx.currentText = undefined
             ctx.reasoningMap = {}
 
@@ -1467,6 +1468,10 @@ export const layer: Layer.Layer<
 
             for (const call of input.toolCalls) {
               if (ctx.needsOverflowHandling || ctx.blocked) break
+              if (expiresAt != null && Date.now() >= expiresAt)
+                return yield* Effect.fail(new MessageV2.ModelError({
+                  message: input.commitHosted ? AstraHosted.expired : AstraClock.expired,
+                }))
               yield* handleEvent({
                 type: "tool-input-start",
                 id: call.toolCallId,

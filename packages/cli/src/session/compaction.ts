@@ -896,7 +896,6 @@ export const layer: Layer.Layer<
 
       const arrival = outcome === "continue" && input.auto ? yield* arrivedRequests() : undefined
       if (arrival && !arrival.driving) {
-        let continuationMessageID: MessageID | undefined
         const info = yield* provider.getProvider(userMessage.model.providerID)
         if (
           (yield* plugin.trigger(
@@ -966,15 +965,19 @@ export const layer: Layer.Layer<
             bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: error.toObject() }).pipe(Effect.as(false)),
           ))
           if (created) {
-            continuationMessageID = continueMsg.id
             input.onUserCommitted?.(continueMsg)
+            // Close the check/insert race after any in-flight admission settles.
+            // A request arriving later commits after this hook and naturally wins.
+            if ((yield* arrivedRequests()).driving) {
+              if (persistent) {
+                const discarded = yield* Session.discardContinuation(input.sessionID, continueMsg.id, requestUser.info.id).pipe(
+                  Effect.tapError((error) => bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: error.toObject() })),
+                  Effect.isSuccess,
+                )
+                if (!discarded) return "stop"
+              } else yield* session.removeMessage({ sessionID: input.sessionID, messageID: continueMsg.id })
+            }
           }
-        }
-
-        // Close the check/insert race after any in-flight admission settles.
-        // A request arriving later commits after this hook and naturally wins.
-        if (continuationMessageID && (yield* arrivedRequests()).driving) {
-          yield* session.removeMessage({ sessionID: input.sessionID, messageID: continuationMessageID })
         }
       }
 

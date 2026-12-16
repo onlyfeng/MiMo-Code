@@ -12,7 +12,7 @@ import { Session } from "../../src/session"
 import { SessionCompaction } from "../../src/session/compaction"
 import { SessionModelSelection } from "../../src/session/model-selection"
 import { SessionPrompt } from "../../src/session/prompt"
-import { SessionID } from "../../src/session/schema"
+import { MessageID, SessionID } from "../../src/session/schema"
 import { SessionAstraResponseTable as Responses } from "../../src/session/session.sql"
 import { Database, eq, sql } from "../../src/storage"
 import { prepareWebModel } from "../../src/tool/web-model"
@@ -319,6 +319,41 @@ it.live("hosted continuation rollback reports a transfer failure and preserves t
     expect(errors.join()).toContain("Could not save the continuation")
     expect((yield* journal(sessionID))[0]?.user_id).toBe(users[0].info.id)
     expect(yield* llm.hits).toHaveLength(1)
+  }), { config }),
+)
+
+it.live("steering just after compaction commits preserves the hosted deadline", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const compaction = yield* SessionCompaction.Service
+    const sessionID = (yield* sessions.create({ title: "Steer after summary" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const cutoff = deadline()
+    yield* llm.push(response([cutoff, call("once")]))
+    yield* llm.error(400, { error: { message: "Invalid parameter", type: "invalid_request_error" } })
+    yield* prompt.prompt({ ...base, sessionID })
+    const parentID = yield* compaction.create({ sessionID, agent: "build", model: ref, auto: true })
+    const messages = yield* sessions.messages({ sessionID })
+    const user = messages[0].info
+    if (user.role !== "user") throw new Error("Missing original request")
+    const steer = { ...user, id: MessageID.ascending(), source: "user" as const }
+    let continuation: MessageID | undefined
+    yield* llm.text("Summary of work")
+    expect(yield* compaction.process({
+      sessionID, parentID, messages, auto: true,
+      onUserCommitted: (msg) => { continuation = msg.id },
+      waitForPendingExternalRequest: () => Effect.gen(function* () {
+        if (!continuation) return
+        expect((yield* journal(sessionID))[0]?.user_id).toBe(continuation)
+        yield* sessions.commitUserMessage({ ...steer, time: { created: Date.now() } }, [])
+      }).pipe(Effect.orDie),
+    })).toBe("continue")
+    expect(continuation).toBeDefined()
+    const current = yield* sessions.messages({ sessionID })
+    expect(current.some((msg) => msg.info.id === continuation)).toBe(false)
+    expect(current.at(-1)?.info.id).toBe(steer.id)
+    expect((yield* journal(sessionID))[0]).toMatchObject({ user_id: user.id, output: [cutoff, call("once")] })
   }), { config }),
 )
 

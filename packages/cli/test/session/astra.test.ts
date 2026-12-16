@@ -326,6 +326,32 @@ it.live("a local time limit that expires in a plugin hook stops dispatch", () =>
   })),
 )
 
+it.live("MaxMode never starts proposed tools when the local deadline passes during judging", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Slow judge" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const gate = Promise.withResolvers<void>()
+    yield* Effect.addFinalizer(() => Effect.sync(() => gate.resolve()))
+    yield* llm.tool("clock_curr_time", {})
+    yield* llm.tool("clock_curr_time", {})
+    yield* llm.hold("0", gate.promise)
+    const run = yield* prompt.prompt({
+      sessionID, agent: "max", model: ref, variant: "persistent",
+      parts: [{ type: "text", text: "Check the time." }],
+    }).pipe(Effect.forkScoped)
+    yield* llm.wait(3).pipe(Effect.timeout("8 seconds"))
+    const cutoff = Date.parse(deadlineOf((yield* llm.hits)[0].body))
+    yield* Effect.sleep(Math.max(0, cutoff - Date.now() + 10))
+    gate.resolve()
+    const stopped = yield* Fiber.join(run)
+    expect(stopped.info).toMatchObject({ error: { name: "ModelError", data: { message: Clock.expired } } })
+    expect((yield* sessions.messages({ sessionID })).flatMap((m) => m.parts).some((p) => p.type === "tool")).toBe(false)
+    expect(yield* llm.hits).toHaveLength(3)
+  }), { config: (url) => ({ ...limited(url, 2000), experimental: { maxMode: { candidates: 2 } } }) }),
+)
+
 it.live("a local time limit clamps sleep, stops dispatch and allows an independent new turn", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
     const sessions = yield* Session.Service
