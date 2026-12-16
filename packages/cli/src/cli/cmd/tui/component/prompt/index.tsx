@@ -159,7 +159,7 @@ export function Prompt(props: PromptProps) {
       return {
         agent: agent.name,
         model,
-        variant: local.model.variant.current(),
+        variant: local.model.variant.forRequest(),
         workspace: props.sessionID ? session?.workspaceID : props.workspaceID,
       }
     },
@@ -702,9 +702,13 @@ export function Prompt(props: PromptProps) {
   createEffect(() => {
     const sessionID = props.sessionID
     const msg = lastUserMessage()
+    if (!sessionID || !msg || (msg.model?.variant === "persistent" && !kv.ready)) return
+    // Only copied history gets the fork's initial choice. Its first new turn owns the variant thereafter.
+    const key = `side_chat:${sessionID}`
+    const side: (UserMessage["model"] & { created: number }) | undefined = kv.get(key)
+    if (side && msg.time.created > side.created) kv.delete(key)
 
     if (sessionID !== syncedSessionID) {
-      if (!sessionID || !msg) return
       syncedSessionID = sessionID
 
       // Only set agent if it's a primary agent (not a subagent)
@@ -714,7 +718,10 @@ export function Prompt(props: PromptProps) {
         if (!args.agent) local.agent.set(msg.agent)
         if (msg.model) {
           local.model.set(msg.model)
-          local.model.variant.resume(msg.model)
+          if (side && msg.time.created <= side.created && msg.model.variant === "persistent" &&
+            side.modelID === msg.model.modelID && side.providerID === msg.model.providerID)
+            local.model.variant.resume(side, sessionID)
+          else local.model.variant.resume(msg.model, sessionID)
         }
       }
     }
@@ -1227,6 +1234,44 @@ export function Prompt(props: PromptProps) {
       return false
     }
 
+    // Expand pasted text inline before submitting. Extmark offsets are
+    // display-width based while plainText is UTF-16, so expandPlaceholders
+    // bridges the two coordinate systems (otherwise CJK content desyncs them).
+    const marks = input.extmarks
+      .getAllForTypeId(promptPartTypeId)
+      .flatMap((extmark: { id: number; start: number; end: number }) => {
+        const partIndex = store.extmarkToPartIndex.get(extmark.id)
+        if (partIndex === undefined) return []
+        const part = store.prompt.parts[partIndex]
+        if (part?.type !== "text" || !part.text) return []
+        return [{ start: extmark.start, end: extmark.end, text: part.text }]
+      })
+    const inputText = expandPlaceholders(store.prompt.input, marks)
+
+    // Filter out text parts (pasted content) since they're now expanded inline
+    const nonTextParts = store.prompt.parts.filter((part) => part.type !== "text")
+
+    // Capture mode before it gets reset
+    const currentMode = store.mode
+    const variant = local.model.variant.forRequest()
+
+    const clientSlash = inputText.startsWith("/")
+      ? command.slashes().find((s) => s.display === inputText.trim())
+      : undefined
+    const serverSlash = resolvePromptCommand(inputText, sync.data.command, t, pickedSkill)
+
+    const configured = serverSlash && sync.data.command.find((cmd) => cmd.name === serverSlash.command)
+    const commandAgent = configured?.agent ? sync.data.agent.find((a) => a.name === configured.agent) : undefined
+    const subtask = configured?.subtask ?? (commandAgent ?? agent).mode === "subagent"
+    const parentOverride = !subtask && (configured?.model ?? commandAgent?.model)
+    if (
+      store.mode !== "shell" && !clientSlash && !parentOverride && serverSlash?.command !== "rebuild" &&
+      !inputText.startsWith("/btw ") && local.model.variant.selected() === "persistent" && !variant
+    ) {
+      toast.show({ message: "Persistent is unavailable for this model. Choose a current variant in /variants.", variant: "error" })
+      return false
+    }
+
     submitLock = true
     try {
 
@@ -1249,32 +1294,6 @@ export function Prompt(props: PromptProps) {
     }
 
     const messageID = MessageID.ascending()
-
-    // Expand pasted text inline before submitting. Extmark offsets are
-    // display-width based while plainText is UTF-16, so expandPlaceholders
-    // bridges the two coordinate systems (otherwise CJK content desyncs them).
-    const marks = input.extmarks
-      .getAllForTypeId(promptPartTypeId)
-      .flatMap((extmark: { id: number; start: number; end: number }) => {
-        const partIndex = store.extmarkToPartIndex.get(extmark.id)
-        if (partIndex === undefined) return []
-        const part = store.prompt.parts[partIndex]
-        if (part?.type !== "text" || !part.text) return []
-        return [{ start: extmark.start, end: extmark.end, text: part.text }]
-      })
-    const inputText = expandPlaceholders(store.prompt.input, marks)
-
-    // Filter out text parts (pasted content) since they're now expanded inline
-    const nonTextParts = store.prompt.parts.filter((part) => part.type !== "text")
-
-    // Capture mode before it gets reset
-    const currentMode = store.mode
-    const variant = local.model.variant.current()
-
-    const clientSlash = inputText.startsWith("/")
-      ? command.slashes().find((s) => s.display === inputText.trim())
-      : undefined
-    const serverSlash = resolvePromptCommand(inputText, sync.data.command, t, pickedSkill)
 
     if (store.mode === "shell") {
       void sdk.client.session.shell({

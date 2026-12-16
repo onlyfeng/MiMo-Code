@@ -1020,7 +1020,12 @@ function mapProviderOptions(
   })
 }
 
-export function message(msgs: ModelMessage[], model: Provider.Model, options: Record<string, unknown>) {
+export function message(
+  msgs: ModelMessage[],
+  model: Provider.Model,
+  options: Record<string, unknown>,
+  hostedAnchors?: ReadonlySet<string>,
+) {
   // Guard against genuinely-invalid content (object/undefined/null) that would
   // blow up downstream .map() calls. Strings are valid and left untouched.
   msgs = normalizeContentArray(msgs)
@@ -1069,6 +1074,8 @@ export function message(msgs: ModelMessage[], model: Provider.Model, options: Re
     msgs = mapProviderOptions(msgs, (opts, partType) => {
       if (partType === "reasoning") return opts
       if (!opts?.[key] || !("itemId" in opts[key])) return opts
+      // Hosted replay replaces these request-local positions with the original response before fetch.
+      if (partType === "text" && hostedAnchors?.has(opts[key].itemId)) return opts
       const metadata = { ...opts[key] }
       delete metadata.itemId
       return { ...opts, [key]: metadata }
@@ -1349,24 +1356,26 @@ const EFFORT_LEVELS = new Set(["none", "minimal", "low", "medium", "high", "xhig
 export function configuredVariants(
   model: Provider.Model,
   config: Record<string, Record<string, any>> | undefined,
+  pluginClock = false,
 ): Record<string, Record<string, any>> {
   const merged: Record<string, Record<string, any>> = mergeDeep(variants(model), config ?? {})
   const out: Record<string, Record<string, any>> = {}
   for (const [key, value] of Object.entries(merged)) {
     if (value.disabled) continue
     const { disabled: _, ...params } = value
-    if (params.astraClock != null) {
-      if (
-        key === "persistent" &&
-        params.astraClock === "local" &&
-        Astra.matches(model.api) &&
-        model.capabilities.reasoning &&
-        model.capabilities.toolcall
-      ) {
-        out[key] = { ...responsesEffort("disabled"), ...params, reasoningEffort: "disabled" }
-      }
+    if (Astra.reserved(model, key)) {
+      // The legacy plugin injects a disabled-only entry and wraps fetch. A
+      // disabled-only entry from JSON by itself cannot implement a clock.
+      if (pluginClock && params.astraClock == null && params.reasoningEffort === "disabled") params.astraClock = "plugin"
+      if (params.astraClock === "plugin" && !pluginClock) continue
+      const clock = Astra.resolve(model, params)
+      if (!clock) continue
+      out[key] = clock.mode === "hosted"
+        ? { reasoningSummary: "auto", include: ["reasoning.encrypted_content"], ...params }
+        : { ...responsesEffort("disabled"), ...params }
       continue
     }
+    if (params.astraClock != null || params.astraMaxDurationMs != null) continue
     const filled = Object.keys(params).length ? params : EFFORT_LEVELS.has(key) ? effortOptions(model, key) : undefined
     if (filled) out[key] = filled
   }

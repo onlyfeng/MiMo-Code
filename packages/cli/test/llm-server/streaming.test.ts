@@ -30,6 +30,7 @@ async function withUpstream<T>(
             options: { apiKey: "unused", baseURL: `http://127.0.0.1:${upstream.port}/v1` },
             models: {
               alias: { id: "gpt-6.3-astra", variants: { persistent: { astraClock: "local" } } },
+              hosted: { id: "gpt-6.3-astra", variants: { persistent: { astraClock: "hosted" } } },
             },
           },
           test: {
@@ -428,11 +429,11 @@ describe("what actually reaches the provider", () => {
     expect(body.error.message).toContain("high")
   })
 
-  test("a stateless caller cannot request Astra's session clock", async () => {
+  test.each(["alias", "hosted"])("a stateless caller cannot request Astra's session clock (%s)", async (alias) => {
     const res = await withUpstream(
       () => sse([frame({ content: "unused" })]),
       async ({ app, token }) => app.fetch(chatRequest(token, {
-        model: "relay/alias",
+        model: `relay/${alias}`,
         messages: [{ role: "user", content: "hi" }],
         reasoning_effort: "persistent",
       })),

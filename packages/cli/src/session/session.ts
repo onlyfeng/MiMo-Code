@@ -14,7 +14,7 @@ import { InstallationVersion } from "../installation/version"
 import { Database, NotFoundError, eq, and, gte, isNull, desc, like, inArray, lt, sql } from "../storage"
 import { SyncEvent } from "../sync"
 import type { SQL } from "../storage"
-import { PartTable, SessionTable, MessageTable, SessionAstraBudgetTable } from "./session.sql"
+import { PartTable, SessionTable, MessageTable, SessionAstraBudgetTable, SessionAstraResponseTable } from "./session.sql"
 import { InboxTable } from "../inbox/inbox.sql"
 import { monotonicFactory } from "ulid"
 import { ExecutionOwnership } from "./execution-ownership"
@@ -743,7 +743,7 @@ export interface Interface {
     expectedUserID: MessageID | undefined
     message: MessageV2.User
     parts: MessageV2.Part[]
-  }) => Effect.Effect<boolean>
+  }) => Effect.Effect<boolean, InstanceType<typeof MessageV2.ModelError>>
   readonly removeMessage: (input: { sessionID: SessionID; messageID: MessageID }) => Effect.Effect<MessageID>
   readonly removePart: (input: { sessionID: SessionID; messageID: MessageID; partID: PartID }) => Effect.Effect<PartID>
   readonly getPart: (input: {
@@ -773,6 +773,31 @@ export interface Interface {
     options?: { agentID?: string },
   ) => Effect.Effect<Option.Option<MessageV2.WithParts>>
   readonly lastMainMessageID: (sessionID: SessionID) => Effect.Effect<MessageID | undefined>
+}
+
+// Only a live steering claim carries the entire current turn. A hook may
+// already have moved its owner since the last model step.
+export function transferAstraBudget(tx: Database.TxOrDb, sessionID: SessionID, from: MessageID | undefined, to: MessageID) {
+  for (const table of [SessionAstraBudgetTable, SessionAstraResponseTable]) {
+    tx.update(table)
+      .set({ user_id: to })
+      .where(and(eq(table.session_id, sessionID), from ? eq(table.user_id, from) : undefined))
+      .run()
+  }
+}
+
+// Steering superseded a committed hook. Move its budget back to the live
+// turn before deleting the hook can cascade to either clock's storage.
+export function discardContinuation(sessionID: SessionID, messageID: MessageID, previous: MessageID) {
+  return Effect.try({
+    try: () => Database.transaction((tx) => {
+      transferAstraBudget(tx, sessionID, messageID, previous)
+      SyncEvent.run(MessageV2.Event.Removed, { sessionID, messageID })
+    }, { behavior: "immediate" }),
+    catch: (cause) => new MessageV2.ModelError({
+      message: "Could not discard the continuation. Check local storage before retrying.",
+    }, { cause }),
+  })
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Session") {}
@@ -1357,7 +1382,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       "Session.commitUserMessageIfLatest",
     )(function* (input) {
       const runApproval = yield* RunApproval.current
-      return yield* Effect.sync(() => {
+      const commit = () => {
         const parsed = parseUserMessage(input.message, input.parts)
         return Database.transaction(
           (tx) => {
@@ -1384,18 +1409,18 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
               (parsed.message.agentID ?? "main") === "main" &&
               parsed.message.model.variant === "persistent"
             ) {
-              tx.update(SessionAstraBudgetTable)
-                .set({ user_id: parsed.message.id })
-                .where(and(
-                  eq(SessionAstraBudgetTable.session_id, parsed.message.sessionID),
-                  eq(SessionAstraBudgetTable.user_id, input.continueAstraBudgetFrom),
-                ))
-                .run()
+              transferAstraBudget(tx, parsed.message.sessionID, input.continueAstraBudgetFrom, parsed.message.id)
             }
             return true
           },
           { behavior: "immediate" },
         )
+      }
+      return yield* Effect.try({
+        try: commit,
+        catch: (cause) => new MessageV2.ModelError({
+          message: "Could not save the continuation. Check local storage before retrying.",
+        }, { cause }),
       }).pipe(
         Effect.tap((committed) =>
           Effect.sync(() => {

@@ -2,12 +2,14 @@ import { afterEach, beforeEach, describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer } from "effect"
 import { Bus } from "../../src/bus"
 import { Session as SessionNs } from "../../src/session"
+import * as Clock from "../../src/session/astra-clock"
+import { savedBudget, storage } from "../fixture/astra-storage"
 import { MessageID, PartID } from "../../src/session/schema"
 import { MessageV2 } from "../../src/session/message-v2"
 import { SessionTable } from "../../src/session/session.sql"
 import { claimRunKey, InboxController, inboxControllerRef, liveClaimRuns, schedulerRef, type Receipt } from "../../src/inbox"
 import { InboxTable, InboxLaneStateTable, InboxSessionEpochTable } from "../../src/inbox/inbox.sql"
-import { Database, eq, and } from "../../src/storage"
+import { Database, eq, and, sql } from "../../src/storage"
 import { Instance } from "../../src/project/instance"
 import { provideTmpdirInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
@@ -513,14 +515,31 @@ describe("Inbox controller", () => {
         })
         const first = yield* tq.claimNext(lane, 5)
         expect(first?.receipts).toHaveLength(1)
+        const budget = yield* storage(() => Clock.advance(session.id, a.message.id, undefined, Date.now(), 60000))
+        const hook = { ...a.message, id: MessageID.ascending(), source: "hook" as const, model: { ...a.message.model, variant: "persistent" } }
+        expect(yield* sessions.commitUserMessageIfLatest({
+          message: hook, parts: [], expectedUserID: a.message.id, continueAstraBudgetFrom: a.message.id,
+        })).toBe(true)
         const b = userMessage(session.id, "second")
-        yield* tq.accept({
-          lane, message: b.message, parts: b.parts,
-          type: "prompt",
-        })
-        const extended = yield* tq.extendClaim(lane, 5)
+        const second = yield* tq.accept({ lane, message: b.message, parts: b.parts, type: "prompt" })
+        yield* Effect.acquireUseRelease(
+          storage(() => Database.use((db) => db.run(sql`CREATE TEMP TRIGGER reject_clock_claim BEFORE UPDATE ON session_astra_budget
+            BEGIN SELECT RAISE(ABORT, 'budget unavailable'); END`))),
+          () => Effect.gen(function* () {
+            const error = yield* tq.extendClaim({ ...lane, carryAstraBudget: true }, 5, undefined, 1).pipe(Effect.flip)
+            expect(error.name).toBe("ModelError")
+            expect(error.inputRevision).toBe(yield* tq.observeInput(lane, -1))
+            expect(error.receiptIDs).toEqual([second.id])
+            expect((yield* savedBudget(session.id))?.user_id).toBe(hook.id)
+            expect(yield* tq.listAccepted(lane)).toHaveLength(1)
+          }),
+          () => storage(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_clock_claim`))).pipe(Effect.orDie),
+        )
+        // A controller wake may start a new run after the original transfer rolls back.
+        const extended = yield* tq.claimNext(lane, 6)
         expect(extended?.receipts).toHaveLength(1)
         expect(extended?.receipts[0]?.inputMessageID).toBe(b.message.id)
+        expect(yield* savedBudget(session.id)).toMatchObject({ user_id: b.message.id, expires_at: budget.expiresAt })
       }),
     ),
   )

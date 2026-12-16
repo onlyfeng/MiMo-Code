@@ -4,6 +4,7 @@ import * as Session from "./session"
 import { SessionID, MessageID, PartID } from "./schema"
 import { Provider } from "../provider"
 import * as Astra from "../provider/astra"
+import * as AstraHosted from "./astra-hosted"
 import { MessageV2 } from "./message-v2"
 import z from "zod"
 import { Token } from "../util"
@@ -314,6 +315,7 @@ export interface Interface {
     messages: MessageV2.WithParts[]
     sessionID: SessionID
     auto: boolean
+    astraExpiresAt?: number
     overflow?: boolean
     agentID?: string
     /** A live full-context actor retains the tool and system profile it inherited. */
@@ -344,7 +346,7 @@ export interface Interface {
     onCreated?: (messageID: MessageID) => void
     /** Internal receipt; never inferred by scanning hook messages. */
     onUserCommitted?: (message: MessageV2.User) => void
-  }) => Effect.Effect<boolean>
+  }) => Effect.Effect<boolean, InstanceType<typeof FailedError>>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionCompaction") {}
@@ -440,6 +442,22 @@ export const layer: Layer.Layer<
         variant: sameModelAsRequest ? requestUser.info.model.variant : baseRef.variant,
       }
       const parentSession = yield* session.get(input.sessionID)
+      let astraExpiresAt = input.astraExpiresAt
+      // A recovered boundary precedes the first regular step of the new loop.
+      if (input.auto && astraExpiresAt == null && requestUser.info.model.variant === "persistent" &&
+        !parentSession.parentID && (input.agentID ?? "main") === "main") {
+        const saved = yield* Effect.try({
+          try: () => AstraHosted.savedClock(input.sessionID, requestUser.info.id),
+          catch: (cause) => cause,
+        }).pipe(Effect.orElseSucceed(() => undefined))
+        if (!saved || (saved.mode && saved.mode !== Astra.selection(parentModel, requestUser.info.model.variant)?.mode)) {
+          const error = new MessageV2.ModelError({ message: "Could not restore the Astra deadline before compaction." })
+          yield* bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: error.toObject() })
+          if (compactionPart) yield* session.removeMessage({ sessionID: input.sessionID, messageID: input.parentID })
+          return "stop" as const
+        }
+        astraExpiresAt = saved.cutoff
+      }
       const profileKey = SessionPrefixSnapshot.profileKey({
         providerID: parentModel.providerID,
         modelID: parentModel.id,
@@ -547,6 +565,7 @@ export const layer: Layer.Layer<
         agent: parentAgent,
         permission: parentSession.permission,
         sessionID: input.sessionID,
+        astraExpiresAt,
         tools: frozen?.tools ? SessionPrefixSnapshot.restoreTools(frozen.tools) : {},
         // compat keeps its active-only membership (DC-CONTEXT-001); the
         // `as const` is main's type narrowing and is adopted.
@@ -896,7 +915,13 @@ export const layer: Layer.Layer<
 
       const arrival = outcome === "continue" && input.auto ? yield* arrivedRequests() : undefined
       if (arrival && !arrival.driving) {
-        let continuationMessageID: MessageID | undefined
+        const continuationFailed = Effect.fnUntraced(function* (error: InstanceType<typeof MessageV2.ModelError>) {
+          processor.message.error = error.toObject()
+          processor.message.finish = "error"
+          yield* session.updateMessage(processor.message)
+          yield* bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: processor.message.error })
+          return false
+        })
         const info = yield* provider.getProvider(userMessage.model.providerID)
         if (
           (yield* plugin.trigger(
@@ -916,11 +941,11 @@ export const layer: Layer.Layer<
             { enabled: true },
           )).enabled
         ) {
-          // The boundary carries only provider/model IDs. Keep the local clock
+          // The boundary carries only provider/model IDs. Keep the selected clock
           // on the resumed main turn without enabling it on the summary call.
           const persistent =
             !parentSession.parentID && (input.agentID ?? "main") === "main" &&
-            sameModelAsRequest && Astra.local(parentModel, requestUser.info.model.variant)
+            sameModelAsRequest && Astra.selection(parentModel, requestUser.info.model.variant)
           const continueMsg: MessageV2.User = {
             id: MessageID.ascending(),
             role: "user",
@@ -962,17 +987,19 @@ export const layer: Layer.Layer<
                 },
               } satisfies MessageV2.TextPart,
             ],
-          })
+          }).pipe(Effect.catch(continuationFailed))
           if (created) {
-            continuationMessageID = continueMsg.id
             input.onUserCommitted?.(continueMsg)
+            // Close the check/insert race after any in-flight admission settles.
+            // A request arriving later commits after this hook and naturally wins.
+            if ((yield* arrivedRequests()).driving) {
+              if (persistent) {
+                yield* Session.discardContinuation(input.sessionID, continueMsg.id, requestUser.info.id).pipe(
+                  Effect.catch(continuationFailed),
+                )
+              } else yield* session.removeMessage({ sessionID: input.sessionID, messageID: continueMsg.id })
+            }
           }
-        }
-
-        // Close the check/insert race after any in-flight admission settles.
-        // A request arriving later commits after this hook and naturally wins.
-        if (continuationMessageID && (yield* arrivedRequests()).driving) {
-          yield* session.removeMessage({ sessionID: input.sessionID, messageID: continuationMessageID })
         }
       }
 
@@ -1077,11 +1104,18 @@ export const layer: Layer.Layer<
     ) {
       const next = boundary(input)
       const created = yield* session.commitUserMessageIfLatest({
-            hideUnconsumedQueue: input.onUserCommitted != null,
+        hideUnconsumedQueue: input.onUserCommitted != null,
         expectedUserID: input.expectedUserID,
         message: next.message,
         parts: [next.part],
-      })
+      }).pipe(
+        Effect.mapError(() => new FailedError({
+          sessionID: input.sessionID, message: "Could not save the compaction boundary. Check local storage before retrying.",
+        })),
+        Effect.tapError((error) => bus.publish(Session.Event.Error, {
+          sessionID: input.sessionID, error: new MessageV2.ModelError({ message: error.data.message }).toObject(),
+        })),
+      )
       if (!created) return false
       input.onCreated?.(next.message.id)
       input.onUserCommitted?.(next.message)

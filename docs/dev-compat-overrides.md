@@ -45,10 +45,13 @@ Retired identifier: DC-PROVIDER-001 moved to shared FC-053 on 2026-11-07 and is 
 ## DC-PROVIDER-002 — GPT-6.3 Astra on Responses providers
 
 The [Astra configuration guide](gpt-6.3-astra.md) covers model aliases, third-party
-gateways and the local clock. Match the API ID on `@ai-sdk/openai`. Keep the
+gateways and the local and hosted clocks. Match the API ID on `@ai-sdk/openai`. Keep the
 selected harness and custom Agent instructions. Supply the five ordinary efforts
 when catalog levels are absent and default to medium before user overrides.
 
+Validate the reserved Astra variant both in the catalog and before dispatch.
+Keep a disabled-only legacy entry only with the clock plugin's tools, hooks,
+custom transport and request marker. Reject stale selections before sending.
 Only `variants.persistent.astraClock = "local"` opts into local Persistent.
 The pinned SDK filters `disabled`, so the fetch adapter restores that effort
 inside the selected model call. Recheck this adapter when upgrading the SDK.
@@ -62,12 +65,23 @@ after retry handling. Preserve the gateway error and the user's variant.
 Recover the deadline from `session_astra_budget` only for the same interrupted
 main turn. Transfer its parent on committed internal continuations, including
 automatic compaction on the same model. Clear it on completion, explicit stop
-or exit from local Persistent. Keep clock ticks out of durable messages.
+or exit from local Persistent. The optional `astraMaxDurationMs` bounds renewal,
+sleep and retry waits. Reuse a bounded set of prompt-only clock readings while
+the request prefix is stable. Keep clock ticks out of durable messages.
+
+Only `astraClock = "hosted"` enables the experimental Responses deadline and
+hosted clock. Keep `store: false`, encrypted reasoning and ordered raw output.
+Replay `session_astra_response` only for the owning turn and route. Commit
+the winning MaxMode draw before executing tools. A deadline error preserves
+partial content and completed tool results without automatic renewal.
+Ordinary forks inherit the selection with independent timing. A side chat
+uses an available fixed effort without persisting a new default.
 Only add the built-in decision guidance when the request exposes `question`.
 Keep custom prompts intact and reserve `plan_exit` for plan approval.
 
 Verify wire behavior, question visibility, process restart and shared-SDK isolation in
-`test/session/astra.test.ts`, developer routing in `test/session/llm.test.ts`,
+`test/session/astra.test.ts` and `test/session/astra-hosted.test.ts`,
+developer routing in `test/session/llm.test.ts`,
 and proxy rejection in `test/llm-server/streaming.test.ts` under `packages/cli`.
 
 ## DC-BUILD-001 — local build version

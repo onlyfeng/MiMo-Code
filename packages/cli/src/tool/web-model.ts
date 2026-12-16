@@ -21,7 +21,7 @@ export const prepareWebModel = Effect.fn("WebModel.prepare")(function* (
 ) {
   const model = yield* provider.getModel(ProviderID.make(entry.providerID), ModelID.make(entry.modelID))
   const variant = entry.variant ? model.variants?.[entry.variant] : {}
-  if (!variant || !supports(model.api.npm) || Astra.local(model, entry.variant)) return undefined
+  if (!variant || !supports(model.api.npm) || Astra.reserved(model, entry.variant)) return undefined
   const info = yield* provider.getProvider(model.providerID)
   const language = yield* provider.getLanguage(model)
   const options = pipe(

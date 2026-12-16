@@ -80,6 +80,13 @@ export interface KeyedOutcome {
   revived?: boolean
 }
 
+type ClaimLane = Lane & { carryAstraBudget?: boolean }
+export type ClaimError = InstanceType<typeof MessageV2.ModelError> & { inputRevision?: number; receiptIDs?: string[] }
+type Claim = Effect.Effect<
+  { receipts: Receipt[]; claimFrontier: MessageID | undefined } | undefined,
+  ClaimError
+>
+
 export interface Interface {
   readonly accept: (
     input: AcceptInput,
@@ -88,10 +95,10 @@ export interface Interface {
   readonly getReceipt: (receiptId: string) => Effect.Effect<Receipt, ReceiptNotFound>
   readonly listAccepted: (lane: Lane) => Effect.Effect<Receipt[]>
   readonly claimNext: (
-    lane: Lane,
+    lane: ClaimLane,
     runId: number,
     expectedEpoch?: number,
-  ) => Effect.Effect<{ receipts: Receipt[]; claimFrontier: MessageID | undefined } | undefined>
+  ) => Claim
   readonly ack: (
     lane: Lane,
     claimFrontier: MessageID | undefined,
@@ -99,11 +106,11 @@ export interface Interface {
     expectedRunId?: number,
   ) => Effect.Effect<void>
   readonly extendClaim: (
-    lane: Lane,
+    lane: ClaimLane,
     runId: number,
     expectedEpoch?: number,
     limit?: number,
-  ) => Effect.Effect<{ receipts: Receipt[]; claimFrontier: MessageID | undefined } | undefined>
+  ) => Claim
   readonly observeInput: (
     lane: Lane,
     afterRevision: number,
@@ -164,6 +171,8 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
     const inputWaiters = new Map<string, Set<Deferred.Deferred<number>>>()
     const reconciled = new Set<SessionID>()
     const stopping = new Map<SessionID, number>()
+    // A wake may retry a rolled-back steer as a fresh claim on the same receipt.
+    const pendingSteer = new Map<SessionID, string>()
     const cancelInputs = (db: Database.TxOrDb, sessionID: SessionID, now: number) =>
       db.update(InboxTable).set({
         state: "cancelled",
@@ -551,11 +560,13 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
       return rows.map(toReceipt).sort((a, b) => compareUtf8Bytes(a.id, b.id))
     })
 
-    const claim = (lane: Lane, runId: number, expectedEpoch: number | undefined, requireOwner: boolean, limit = MAX_CLAIM_PER_STEP) =>
+    const claim = (lane: ClaimLane, runId: number, expectedEpoch: number | undefined, requireOwner: boolean, limit = MAX_CLAIM_PER_STEP) =>
       Effect.gen(function* () {
         if (limit === 0) return undefined
         const identity = yield* ExecutionOwnership.captureIdentity
-        const batch = yield* Effect.sync(() => Database.transaction((db) => {
+        let inputRevision: number | undefined
+        let receiptIDs: string[] | undefined
+        const commit = () => Database.transaction((db) => {
           ExecutionOwnership.assertOwnership(db, lane.sessionID, identity)
           if (stopping.has(lane.sessionID)) return undefined
           const epoch = db.select().from(InboxSessionEpochTable)
@@ -575,10 +586,11 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
             promptOnly,
           )).all()
           if (requireOwner && owned.length === 0) return undefined
-          const frontier = db.select().from(InboxLaneStateTable).where(and(
+          const laneState = db.select().from(InboxLaneStateTable).where(and(
             eq(InboxLaneStateTable.session_id, lane.sessionID),
             eq(InboxLaneStateTable.agent_id, lane.agentID),
-          )).get()?.consumed_frontier ?? undefined
+          )).get()
+          inputRevision = laneState?.input_revision ?? 0
           const eligible = db.select().from(InboxTable).where(and(
             eq(InboxTable.receiver_session_id, lane.sessionID),
             eq(InboxTable.receiver_actor_id, lane.agentID),
@@ -587,25 +599,32 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
             eq(InboxTable.epoch, epoch),
           )).orderBy(InboxTable.id).limit(limit).all().map(toReceipt)
           if (eligible.length === 0) return undefined
-          let claimFrontier = frontier
+          const ids = eligible.map((r) => r.id)
+          // A failed claim blocks the whole revision, including callers beyond the batch limit.
+          receiptIDs = eligible.length === limit ? acceptedInputs(lane) : ids
+          let claimFrontier = laneState?.consumed_frontier ?? undefined
           for (const row of owned) {
             claimFrontier = laterMessage(db, claimFrontier, row.claim_frontier ?? undefined)
           }
           for (const r of eligible) {
             claimFrontier = laterMessage(db, claimFrontier, r.inputMessageID)
           }
+          if (lane.agentID === "main" && lane.carryAstraBudget) pendingSteer.set(lane.sessionID, eligible[0].id)
           const rows = db.update(InboxTable).set({
             state: "claimed",
             run_id: runId,
             claim_frontier: claimFrontier ?? null,
             time_updated: Date.now(),
           }).where(and(
-            inArray(InboxTable.id, eligible.map((r) => r.id)),
+            inArray(InboxTable.id, ids),
             eq(InboxTable.state, "accepted"),
             promptOnly,
             eq(InboxTable.epoch, epoch),
           )).returning().all()
           if (rows.length === 0) return undefined
+          // A restart can resume the last claimed steer before the next model step.
+          if (lane.agentID === "main" && pendingSteer.get(lane.sessionID) === eligible[0].id)
+            Session.transferAstraBudget(db, lane.sessionID, undefined, eligible[eligible.length - 1].inputMessageID)
           // Registered inside the transaction so no reconciliation can run between the
           // commit and the registration; a rollback leaves an entry that settling removes.
           liveClaimRuns.add(claimRunKey(lane.sessionID, lane.agentID, runId))
@@ -616,8 +635,17 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
           }
         // Ownership is read before the claim writes; start with the write lock
         // so another process's commit makes this wait instead of fail.
-        }, { behavior: "immediate" }))
+        }, { behavior: "immediate" })
+        const batch = yield* Effect.try({
+          try: commit,
+          catch: (cause) => Object.assign(new MessageV2.ModelError({
+            message: "Could not claim the pending input. Check local storage before retrying.",
+          }, { cause }), { inputRevision, receiptIDs }),
+        }).pipe(Effect.tapError((error) =>
+          bus.publish(Session.Event.Error, { sessionID: lane.sessionID, error: error.toObject() }),
+        ))
         if (!batch) return undefined
+        if (lane.agentID === "main") pendingSteer.delete(lane.sessionID)
         // A running turn may take input another process wrote before any wake poll.
         yield* showInputs(lane.sessionID, batch.receipts.map((receipt) => receipt.inputMessageID)).pipe(Effect.catchCause((cause) =>
           Effect.sync(() => log.warn("inbox input announce failed", { sessionID: lane.sessionID, cause: Cause.pretty(cause) }))))
@@ -625,7 +653,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
         return batch
       })
 
-    const claimNext = Effect.fn("Inbox.claimNext")(function* (lane: Lane, runId: number, expectedEpoch?: number) {
+    const claimNext = Effect.fn("Inbox.claimNext")(function* (lane: ClaimLane, runId: number, expectedEpoch?: number) {
       return yield* claim(lane, runId, expectedEpoch, false)
     })
 
@@ -704,7 +732,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
       for (const row of rows) yield* publish(toReceipt(row))
     })
 
-    const extendClaim = Effect.fn("Inbox.extendClaim")(function* (lane: Lane, runId: number, expectedEpoch?: number, limit?: number) {
+    const extendClaim = Effect.fn("Inbox.extendClaim")(function* (lane: ClaimLane, runId: number, expectedEpoch?: number, limit?: number) {
       return yield* claim(lane, runId, expectedEpoch, true, limit)
     })
 
@@ -780,6 +808,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
         }, { behavior: "immediate" }),
       )
       for (const row of stopped.receipts) yield* publish(toReceipt(row))
+      pendingSteer.delete(sessionID)
       log.info("inbox abort", { sessionID, epoch: stopped.epoch })
       return stopped.epoch
     })

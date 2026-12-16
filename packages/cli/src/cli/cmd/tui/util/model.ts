@@ -3,10 +3,16 @@ import { contextWindow as overflowWindow } from "@/session/overflow"
 import { XIAOMI_CREDENTIAL_PROVIDER_IDS } from "@/provider/xiaomi-family"
 import { Locale, Token } from "@/util"
 import { compareMessageOrder } from "@/session/message-order"
+import { isAstra63 } from "@/provider/openai-responses"
 
 type Selection = {
   providerID: string
   modelID: string
+}
+
+export function sideChatVariant(model: Pick<Model, "api" | "variants"> | undefined) {
+  if (model?.api?.npm !== "@ai-sdk/openai" || !isAstra63(model.api.id)) return undefined
+  return ["medium", "low", "high", "xhigh", "max"].find((key) => model.variants?.[key]?.reasoningEffort === key)
 }
 
 export function index(list: Provider[] | undefined) {
@@ -38,7 +44,7 @@ export function displayMetadata(
 ) {
   return {
     alias: alias ?? name(list, input.providerID, input.modelID),
-    detail: `${input.providerID}/${input.modelID} · variant: ${input.variant ?? "none"}`,
+    detail: `${input.providerID}/${input.modelID} · variant: ${input.variant || "none"}`,
   }
 }
 

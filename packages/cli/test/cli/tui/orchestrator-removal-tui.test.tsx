@@ -143,7 +143,9 @@ function createFetch(input: { sessions?: Record<string, string[]>; includeOrches
     if (url.pathname === "/provider") return ok({ all: PROVIDERS, default: {}, connected: [], authenticated: [] })
     if (url.pathname === "/vcs") return ok({ branch: "main" })
     if (url.pathname === "/agent") return ok(agents)
-    if (url.pathname === "/command") return ok([])
+    if (url.pathname === "/skill") return ok([])
+    if (url.pathname === "/command")
+      return ok([{ name: "delegate", model: "test/model", subtask: true, template: "test", hints: [] }])
     if (url.pathname === "/experimental/workspace" || url.pathname === "/experimental/workspace/status") return ok([])
     if (url.pathname === "/session" && request.method === "POST") {
       const id = `ses_created_${Date.now()}`
@@ -370,6 +372,34 @@ describe("orchestrator removal TUI receipt (production paths)", () => {
     expect(tips).toContain("tui.tips.tab_agent")
     expect(tips).not.toContain("tui.tips.tab_agent_orchestrator")
   })
+
+  test.each([SUBMIT, "/delegate"])("home rejects an unavailable Persistent selection for %s before creating a session", async (input) => {
+    const h = await mountApp(createFetch(), {})
+    try {
+      await wait(async () => {
+        await h.app.renderOnce()
+        return h.promptRef.current != null && h.local.model.current() != null && h.local.agent.current() != null
+      })
+      h.local.model.variant.resume({ ...h.local.model.current()!, variant: "persistent" })
+      expect(h.local.model.variant.current()).toBeUndefined()
+      const prompt = h.promptRef.current!
+      prompt.set({ input, parts: [] })
+      prompt.submit()
+      await wait(async () => {
+        await h.app.renderOnce()
+        return h.app.captureCharFrame().includes("Persistent is unavailable")
+      })
+      expect(h.http.posts.filter((post) => post.path === "/session")).toHaveLength(0)
+    } finally {
+      try {
+        // A rejected prompt would otherwise be stashed for the next app mount.
+        h.promptRef.current?.reset()
+        h.app.renderer.destroy()
+      } finally {
+        h.restore()
+      }
+    }
+  }, 20000)
 
   test("production App -c continues the existing root (history + same-session submit + stable dir)", async () => {
     const http = createFetch({ sessions: { [DIR]: ["ses_existing_root"] } })

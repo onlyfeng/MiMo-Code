@@ -10,30 +10,66 @@ export function matches(api: Pick<Model["api"], "npm" | "id">) {
   return api.npm === "@ai-sdk/openai" && isAstra63(api.id)
 }
 
-export function local(model: Model, variant: string | undefined) {
-  return variant === "persistent" && model.variants?.persistent?.astraClock === "local" && matches(model.api)
+export const unavailable =
+  'Astra Persistent requires @ai-sdk/openai Responses, reasoning, tools and developer messages. Set variants.persistent.astraClock to "local" or "hosted" on a supported route, or choose a fixed effort in /variants.'
+export const pluginHeader = "x-mimocode-local-astra-persistent"
+
+export function reserved(model: Model, variant: string | undefined) {
+  return variant === "persistent" && isAstra63(model.api.id)
+}
+
+// The model catalog is rebuilt after plugin replacement. Use the same checks
+// there and at dispatch, including the deployment behind a local alias.
+export function resolve(model: Model, params: Record<string, unknown> | undefined) {
+  if (!params || params.disabled || !matches(model.api) || !model.capabilities.reasoning || !model.capabilities.toolcall)
+    return undefined
+  const role = params.systemMessageMode ?? model.options.systemMessageMode
+  if (role != null && role !== "developer") return undefined
+  const mode = params.astraClock
+  const duration = params.astraMaxDurationMs
+  if (duration != null && (
+    mode !== "local" || typeof duration !== "number" || !Number.isSafeInteger(duration) ||
+    duration <= 0 || !Number.isFinite(new Date(Date.now() + duration).getTime())
+  )) return undefined
+  if (mode === "hosted") {
+    if (params.reasoningEffort != null) return undefined
+    return { mode } as const
+  }
+  if (mode !== "local" && mode !== "plugin") return undefined
+  if (params.reasoningEffort != null && params.reasoningEffort !== "disabled") return undefined
+  return { mode, duration: typeof duration === "number" ? duration : undefined } as const
+}
+
+export function selection(model: Model, variant: string | undefined) {
+  return reserved(model, variant) ? resolve(model, model.variants?.persistent) : undefined
 }
 
 // The pinned OpenAI SDK removes "disabled" from GPT-6 requests. Carry the selection
 // through this invocation of doStream, without mutating a shared SDK or adding headers.
-const persistent = new AsyncLocalStorage<string>()
+type Hosted = (body: Record<string, unknown>, url: URL) => void
+const persistent = new AsyncLocalStorage<{ apiID: string; hosted?: Hosted; beforeSend?: () => void }>()
 
-export function dispatch<T>(apiID: string, send: () => T): T {
-  return persistent.run(apiID, send)
+export function dispatch<T>(apiID: string, send: () => T, hosted?: Hosted, beforeSend?: () => void): T {
+  return persistent.run({ apiID, hosted, beforeSend }, send)
 }
 
 export function request<T extends RequestInit>(input: RequestInfo | URL, init: T): T {
-  const apiID = persistent.getStore()
-  if (!apiID) return init
+  const selected = persistent.getStore()
+  if (!selected) return init
   const url = new URL(input instanceof Request ? input.url : input)
   if (!url.pathname.endsWith("/responses") || typeof init.body !== "string") {
-    throw new Error("Astra local Persistent requires an OpenAI Responses request")
+    throw new Error("Astra Persistent requires an OpenAI Responses request")
   }
   const body: unknown = JSON.parse(init.body)
-  if (!isRecord(body) || body.model !== apiID || !Array.isArray(body.input)) {
-    throw new Error("Astra local Persistent received an unexpected Responses payload")
+  if (!isRecord(body) || body.model !== selected.apiID || !Array.isArray(body.input)) {
+    throw new Error("Astra Persistent received an unexpected Responses payload")
   }
-  const reasoning = isRecord(body.reasoning) ? body.reasoning : {}
-  body.reasoning = { ...reasoning, effort: "disabled" }
-  return { ...init, body: JSON.stringify(body) }
+  if (selected.hosted) selected.hosted(body, url)
+  else {
+    const reasoning = isRecord(body.reasoning) ? body.reasoning : {}
+    body.reasoning = { ...reasoning, effort: "disabled" }
+  }
+  const serialized = JSON.stringify(body)
+  selected.beforeSend?.()
+  return { ...init, body: serialized }
 }

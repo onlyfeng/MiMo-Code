@@ -8,7 +8,7 @@ import { Global } from "../../../src/global"
 import { App } from "../../../src/cli/cmd/tui/app"
 import { ArgsProvider } from "../../../src/cli/cmd/tui/context/args"
 import { ExitProvider } from "../../../src/cli/cmd/tui/context/exit"
-import { KVProvider } from "../../../src/cli/cmd/tui/context/kv"
+import { KVProvider, useKV } from "../../../src/cli/cmd/tui/context/kv"
 import { LanguageProvider } from "../../../src/cli/cmd/tui/context/language"
 import { LocalProvider, useLocal } from "../../../src/cli/cmd/tui/context/local"
 import { ProjectProvider } from "../../../src/cli/cmd/tui/context/project"
@@ -60,7 +60,7 @@ function model(id: string) {
     limit: { context: 100000, output: 10000 },
     cost: { input: 0, output: 0 },
     options: {},
-    variants: { low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" } },
+    variants: { low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" }, persistent: { astraClock: "local" } },
   }
 }
 
@@ -71,7 +71,10 @@ const PROVIDERS = [
     source: "config",
     env: [],
     options: { apiKey: "k", baseURL: "http://127.0.0.1:0" },
-    models: { "test-model": model("test-model"), "other-model": model("other-model") },
+    models: {
+      "test-model": model("test-model"), "other-model": model("other-model"),
+      plain: { ...model("plain"), variants: {} },
+    },
   },
 ]
 
@@ -111,7 +114,7 @@ function createFetch(input: { entries: Entry[]; other?: Entry[]; history?: Promi
     if (url.pathname === "/session") return ok([row(SESSION), row(OTHER)])
     const session = url.pathname.match(/^\/session\/(ses_[a-z]+)$/)?.[1]
     if (session && request.method === "GET") return ok(row(session))
-    const messages = url.pathname.match(/^\/session\/(ses_[a-z]+)\/message$/)?.[1]
+    const messages = url.pathname.match(/^\/session\/([^/]+)\/message$/)?.[1]
     if (messages && request.method === "GET") {
       await input.history
       return ok(history(messages, entries[messages] ?? []))
@@ -178,6 +181,7 @@ async function mount(input: { entries: Entry[]; other?: Entry[]; history?: Promi
   })
   let ctx!: {
     local: ReturnType<typeof useLocal>
+    kv: ReturnType<typeof useKV>
     route: ReturnType<typeof useRoute>
   }
   let done!: () => void
@@ -186,9 +190,10 @@ async function mount(input: { entries: Entry[]; other?: Entry[]; history?: Promi
   })
   function Probe() {
     const local = useLocal()
+    const kv = useKV()
     const route = useRoute()
     onMount(() => {
-      ctx = { local, route }
+      ctx = { local, route, kv }
       done()
     })
     return <App />
@@ -272,6 +277,79 @@ describe("resuming a session's variant (FC-030)", () => {
   afterEach(async () => {
     await fs.rm(MODEL_FILE, { force: true })
   })
+
+  test("a side chat starts on a fixed effort without changing the saved Persistent preference", async () => {
+    await saveChoice({ "test/other-model": "persistent" })
+    const model = { ...RESUMED, variant: "persistent" }
+    const h = await mountAfterLoad([{ model }], [{ agent: "plan", model }])
+    try {
+      await wait(() => resumed(h))
+      expect(h.local.model.variant.current()).toBe("persistent")
+      h.kv.set(`side_chat:${OTHER}`, { ...RESUMED, variant: "low", created: 2 })
+      h.route.navigate({ type: "session", sessionID: OTHER })
+      await wait(() => h.local.agent.current()?.name === "plan")
+      expect(h.local.model.variant.current()).toBe("low")
+      await unchanged({ "test/other-model": "persistent" })
+      h.route.navigate({ type: "session", sessionID: SESSION })
+      await wait(() => h.local.agent.current()?.name === "build")
+      expect(h.local.model.variant.current()).toBe("persistent")
+      h.route.navigate({ type: "session", sessionID: OTHER })
+      await wait(() => h.local.agent.current()?.name === "plan")
+      expect(h.local.model.variant.current()).toBe("low")
+      h.route.navigate({ type: "home" })
+      await h.app.renderOnce()
+      await unchanged({ "test/other-model": "persistent" })
+      expect(h.local.model.variant.current()).toBe("persistent")
+    } finally {
+      h.kv.delete(`side_chat:${OTHER}`)
+      h.destroy()
+    }
+  }, 20000)
+
+  test("the first user turn in a side chat replaces its initial choice", async () => {
+    const model = { ...RESUMED, variant: "persistent" }
+    const h = await mountAfterLoad([{ model }], [{ model }, { agent: "plan", model }])
+    try {
+      await wait(() => resumed(h))
+      h.kv.set(`side_chat:${OTHER}`, { ...RESUMED, variant: "low", created: 1 })
+      h.route.navigate({ type: "session", sessionID: OTHER })
+      await wait(() => h.local.agent.current()?.name === "plan")
+      expect(h.local.model.variant.current()).toBe("persistent")
+      expect(h.kv.get(`side_chat:${OTHER}`)).toBeUndefined()
+    } finally {
+      h.destroy()
+    }
+  }, 20000)
+
+  test("cycling clears stale Persistent when only Default remains", async () => {
+    await saveChoice({})
+    const h = await mountAfterLoad([{ model: { providerID: "test", modelID: "plain", variant: "persistent" } }])
+    try {
+      await wait(() => h.local.model.variant.selected() === "persistent")
+      expect(h.local.model.variant.list()).toEqual([])
+      h.local.model.variant.cycle()
+      expect(h.local.model.variant.selected()).toBe("default")
+      expect(h.local.model.variant.forRequest()).toBe("")
+      await wait(() => savedChoice().then((choice) => choice["test/plain"] === "default", () => false))
+    } finally {
+      h.destroy()
+    }
+  }, 20000)
+
+  test("a recorded Default overrides the saved Persistent choice only in the resumed session", async () => {
+    await saveChoice({ "test/other-model": "persistent" })
+    const h = await mountAfterLoad([{ model: { ...RESUMED, variant: "" } }])
+    try {
+      await wait(() => resumed(h))
+      expect(h.local.model.variant.selected()).toBe("default")
+      expect(h.local.model.variant.forRequest()).toBe("")
+      h.route.navigate({ type: "home" })
+      await wait(() => h.local.model.variant.selected() === "persistent")
+      await unchanged({ "test/other-model": "persistent" })
+    } finally {
+      h.destroy()
+    }
+  }, 20000)
 
   test("a last message without a variant keeps the saved choice", async () => {
     await saveChoice({ "test/other-model": "high" })

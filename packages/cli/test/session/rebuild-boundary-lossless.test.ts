@@ -153,7 +153,7 @@ describe("rebuild boundary", () => {
             role: "user",
             sessionID: info.id,
             agent: "build",
-            model: { ...ref, ...(variant ? { variant } : {}) },
+            model: { ...ref, variant },
             time: { created: t0 },
           })
           const boundary = yield* seedAssistantWithTool(info.id, t0 + 1, "read", "PRE_BOUNDARY_READ")
@@ -166,6 +166,7 @@ describe("rebuild boundary", () => {
         })
 
         expect(yield* boundaryOn("max", { providerID: "test", modelID: "test-model" })).toBe("max")
+        expect(yield* boundaryOn("", ref)).toBe("")
         // A boundary on another model does not carry a variant that model may not offer.
         expect(yield* boundaryOn("max", { providerID: "test", modelID: "other-model" })).toBeUndefined()
         expect(yield* boundaryOn(undefined, { providerID: "test", modelID: "test-model" })).toBeUndefined()

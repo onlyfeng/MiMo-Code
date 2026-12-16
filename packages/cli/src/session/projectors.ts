@@ -1,9 +1,10 @@
+import { isDeepStrictEqual } from "node:util"
 import { NotFoundError, eq, and, sql, type Database } from "../storage"
 import type { MessageID, PartID, SessionID } from "./schema"
 import { SyncEvent } from "@/sync"
 import * as Session from "./session"
 import { MessageV2 } from "./message-v2"
-import { SessionTable, MessageTable, PartTable } from "./session.sql"
+import { SessionTable, MessageTable, PartTable, SessionAstraResponseTable } from "./session.sql"
 import { ActorRegistryTable } from "@/actor/actor.sql"
 import { ACTIVITY_COALESCE_MS } from "@/actor/schema"
 import { Log } from "../util"
@@ -77,6 +78,14 @@ function assertPartOwner(db: Database.TxOrDb, sessionID: SessionID, messageID: M
   const current = db.select({ sessionID: PartTable.session_id, messageID: PartTable.message_id }).from(PartTable).where(eq(PartTable.id, partID)).get()
   if (current && (current.sessionID !== sessionID || current.messageID !== messageID))
     throw new SyncEvent.ReplayValidationError("Part ID belongs to another message or session")
+}
+
+// Never replay deleted content. Keep the original time limit on the remaining turn.
+function forgetResponse(db: Database.TxOrDb, sessionID: SessionID, messageID: MessageID) {
+  const response = SessionAstraResponseTable
+  const match = and(eq(response.session_id, sessionID), eq(response.message_id, messageID))
+  const row = db.select({ output: response.output }).from(response).where(match).get()
+  if (row) db.update(response).set({ output: row.output.filter((item) => item.type === "reasoning_deadline") }).where(match).run()
 }
 
 export default [
@@ -155,6 +164,7 @@ export default [
   SyncEvent.project(MessageV2.Event.Removed, (db, data) => {
     MessageV2.Event.Removed.schema.parse(data)
     assertMessageOwner(db, data.sessionID, data.messageID)
+    forgetResponse(db, data.sessionID, data.messageID)
     db.delete(MessageTable)
       .where(and(eq(MessageTable.id, data.messageID), eq(MessageTable.session_id, data.sessionID)))
       .run()
@@ -163,9 +173,11 @@ export default [
   SyncEvent.project(MessageV2.Event.PartRemoved, (db, data) => {
     MessageV2.Event.PartRemoved.schema.parse(data)
     assertPartOwner(db, data.sessionID, data.messageID, data.partID)
-    db.delete(PartTable)
+    const removed = db.delete(PartTable)
       .where(and(eq(PartTable.id, data.partID), eq(PartTable.session_id, data.sessionID)))
-      .run()
+      .returning({ data: PartTable.data }).get()
+    if (removed && ["text", "reasoning", "tool"].includes(removed.data.type))
+      forgetResponse(db, data.sessionID, data.messageID)
   }),
 
   SyncEvent.project(MessageV2.Event.PartUpdated, (db, data, source) => {
@@ -174,6 +186,11 @@ export default [
     assertPartOwner(db, data.sessionID, data.part.messageID, data.part.id)
     const { id, messageID, sessionID, ...rest } = data.part
     const current = db.select().from(PartTable).where(eq(PartTable.id, id)).get()
+    if (current?.data.type === "reasoning" || current?.data.type === "text") {
+      const previous = MessageV2.Part.parse({ ...current.data, id, sessionID, messageID })
+      if ((previous.type === "text" || previous.type === "reasoning") && previous.time?.end != null &&
+        (rest.type !== previous.type || rest.text !== previous.text)) forgetResponse(db, sessionID, messageID)
+    }
     if (current?.data.type === "tool" && rest.type !== "tool") throw new Error("Tool part type changed")
     if (rest.type === "tool") {
       if (current && (current.session_id !== sessionID || current.message_id !== messageID ||
@@ -185,6 +202,8 @@ export default [
         if (tool.execution === "started") rest.execution = "started"
         if ((tool.state.status === "completed" || tool.state.status === "error") &&
           (source.replay || rest.state.status !== tool.state.status)) rest.state = tool.state
+        if ((tool.state.status === "completed" || tool.state.status === "error") &&
+          !isDeepStrictEqual(tool.state, rest.state)) forgetResponse(db, sessionID, messageID)
         if (tool.metadata?.providerExecuted) rest.metadata = { ...rest.metadata, providerExecuted: true }
       }
       data.part = { ...rest, id, messageID, sessionID }

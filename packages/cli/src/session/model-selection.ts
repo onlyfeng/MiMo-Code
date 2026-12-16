@@ -32,7 +32,10 @@ export const resolve = Effect.fn("SessionModelSelection.resolve")(function* (
   const full = candidate
     ? yield* provider.getModel(providerID, modelID).pipe(Effect.catchDefect(() => Effect.void))
     : undefined
-  return { providerID, modelID, variant: candidate && full?.variants?.[candidate] ? candidate : undefined }
+  // Let the request guard explain a stale Persistent choice instead of
+  // silently spending a turn on the default effort.
+  const keep = candidate && full && (full.variants?.[candidate] || Astra.reserved(full, candidate))
+  return { providerID, modelID, variant: keep ? candidate : undefined }
 })
 
 // Subagent launch uses this instead of `resolve`. Prompt selection stays
@@ -60,7 +63,7 @@ export function unknownVariantMessage(error: UnknownVariantError) {
 }
 
 export const actorVariants = (model: Provider.Model | undefined) =>
-  model ? Object.keys(model.variants ?? {}).filter((variant) => !Astra.local(model, variant)) : []
+  model ? Object.keys(model.variants ?? {}).filter((variant) => !Astra.reserved(model, variant)) : []
 
 export const spawnVariant = Effect.fn("SessionModelSelection.spawnVariant")(function* (
   provider: Pick<Provider.Interface, "getModel" | "resolveModelRef">,
@@ -106,7 +109,7 @@ export const spawnVariant = Effect.fn("SessionModelSelection.spawnVariant")(func
   const same = input.parentModel.providerID === input.model.providerID && input.parentModel.modelID === input.model.modelID
   if (same && input.parentVariant !== "persistent") return input.parentVariant
   const target = yield* listed()
-  if (target && Astra.local(target, input.parentVariant)) return undefined
+  if (target && Astra.reserved(target, input.parentVariant)) return undefined
   return same || (target?.variants && Object.hasOwn(target.variants, input.parentVariant)) ? input.parentVariant : undefined
 })
 

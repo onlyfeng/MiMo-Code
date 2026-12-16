@@ -35,6 +35,7 @@ import { Agent, resolveStoredAgent } from "../agent/agent"
 import { decideAskRouting, resolveInvalidOutputPolicy, SYSTEM_SPAWNED_AGENT_TYPES } from "@/agent/config"
 import { makeTerminalNotifier } from "@/actor/notification"
 import { claimRunKey, inboxControllerRef, liveClaimRuns, nextClaimRunId, schedulerRef, type Lane } from "@/inbox"
+import type { ClaimError } from "@/inbox/controller"
 import { MAX_CLAIM_PER_STEP, type Receipt } from "@/inbox/schema"
 import { ActorExecution } from "@/actor/execution"
 import { DEFAULT_LIVENESS_STALL_MS } from "@/actor/schema"
@@ -44,6 +45,7 @@ import { runTurn } from "@/actor/turn"
 import { Provider } from "../provider"
 import * as Astra from "../provider/astra"
 import * as AstraClock from "./astra-clock"
+import * as AstraHosted from "./astra-hosted"
 import { ModelID, ProviderID } from "../provider/schema"
 import {
   type Tool as AITool,
@@ -1133,6 +1135,14 @@ export const layer = Layer.effect(
           }).pipe(Effect.ignore),
         { concurrency: "unbounded", discard: true },
       )
+      // An explicit stop also ends a failed or restored turn with no running fiber.
+      yield* Effect.try({
+        try: () => {
+          AstraHosted.clear(sessionID)
+          AstraClock.clear(sessionID)
+        },
+        catch: (cause) => cause,
+      }).pipe(Effect.catch((cause) => elog.warn("Astra stop cleanup failed", { sessionID, error: String(cause) })))
       // Abort means idle: force-clear session status so a racing kick/settle
       // cannot leave `busy` after process-group kill (C-01 quiet abort).
       yield* status.set(sessionID, { type: "idle" }).pipe(Effect.catch(() => Effect.void))
@@ -2005,7 +2015,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
       turnTools?: Tool.Def[]
       session: Session.Info
       tools?: Record<string, boolean>
-      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "toolGate" | "executeTool" | "registerTool">
+      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "toolGate" | "executeTool" | "registerTool" | "afterToolApproval">
       bypassAgentCheck: boolean
       messages: MessageV2.WithParts[]
       agentID?: string
@@ -2199,7 +2209,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
               },
               nested?.abort ?? options.abortSignal,
             )
-            .pipe(RunApproval.provide(runApproval), Effect.orDie),
+            .pipe(RunApproval.provide(runApproval), Effect.orDie, Effect.andThen(input.processor.afterToolApproval(options.toolCallId))),
       })
 
       const mcpTools = Object.entries(yield* mcp.tools(input.mcpContext)).toSorted(([a], [b]) => a.localeCompare(b))
@@ -2946,6 +2956,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
 
     const handleSubtask = Effect.fn("SessionPrompt.handleSubtask")(function* (input: {
       task: MessageV2.SubtaskPart
+      deadlineReached: () => boolean
       model: Provider.Model
       lastUser: MessageV2.User
       sessionID: SessionID
@@ -3015,8 +3026,9 @@ End your turn by requesting a necessary clarification or by submitting the finis
       let error: Error | undefined
       const taskAbort = new AbortController()
       const runApproval = yield* RunApproval.current
-      const result = yield* actorTool
-        .execute(taskArgs, {
+      const result = yield* Effect.gen(function* () {
+        if (input.deadlineReached()) return yield* Effect.fail(new Error("Astra Persistent deadline reached"))
+        return yield* actorTool.execute(taskArgs, {
           runApproval,
           agent: task.agent,
           messageID: assistantMessage.id,
@@ -3043,6 +3055,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
               })
               .pipe(RunApproval.provide(runApproval), Effect.orDie),
         })
+      })
         .pipe(
           Effect.catchCause((cause) => {
             const defect = Cause.squash(cause)
@@ -3120,7 +3133,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
         } satisfies MessageV2.ToolPart)
       }
 
-      if (!task.command) return
+      if (!task.command || input.deadlineReached()) return
 
       const summaryUserMsg: MessageV2.User = {
         id: MessageID.ascending(),
@@ -3135,6 +3148,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
       }
       yield* sessions.commitUserMessageIfLatest({
         expectedUserID: lastUser.id,
+        continueAstraBudgetFrom: lastUser.id,
         message: summaryUserMsg,
         parts: [
           {
@@ -3422,7 +3436,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
     }) {
       if (!model.variant) return undefined
       const full = yield* provider.getModel(model.providerID, model.modelID).pipe(Effect.catchDefect(() => Effect.void))
-      return full?.variants?.[model.variant] ? model.variant : undefined
+      return full && (full.variants?.[model.variant] || Astra.reserved(full, model.variant)) ? model.variant : undefined
     })
 
     // createUserMessage's agent-variant rule: an agent's configured variant
@@ -4286,10 +4300,22 @@ End your turn by requesting a necessary clarification or by submitting the finis
       return latest?.info.id === messageID
     })
 
-    const receiptResults = new Map<string, Deferred.Deferred<MessageV2.WithParts>>()
+    const receiptResults = new Map<string, Deferred.Deferred<MessageV2.WithParts, ClaimError>>()
     const receiptPrompts = new Map<string, PromptInput>()
     const receiptLeases = new Map<string, Deferred.Deferred<void>>()
-    const laneRuns = new Map<SessionID, Map<string, Deferred.Deferred<void>>>()
+    type LaneRun = { done: Deferred.Deferred<void>; blockedRevision?: number }
+    const laneRuns = new Map<SessionID, Map<string, LaneRun>>()
+    const blockClaim = Effect.fnUntraced(function* (lane: Lane, revision: number, error: ClaimError) {
+      // Keep the input accepted, but release its callers and suppress duplicate wakes for this revision.
+      const run = laneRuns.get(lane.sessionID)?.get(lane.agentID)
+      if (run) run.blockedRevision = error.inputRevision ?? revision
+      // Use the transaction's batch. Later callers still await their own run.
+      const ids = error.receiptIDs ?? (yield* (inboxControllerRef.current?.listAccepted(lane) ?? Effect.succeed([]))).map((r) => r.id)
+      for (const id of ids) {
+        const result = receiptResults.get(id)
+        if (result) yield* Deferred.fail(result, error)
+      }
+    })
     const settleCancelledReceipts = (sessionID: SessionID) => Effect.gen(function* () {
       const controller = inboxControllerRef.current
       if (!controller) return
@@ -4393,7 +4419,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
           message = { ...MessageV2.get({ sessionID: input.sessionID, messageID: receipt.inputMessageID }), generatedPartIDs: undefined }
           promptReceiptId = receipt.id
           promptReceiptEpoch = receipt.epoch
-          if (!receiptResults.has(receipt.id)) receiptResults.set(receipt.id, yield* Deferred.make<MessageV2.WithParts>())
+          if (!receiptResults.has(receipt.id)) receiptResults.set(receipt.id, yield* Deferred.make<MessageV2.WithParts, ClaimError>())
           receiptPrompts.set(receipt.id, input)
           yield* executionGuard.pipe(Effect.onExit((exit) => Exit.isFailure(exit)
             ? cancelAcceptedPrompt(input.sessionID, receipt.id).pipe(Effect.andThen(settleCancelledReceipts(input.sessionID)))
@@ -4441,6 +4467,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
             Effect.forkIn(scope),
           )
           return yield* Deferred.await(result).pipe(
+            // The controller reported the failure. The saved input remains accepted for retry.
+            Effect.catch(() => Effect.succeed(prepared.message)),
             Effect.onExit(() => {
               const lease = receiptLeases.get(prepared.receiptId!)
               return lease ? Deferred.await(lease) : Effect.void
@@ -4569,7 +4597,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
         (owner) => runLoop(input.sessionID, lane.agentID, input.titleLocale,
           undefined, undefined, undefined, undefined, false, input.source ?? "user", undefined, false, owner?.frontier, owner),
         (owner, exit) => owner ? settleClaims(lane, owner, exit) : Effect.void,
-      ).pipe(Effect.ensuring(Effect.sync(() => {
+      ).pipe(Effect.catch(() => Effect.succeed(prepared.message)), Effect.ensuring(Effect.sync(() => {
         if (!prepared.receiptId) return
         receiptResults.delete(prepared.receiptId)
         receiptLeases.delete(prepared.receiptId)
@@ -4853,6 +4881,11 @@ End your turn by requesting a necessary clarification or by submitting the finis
         let textToolCallRetries = 0
         let runFirstUserID: MessageID | undefined
         let astraTime: AstraClock.Turn | undefined
+        let astraExpiresAt: number | undefined
+        const deadlineReached = () => astraExpiresAt != null && Date.now() >= astraExpiresAt
+        let savedClock: "local" | "hosted" | "unreadable" | undefined
+        let astraReminders: AstraClock.Reminders | undefined
+        let hostedUser: MessageID | undefined
         const cancelEpoch = CancelEpoch.current(sessionID)
         const resolvedAgentID = agentID ?? "main"
         const hintToken: MainHintToken = resolvedAgentID === "main" && turnSource === "user"
@@ -4894,9 +4927,17 @@ End your turn by requesting a necessary clarification or by submitting the finis
           Effect.gen(function* () {
             // Only the owning loop may discard its budget. An engine reload
             // interrupts the fiber without an explicit session stop.
-            if (astraTime) {
+            if (astraTime || hostedUser) {
               const completed = Exit.isSuccess(exit) && exit.value.info.role === "assistant" && !exit.value.info.error
-              if (completed || cancelled || CancelEpoch.current(sessionID) !== cancelEpoch) AstraClock.clear(sessionID)
+              if (completed || cancelled || CancelEpoch.current(sessionID) !== cancelEpoch) {
+                yield* Effect.try({
+                  try: () => {
+                    if (astraTime) AstraClock.clear(sessionID)
+                    if (hostedUser) AstraHosted.clear(sessionID)
+                  },
+                  catch: (cause) => cause,
+                }).pipe(Effect.catch((cause) => slog.warn("Astra turn cleanup failed", { sessionID, error: String(cause) })))
+              }
             }
             const sliceMsgs = yield* MessageV2.filterCompactedEffect(sessionID, {
               contextFrom: session.contextFrom,
@@ -5204,12 +5245,21 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 recovery.currentUserID = user.id
               }
             : undefined
-        const commitContinuation = (input: Parameters<typeof sessions.commitUserMessageIfLatest>[0]) =>
+        const commitContinuation = (input: Parameters<typeof sessions.commitUserMessageIfLatest>[0], assistant?: MessageV2.Assistant) =>
           sessions.commitUserMessageIfLatest({
             ...input,
             hideUnconsumedQueue: Boolean(recovery),
             continueAstraBudgetFrom: input.expectedUserID,
           }).pipe(
+            // Only a lost latest-user race (false) should re-enter the loop.
+            // Persist a failed write on the answer that needed the continuation.
+            Effect.catch((error) => Effect.gen(function* () {
+              const owner = assistant ?? (yield* lastAssistant(sessionID, resolvedAgentID)).info
+              if (owner.role === "assistant" && owner.parentID === input.expectedUserID)
+                yield* writeModelError({ assistant: owner, reason: error.data.message })
+              else yield* bus.publish(Session.Event.Error, { sessionID, error: error.toObject() })
+              return null
+            })),
             Effect.map((created) => {
               if (created) recoveryCommitted(input.expectedUserID)?.(input.message)
               return created
@@ -5301,7 +5351,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 ].join("\n"),
               } satisfies MessageV2.TextPart,
             ],
-          })
+          }, input.assistant)
           if (!created) return false
           outputLengthContinuations++
           yield* slog.info("auto-continuing output length", { attempt: outputLengthContinuations })
@@ -5316,8 +5366,9 @@ End your turn by requesting a necessary clarification or by submitting the finis
         // (return true). This is the main-loop analogue of actor.preStop ReAct
         // re-entry, which only fires for spawned actors. fail-open on any judge
         // error so a flaky judge can never trap the user.
-        const goalGate = Effect.fn("SessionPrompt.goalGate")(function* (lastUser: MessageV2.User) {
-          if ((agentID ?? "main") !== "main") return false
+        const goalGate = Effect.fn("SessionPrompt.goalGate")(function* (lastUser: MessageV2.User, assistant: MessageV2.Assistant) {
+          if ((agentID ?? "main") !== "main" || assistant.error) return false
+          if (deadlineReached()) return false
           const active = yield* goal.get(sessionID)
           if (!active) return false
 
@@ -5334,6 +5385,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
               condition: active.condition,
               msgs: transcriptMsgs,
               model: lastUser.model,
+              expiresAt: astraExpiresAt,
+              hosted: !!hostedUser,
             })
             .pipe(
               Effect.catch((err) =>
@@ -5347,6 +5400,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
             )
 
           if (!(yield* latestUserIs(lastUser.id))) return true
+          if (!verdict) return false
 
           if (verdict.ok || verdict.impossible) {
             yield* slog.info("goal satisfied; allowing stop", {
@@ -5419,7 +5473,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 ].join("\n"),
               } satisfies MessageV2.TextPart,
             ],
-          })
+          }, assistant)
+          if (created == null) return false
           if (!created) return true
           yield* goal.bumpReact(sessionID)
           yield* slog.info("goal not satisfied; re-entering", { sessionID, attempt: count })
@@ -5717,9 +5772,13 @@ End your turn by requesting a necessary clarification or by submitting the finis
         const writeModelError = Effect.fn("SessionPrompt.writeModelError")(function* (input: {
           assistant: MessageV2.Assistant
           reason: string
+          astraDeadline?: boolean
         }) {
           if (input.assistant.error) return
-          input.assistant.error = new MessageV2.ModelError({ message: input.reason }).toObject()
+          input.assistant.error = new MessageV2.ModelError({
+            message: input.reason,
+            ...(input.astraDeadline && { metadata: { astraDeadline: "true" } }),
+          }).toObject()
           yield* sessions.updateMessage(input.assistant)
           yield* bus.publish(Session.Event.Error, {
             sessionID: input.assistant.sessionID,
@@ -5963,11 +6022,20 @@ End your turn by requesting a necessary clarification or by submitting the finis
           // in DB), agentID === "explore-1" => only explore-1's slice.
           if (!recovery && inboxControllerRef.current) {
             const controller = inboxControllerRef.current
-            const lane = { sessionID, agentID: resolvedAgentID }
-            const extended = claimOwner.receipts.length === 0
-              ? yield* controller.claimNext(lane, claimOwner.runId)
-              : yield* controller.extendClaim(lane, claimOwner.runId, claimOwner.receipts[0]?.epoch,
-                step === 0 ? MAX_CLAIM_PER_STEP - claimOwner.receipts.length : MAX_CLAIM_PER_STEP)
+            const lane = { sessionID, agentID: resolvedAgentID, carryAstraBudget: !!(hostedUser || astraTime) }
+            const claim = yield* Effect.result(claimOwner.receipts.length === 0
+              ? controller.claimNext(lane, claimOwner.runId)
+              : controller.extendClaim(lane, claimOwner.runId, claimOwner.receipts[0]?.epoch,
+                step === 0 ? MAX_CLAIM_PER_STEP - claimOwner.receipts.length : MAX_CLAIM_PER_STEP))
+            if (claim._tag === "Failure") {
+              yield* blockClaim(lane, inputRevision, claim.failure)
+              const messages = yield* sessions.messages(lane)
+              const last = step > 0 && messages.findLast((msg) => msg.info.role === "assistant")
+              if (!last) return messages[messages.length - 1]
+              // The claim failed, not the completed step. Keep its tool results replayable.
+              return { ...last, info: { ...last.info, error: claim.failure.toObject() } }
+            }
+            const extended = claim.success
             // A run keeps its claims until it settles them. If none is still claimed, a
             // stop or boot reconciliation cancelled them while this run kept going: it
             // can no longer claim lane input, and a waiting input would supersede every
@@ -6298,7 +6366,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 subagentWaitUser = lastUser
                 continue
               }
-              if (yield* goalGate(lastUser)) continue
+              if (yield* goalGate(lastUser, lastAssistant)) continue
               if (classification.type === "final" && runFirstUserID)
                 yield* clearTurnRetryRecords(sessionID, resolvedAgentID, runFirstUserID)
               yield* slog.info("exiting loop", { classification: classification.type })
@@ -6379,11 +6447,23 @@ End your turn by requesting a necessary clarification or by submitting the finis
           // that changed it fails closed here as well as at the HTTP boundary.
           if (resumeIdentity && prefixModelIdentity(model, sessionPrompt.harness) !== resumeIdentity)
             return yield* Effect.die(new Error("Actor model identity changed during recovery"))
-          const task = tasks.pop()
+          // Recovery and retried inbox claims can both own a previously saved clock.
+          if (step === 1 && resolvedAgentID === "main" && !session.parentID && lastUser.model.variant === "persistent") {
+            const saved = yield* Effect.try({
+              try: () => AstraHosted.savedClock(sessionID, lastUser.id),
+              catch: (cause) => cause,
+            }).pipe(Effect.orElseSucceed(() => ({ mode: "unreadable" as const, cutoff: 0 })))
+            savedClock = saved.mode
+            astraExpiresAt = saved.cutoff
+          }
+          const expired = deadlineReached()
+          if (expired) skipOverflowCheck = true
 
-          if (task?.type === "subtask") {
+          // Expired tasks fall through to the parent turn's existing error handling.
+          const task = tasks.pop()
+          if (task?.type === "subtask" && !expired) {
             yield* handleSubtask({
-              task, model, lastUser, sessionID, session, msgs,
+              task, model, lastUser, sessionID, session, msgs, deadlineReached,
               onDelivery: (messageID) => recordDelivery(messageID, msgs),
             })
             continue
@@ -6400,6 +6480,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
             const parentFork = yield* getForkContext(sessionID, lastUser.agentID)
             const result = yield* compaction.process({
               parentID: lastUser.id,
+              astraExpiresAt,
               onUserCommitted: recoveryCommitted(lastUser.id),
               messages: allMsgs,
               sessionID,
@@ -6731,11 +6812,47 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 }
 
                 const primary = resolvedAgentID === "main" && !session.parentID && !forkCtx
-                const persistent = primary && Astra.local(model, lastUser.model.variant)
-                const leaving = astraTime || lastAssistant?.variant === "persistent" || lastUser.model.variant === "persistent"
-                if (primary && !persistent && leaving) AstraClock.clear(sessionID)
-                astraTime = persistent ? AstraClock.advance(sessionID, lastUser.id, astraTime, Date.now()) : undefined
-                const timing = astraTime
+                const clock = primary ? Astra.selection(model, lastUser.model.variant) : undefined
+                const activeClock = astraTime ? "local" : hostedUser ? "hosted" : savedClock
+                if (activeClock && (clock || savedClock) && clock?.mode !== activeClock) {
+                  yield* writeModelError({ assistant: handle.message, reason: savedClock === "unreadable"
+                    ? "Could not read the Astra clock. Check local storage before retrying."
+                    : "Astra clock mode changed. Restore the original mode or start a new turn." })
+                  return "break" as const
+                }
+                if (primary && Astra.reserved(model, lastUser.model.variant) && !clock) {
+                  yield* writeModelError({ assistant: handle.message, reason: Astra.unavailable })
+                  return "break" as const
+                }
+                const clockState = yield* Effect.try({
+                  try: () => {
+                    // A shell result may be the last assistant after a failed Persistent turn.
+                    if (primary && (step === 1 || clock || astraTime || hostedUser)) {
+                      if (clock?.mode !== "local") AstraClock.clear(sessionID)
+                      if (clock?.mode !== "hosted") AstraHosted.clear(sessionID)
+                    }
+                    const timing = clock?.mode === "local"
+                      ? AstraClock.advance(sessionID, lastUser.id, astraTime, Date.now(), clock.duration)
+                      : undefined
+                    const hosted = clock?.mode === "hosted"
+                      ? AstraHosted.step(sessionID, lastUser.id, hostedUser, handle.message.id, model, msgs)
+                      : undefined
+                    return { timing, hosted }
+                  },
+                  catch: (cause) => cause,
+                }).pipe(Effect.catch((cause) => slog.warn("Astra turn setup failed", { sessionID, error: String(cause) })))
+                if (!clockState) {
+                  yield* writeModelError({ assistant: handle.message, reason: "Could not prepare Astra Persistent recovery state. Check local storage before retrying." })
+                  return "break" as const
+                }
+                const { timing, hosted } = clockState
+                astraTime = timing
+                if (!timing) astraReminders = undefined
+                hostedUser = hosted ? lastUser.id : undefined
+                if ((timing?.expiresAt != null && timing.now >= timing.expiresAt) || hosted?.expired) {
+                  yield* writeModelError({ assistant: handle.message, reason: hosted ? AstraHosted.expired : AstraClock.expired })
+                  return "break" as const
+                }
                 const turnTools = timing
                   ? yield* AstraClock.tools(timing, awaitNewInput({ sessionID, agentID: resolvedAgentID })).pipe(
                       Effect.provideService(Agent.Service, agents),
@@ -6860,7 +6977,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   yield* sessions.updateMessage(handle.message)
                   yield* bus.publish(Session.Event.Error, { sessionID, error: handle.message.error })
                 })
-                const runStep = (processArgs: LLM.StreamInput, recoveryFloorMessages: ModelMessage[]) =>
+                const runStep = (processArgs: LLM.StreamInput, recoveryFloorMessages: ModelMessage[], added: string[] = []) =>
                   Effect.gen(function* () {
                     if (!isBoundedComputation && cfg.compaction?.auto !== false && processArgs.model.limit.context !== 0) {
                       // Estimate only the tool schemas the request will actually carry.
@@ -6869,11 +6986,12 @@ End your turn by requesting a necessary clarification or by submitting the finis
                       // Counting inactive MCP schemas would false-trip preflight even
                       // though the provider never receives them.
                       const wireTools = LLM.wireTools(processArgs, cfg.websearch)
-                      const messages = LLM.appendTurnContext(
+                      const contextual = LLM.appendTurnContext(
                         processArgs.messages,
                         processArgs.user,
                         processArgs.mergeTurnContextIntoLastUser,
                       )
+                      const messages = hosted ? [...contextual, ...hosted.estimate] : contextual
                       const descriptors = yield* Effect.tryPromise(() =>
                         LLM.materializeWireToolDescriptors(wireTools),
                       ).pipe(Effect.catch(() => Effect.succeed(undefined)))
@@ -6900,7 +7018,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                                     added: [
                                       measured.tail.map((message) => message.parts),
                                       LLM.turnContextMessages(processArgs.user),
-                                      ...(timing ? [AstraClock.reminder(timing)] : []),
+                                      ...added,
                                       ...(isLastStep ? [MAX_STEPS] : []),
                                     ],
                                   },
@@ -7038,7 +7156,6 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   })
 
                 const dispatchSyntheticMessages: ModelMessage[] = []
-                if (timing) dispatchSyntheticMessages.push({ role: "system", content: AstraClock.reminder(timing) })
                 if (isLastStep) dispatchSyntheticMessages.push({ role: "user", content: MAX_STEPS })
 
                 // Full-context actors use the frozen parent request prefix resolved above.
@@ -7333,12 +7450,19 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 // task creates, etc.) so each step doesn't replay from the bare
                 // user prompt. Snapshot watermarks are boundary metadata, never a
                 // reason to slice the main request history.
+                const requestMessages = hosted
+                  ? yield* Effect.try({ try: () => hosted.project(msgs), catch: (cause) => cause }).pipe(Effect.orElseSucceed(() => undefined))
+                  : msgs
+                if (!requestMessages) {
+                  yield* writeModelError({ assistant: handle.message, reason: "Could not serialize Astra hosted history. Check message transforms before retrying." })
+                  return "break" as const
+                }
                 const initialPrefix = yield* buildLLMRequestPrefix({
                   sessionID,
                   agent,
                   model,
                   languageProvider: (yield* provider.getLanguage(model)).provider,
-                  msgs,
+                  msgs: requestMessages,
                   currentUserID: lastUser.id,
                   compactContext,
                   permission: session.permission,
@@ -7397,7 +7521,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     agent,
                     model,
                     languageProvider: (yield* provider.getLanguage(model)).provider,
-                    msgs,
+                    msgs: requestMessages,
                     currentUserID: lastUser.id,
                     compactContext,
                     additions: yield* currentAdditions(),
@@ -7421,6 +7545,17 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 })
                 const prebuiltSystem = resolvedPrefix.prefix.system
                 const modelMsgs = resolvedPrefix.prefix.inheritedMessages
+                const reminders = timing
+                  ? yield* Effect.try({
+                      try: () => AstraClock.reminders(modelMsgs, timing, JSON.stringify([model.providerID, model.id, model.api]), astraReminders),
+                      catch: (cause) => cause,
+                    }).pipe(Effect.orElseSucceed(() => undefined))
+                  : undefined
+                if (timing && !reminders) {
+                  yield* writeModelError({ assistant: handle.message, reason: "Could not serialize Astra local history. Check message transforms before retrying." })
+                  return "break" as const
+                }
+                astraReminders = reminders?.state
                 lastSystemPrompt = prebuiltSystem
                 const processArgs = {
                   user: lastUser,
@@ -7430,11 +7565,13 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   parentSessionID: session.parentID,
                   system: [],
                   prebuiltSystem,
-                  messages: [...modelMsgs, ...dispatchSyntheticMessages],
+                  messages: [...(reminders?.messages ?? modelMsgs), ...dispatchSyntheticMessages],
                   mergeTurnContextIntoLastUser: true,
                   tools,
                   activeTools: [...activeTools, ...resolvedTools.turnToolIDs],
-                  astraPersistent: persistent,
+                  astraPersistent: clock?.mode,
+                  astraExpiresAt: timing?.expiresAt ?? hosted?.cutoff,
+                  astraHosted: hosted,
                   model,
                   toolChoice: isLastStep ? ("none" as const) : format.type === "json_schema" ? ("required" as const) : undefined,
                   agentID: lastUser.agentID,
@@ -7481,8 +7618,10 @@ End your turn by requesting a necessary clarification or by submitting the finis
 
                 const stepEffect = runStep(processArgs, [
                   ...resolvedPrefix.prefix.currentTurnMessages,
+                  ...(timing ? [{ role: "system" as const, content: AstraClock.reminder(timing) }] : []),
+                  ...(hosted?.floor ?? []),
                   ...dispatchSyntheticMessages,
-                ])
+                ], reminders?.added ?? hosted?.added)
 
                 yield* recordDelivery(handle.message.id, msgs)
                 const result = yield* stepEffect.pipe(
@@ -7511,7 +7650,19 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   ),
                 )
 
+                // The first hosted response can establish the cutoff during this step.
+                astraExpiresAt = timing?.expiresAt ?? hosted?.cutoff
                 if (result === "superseded") return "continue" as const
+                if (result === "overflow" && deadlineReached()) {
+                  if (handle.message.finish !== "stop") {
+                    // This completed step cannot be continued with a fresh budget.
+                    handle.message.finish = "error"
+                    yield* writeModelError({
+                      assistant: handle.message, reason: hosted ? AstraHosted.expired : AstraClock.expired, astraDeadline: true,
+                    })
+                  }
+                  return "break" as const
+                }
 
                 if (handle.message.time.completed && !handle.message.error) {
                   yield* SessionPrefixSnapshot.advance({
@@ -7762,7 +7913,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
                       text: recoveryText,
                     } satisfies MessageV2.TextPart,
                   ],
-                })
+                }, handle.message)
+                if (created == null) break
                 if (!created) continue
                 textLoopRecoveryAttempts++
                 textLoopBuffer.length = 0
@@ -7778,7 +7930,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
               structured = undefined
               continue
             }
-            if (yield* goalGate(lastUser)) continue
+            if (yield* goalGate(lastUser, handle.message)) continue
             if (structured !== undefined && !handle.message.error && runFirstUserID)
               yield* clearTurnRetryRecords(sessionID, resolvedAgentID, runFirstUserID)
             break
@@ -8090,7 +8242,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
             agentID: lastUser?.info.agentID ?? "main",
             task_id: lastUser?.info.role === "user" ? lastUser.info.task_id : undefined,
             expectedUserID: lastUser?.info.role === "user" ? lastUser.info.id : undefined,
-          })
+          }).pipe(Effect.orElseSucceed(() => false))
           if (!compacted) {
             if (!runnerOwnsIdle)
               yield* status.set(input.sessionID, { type: "idle" }).pipe(Effect.catch(() => Effect.void))
@@ -8725,22 +8877,24 @@ End your turn by requesting a necessary clarification or by submitting the finis
         }
         const existing = runs.get(lane.agentID)
         if (existing) {
-          yield* Deferred.await(existing)
+          yield* Deferred.await(existing.done)
+          if (existing.blockedRevision != null && inboxControllerRef.current &&
+            (yield* inboxControllerRef.current.observeInput(lane, -1)) <= existing.blockedRevision) return undefined
           return yield* laneKick(lane, guard, requestedPrompt)
         }
         const done = yield* Deferred.make<void>()
         const ownedRuns = runs
-        let missingSeedRevision: number | undefined
+        const run: LaneRun = { done }
         let claimedCount = 0
         let requeue = false
         const exit = yield* Effect.acquireUseRelease(
-          Effect.sync(() => ownedRuns.set(lane.agentID, done)),
+          Effect.sync(() => ownedRuns.set(lane.agentID, run)),
           () => Effect.gen(function* () {
             const accepted = yield* (inboxControllerRef.current?.listAccepted(lane) ?? Effect.succeed([]))
             if (accepted.length === 0) return
             const revision = yield* (inboxControllerRef.current?.observeInput(lane, -1) ?? Effect.succeed(0))
             if (!(yield* resolveDrainSeed(sessions, actorRegistry, lane.sessionID, lane.agentID))) {
-              missingSeedRevision = revision
+              run.blockedRevision = revision
               return
             }
             const prompt = requestedPrompt ?? receiptPrompts.get(accepted[0].id)
@@ -8765,7 +8919,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     claimedCount += claimed.length
                     yield* settleClaims(lane, { runId, receipts: claimed, frontier: undefined }, Exit.failCause(exit.cause))
                   }).pipe(Effect.uninterruptible)
-                : Effect.void))
+                : Effect.void), Effect.catch((error) => blockClaim(lane, revision, error).pipe(Effect.as(undefined))))
               if (!claim) return undefined
               claimedCount += claim.receipts.length
               const claimOwner: ClaimOwner = { runId, receipts: claim.receipts, frontier: claim.claimFrontier }
@@ -8788,7 +8942,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
             const remaining = yield* (inboxControllerRef.current?.listAccepted(lane) ?? Effect.succeed([]))
             const revision = yield* (inboxControllerRef.current?.observeInput(lane, -1) ?? Effect.succeed(0))
             requeue = !(Exit.isFailure(exit) && isTurnCancelled(Exit.failCause(exit.cause))) && (Exit.isSuccess(exit) || claimedCount > 0) &&
-              remaining.length > 0 && (missingSeedRevision === undefined || revision > missingSeedRevision)
+              remaining.length > 0 && (run.blockedRevision == null || revision > run.blockedRevision)
           }))),
           () => Effect.sync(() => {
             ownedRuns.delete(lane.agentID)

@@ -94,7 +94,9 @@ export interface Interface {
     condition: string
     msgs: MessageV2.WithParts[]
     model: { providerID: ProviderID; modelID: ModelID }
-  }) => Effect.Effect<Verdict>
+    expiresAt?: number
+    hosted?: boolean
+  }) => Effect.Effect<Verdict | undefined, Error>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionGoal") {}
@@ -141,11 +143,7 @@ export const layer = Layer.effect(
       return goal.react
     })
 
-    const evaluate = Effect.fn("SessionGoal.evaluate")(function* (input: {
-      condition: string
-      msgs: MessageV2.WithParts[]
-      model: { providerID: ProviderID; modelID: ModelID }
-    }) {
+    const evaluate = Effect.fn("SessionGoal.evaluate")(function* (input: Parameters<Interface["evaluate"]>[0]) {
       const cfg = yield* config.get()
       const resolved = yield* provider.getModel(input.model.providerID, input.model.modelID)
       const language = yield* provider.getLanguage(resolved)
@@ -195,6 +193,8 @@ export const layer = Layer.effect(
       const structuredOutput = ProviderTransform.structuredOutputOptions(resolved)
 
       const params = {
+        // SDK retries would bypass the turn cutoff checked before dispatch.
+        ...(input.expiresAt != null && { maxRetries: 0 }),
         experimental_telemetry: {
           isEnabled: cfg.experimental?.openTelemetry,
           tracer,
@@ -211,11 +211,14 @@ export const layer = Layer.effect(
         ],
         model: language,
         schema: Verdict,
-        providerOptions: structuredOutput && ProviderTransform.providerOptions(resolved, structuredOutput),
+        providerOptions: input.hosted || structuredOutput
+          ? ProviderTransform.providerOptions(resolved, { ...structuredOutput, ...(input.hosted && { store: false }) })
+          : undefined,
       } satisfies Parameters<typeof generateObject>[0]
 
+      if (input.expiresAt != null && Date.now() >= input.expiresAt) return undefined
       if (isOpenaiOauth) {
-        return yield* Effect.promise(async () => {
+        return yield* Effect.tryPromise(async () => {
           const result = streamObject({
             ...params,
             providerOptions: ProviderTransform.providerOptions(resolved, {
@@ -232,7 +235,7 @@ export const layer = Layer.effect(
         })
       }
 
-      return yield* Effect.promise(() => generateObject(params).then((r) => Verdict.parse(r.object)))
+      return yield* Effect.tryPromise(() => generateObject(params).then((r) => Verdict.parse(r.object)))
     })
 
     return Service.of({ set, get, clear, bumpReact, evaluate })

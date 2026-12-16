@@ -107,8 +107,8 @@ function variantFor(model: Provider.Model, effort: string) {
   const available = model.variants ?? {}
   const variant = available[effort]
   // This stateless endpoint has no session loop to own a clock or execute its tools.
-  if (variant && !Astra.local(model, effort)) return variant
-  const names = Object.keys(available).filter((name) => !Astra.local(model, name))
+  if (variant && !Astra.reserved(model, effort)) return variant
+  const names = Object.keys(available).filter((name) => !Astra.reserved(model, name))
   throw new RequestError(
     400,
     names.length === 0

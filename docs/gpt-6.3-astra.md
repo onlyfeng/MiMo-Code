@@ -4,7 +4,7 @@
 
 ## 已经配置好 Astra 的用户
 
-在现有模型的 `variants` 对象中加入下面这个成员。保留已有的普通档位、网关地址、凭据和上下文限制。
+在现有模型的 `variants` 对象中加入下面这个成员，即可使用本机时钟。保留已有的普通档位、网关地址、凭据和上下文限制。
 
 ```json
 {
@@ -14,7 +14,21 @@
 
 启用后重启 MiMo。在 TUI 选择模型后用 `/variants` 选中 `persistent`，也可以用默认快捷键 `Ctrl+T` 轮换档位。选回任意固定档位即可退出持续模式。等待过程中可以直接发新消息或停止当前任务。
 
-如果曾安装会自行改写请求的插件，请检查它是否会在已有 `variants.persistent` 时跳过注入。只让一个实现负责时钟和请求改写。回退旧版 MiMo 前，先移除这个配置成员，以便原插件恢复工作。
+如果曾安装会自行改写请求的插件，请检查它是否会在已有 `variants.persistent` 时跳过注入。只让一个实现负责时钟和请求改写。旧版时钟插件需要同时注册两个时钟工具、参数和请求头钩子，包装该提供方的 fetch 并实际标记请求。单独写 `reasoningEffort: "disabled"`、`reasoningEffort: "high"` 或 `mode: "local"` 都不能启用持续模式。无效档位从列表移除，之前保存的失效选择会在发送前提示重新选择。
+
+## 选择时钟和时限
+
+每个模型只配置一种 `persistent`。MiMo 不发送探测请求，也不会在两条协议之间自动切换。
+
+| 线路 | 放入 `variants` 的配置 | 运行方式 |
+| --- | --- | --- |
+| 支持 `disabled` 的第三方 Responses 网关 | `"persistent": { "astraClock": "local" }` | 本机读时和等待。默认从开始算 24 小时，经过 12 小时后在下一步续期 |
+| 同一类网关，单轮最多一小时 | `"persistent": { "astraClock": "local", "astraMaxDurationMs": 3600000 }` | 限制续期、时钟等待和请求重试。到期后不再启动下一步 |
+| 明确支持 [OpenAI 托管持续推理](https://developers.openai.com/api/docs/guides/persistent-reasoning) 的 Responses 线路 | `"persistent": { "astraClock": "hosted" }` | 服务端提供 `clock`，截止参数为 `24h`，省略 `reasoning.effort` |
+
+`astraMaxDurationMs` 仅适用于本机模式，填写正整数毫秒。从主任务第一次进入持续模式开始计时。工具回传、插话、自动压缩和重启都不会重置上限。独立新任务重新计时。时限约束后续调度，已发出的推理请求和正在运行的普通工具可能晚于截止时间返回。需要马上终止时使用会话停止操作。
+
+托管模式使用流式 HTTP 和 `store: false`，请求加密推理内容并关闭自动截断。MiMo 在同一轮中按顺序回传服务端的推理、消息、时钟及函数调用，另附已保存的客户端工具结果。切入托管模式时，已有对话通过 `configuration_update` 在新用户消息前启用时钟。切回普通档时，托管时间项不会进入普通请求。服务端没有确认首个截止时间时，MiMo 会停止，并阻止尚未执行的客户端函数。托管协议处于测试阶段，使用前请确认线路支持。
 
 ## 新增第三方提供方
 
@@ -58,11 +72,12 @@ mimo run --model test/alias --variant persistent "运行测试，跟进到测试
 ## 可用档位和运行范围
 
 - 未指定推理强度时，普通请求默认使用 `medium`，已有模型、Agent 和档位配置优先。缺少目录档位的自定义模型会提供 `low`、`medium`、`high`、`xhigh`、`max`。显式的目录档位和 `disabled: true` 仍然有效。
-- `persistent` 需要网关支持 `POST /responses`、`reasoning.effort = "disabled"`、developer 消息和普通函数调用。MiMo 通过本机实现时间工具，无需网关提供托管的 `clock` 工具。只支持 Chat Completions 的 `@ai-sdk/openai-compatible` 线路不能使用此功能。
-- 主会话在请求末尾携带一份动态时间提示。起始预算为 24 小时，经过 12 小时后在下一步续期。时间提示最多每秒更新一次，使用 UTC。模型可按任务目标提前结束，用户给定的更短时限和停止指令优先。该预算不保证运行时长，也不会启动后台定时任务。
+- 两种模式都要求实际模型使用 `@ai-sdk/openai` 的 `POST /responses`、推理能力、developer 消息和函数调用。本机模式要求网关接受 `reasoning.effort = "disabled"`。只支持 Chat Completions 的 `@ai-sdk/openai-compatible` 线路不能使用此功能。
+- 本机主会话在请求中保留一份完整时间提示，历史前缀不变时最多追加七条 UTC 时间更新，更新间隔至少一秒。相同请求重试复用原时间。历史改写、压缩、续期和切换线路会重建提示。模型可按任务目标提前结束，用户给定的更短时限和停止指令优先。该预算不保证运行时长，也不会启动后台定时任务。
 - `clock_curr_time` 读取本机时间和截止时间。`clock_sleep` 接受 1 至 43,200,000 毫秒的整数 `duration_ms`。新输入会唤醒等待，取消会中止等待。工具遵守会话权限和 Agent 工具白名单。可在 `permission` 中将 `clock_sleep` 设为 `"deny"`。
 - 内置提示词会引导模型先检查代码和上下文。确实需要用户决定且当前请求可调用 `question` 时，模型会收到使用该工具的指引，包括在回合结束时。自定义 Agent 提示词保持原样，计划审批仍由 `plan_exit` 处理。
-- 子代理、标题、网页辅助请求和 MaxMode 判官不使用主会话的本机时钟。无状态的 `/v1/chat/completions` 转发服务拒绝将本机 `persistent` 当作普通推理档位使用。
+- 子代理、标题、网页辅助请求和 MaxMode 判官不使用主会话时钟。MaxMode 只保存胜出候选的托管状态。无状态的 `/v1/chat/completions` 转发服务拒绝两种持续档位。
+- 单次只读提问使用 `/btw`。在使用持续档位的会话中，`/fork` 的 **Side chat (full session)** 会复制完整历史，优先选该模型可用的 `medium` 等固定档位。菜单会显示选中的档位，不改全局偏好。首次发送前，在同一台机器的 TUI 重开侧聊仍会使用该档位。发送后按侧聊自己的最新消息恢复。它是可继续对话、按会话权限使用工具的独立分叉。**Full session** 保留原档位，单独计时。命令行可用 `mimo run --continue --fork --variant medium "请解释这段代码"` 显式选择固定档位。
 
 持续任务频繁检索大型工作区时，可按项目配置 [Grep 和 Glob 的搜索范围](search-bounds.md)。搜索限制独立于模型和档位。
 
@@ -71,7 +86,10 @@ mimo run --model test/alias --variant persistent "运行测试，跟进到测试
 进程意外退出后，重新打开原会话。若 TUI 提示有可恢复的回合，执行 `/recover`。使用原数据库并以本机 `persistent` 恢复同一轮主任务时，MiMo 会沿用已保存的截止时间，即使模型从未调用过时钟。停机期间时间照常流逝，已到续期点的预算会在恢复时更新。重新打开会话本身不会启动任务，也不会重放中断的等待。
 
 - 工具回传、运行中插话和同一模型自动压缩后的内部续跑沿用本轮预算。任务完成、明确停止或改用普通档位执行后会清除预算。独立的新一轮任务和分叉会话单独计时。
-- 数据库迁移会新增本地表 `session_astra_budget`，只记录会话、当前用户消息和截止时间。历史记录保留实际工具调用和结果。动态时间提示不会写入消息历史或子代理前缀。
+- 本机表 `session_astra_budget` 记录会话、当前用户消息、滚动截止时间和可选的固定上限。动态时间提示不会写入消息历史或子代理前缀。
+- 托管模式的本地表 `session_astra_response` 在当前轮保留路线摘要和服务端原始输出，包括加密推理内容。恢复要求同一会话、回合、提供方、模型和 Responses 地址。压缩后保留服务端的原截止时间。会话完成、明确停止或切回普通档后清理托管记录。分叉不会复制这些记录。
+- 托管模式到期时，MiMo 会保留已收到的部分回答和工具结果。迟交工具结果导致的 HTTP 400 会显示原始错误。已到期的回合不能通过 `/recover` 自动续期。核对已完成的操作后，发一条新的用户消息继续，避免重复执行有副作用的操作。
+- 回退到只支持本机时钟的旧构建前，先停止活动任务，移除 `astraMaxDurationMs` 并改回受支持的本机配置或固定档。旧版本不会执行新时限。恢复旧插件前移除内置 `persistent` 配置。不要手工删除迁移记录。
 
 ## 订阅线路和附件
 
@@ -89,4 +107,4 @@ MiMo 的默认 OpenAI OAuth 路线使用 Codex Responses。OpenCode [按订阅�
 
 本实现参考 OpenCode 的 [Astra 档位](https://github.com/anomalyco/opencode/pull/70452)、[会话指令](https://github.com/anomalyco/opencode/pull/70814)、[预算和提醒](https://github.com/anomalyco/opencode/pull/70824)、[专用提示词](https://github.com/anomalyco/opencode/pull/70836)、[输入窗口策略](https://github.com/anomalyco/opencode/pull/70839) 和 [交互式决策](https://github.com/anomalyco/opencode/pull/71301)，以及 Codex 源码 `9596d6e4` 的 `codex-rs/core/src/session/time_reminder.rs` 和 `codex-rs/core/src/context/world_state/persistent_mode.rs`。
 
-在 `packages/cli` 下执行 `bun test --timeout 120000 ./test/session/astra.test.ts` 可用本机 Responses 测试服务验证工具可见性、插话、停止、跨进程恢复、自动压缩和会话隔离，无需外部 API 密钥。
+在 `packages/cli` 下执行 `bun test --timeout 120000 ./test/session/astra.test.ts ./test/session/astra-hosted.test.ts` 可用本机 Responses 测试服务验证两种协议、工具可见性、插话、停止、跨进程恢复、自动压缩和会话隔离，无需外部 API 密钥。环回测试可比较实际请求前缀，线上缓存命中率仍需依据服务端用量统计。

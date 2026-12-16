@@ -10,6 +10,8 @@ import { Plugin } from "@/plugin"
 import { Snapshot } from "@/snapshot"
 import { SnapshotWritten } from "@/snapshot/written"
 import * as Session from "./session"
+import * as AstraHosted from "./astra-hosted"
+import * as AstraClock from "./astra-clock"
 import { classifyAssistantStep, isStreamIncomplete, isTerminalFinish } from "./classify"
 import { LLM } from "./llm"
 import { MessageV2 } from "./message-v2"
@@ -124,6 +126,8 @@ export function shouldAutoResumeAfterTools(input: {
 export type ProposedToolCall = {
   toolCallId: string
   toolName: string
+  providerExecuted?: boolean
+  providerResult?: Extract<LLM.Event, { type: "tool-result" | "tool-error" }>
   input: Record<string, any>
   providerMetadata?: Record<string, any>
 }
@@ -134,7 +138,8 @@ export type ProposedToolCall = {
  * processor can replay it: lay down the reasoning/text parts and actually
  * execute the tool calls via the execute-bearing tools.
  */
-export type ReplayInput = {
+export type ReplayInput = Pick<LLM.StreamInput, "astraExpiresAt" | "astraHosted"> & {
+  commitHosted?: () => void
   reasoning?: string
   reasoningMetadata?: Record<string, any>
   text?: string
@@ -172,6 +177,7 @@ export type ReplayInput = {
 
 export interface Handle {
   readonly toolGate: ToolGate
+  readonly afterToolApproval: (callID: string) => Effect.Effect<void>
   readonly registerTool: (name: string) => void
   readonly executeTool: <A, E, R>(
     tool: string,
@@ -301,6 +307,15 @@ export const layer: Layer.Layer<
       // so capturing inside the event handler can be too late.
       const initialSnapshot = yield* snapshot.track()
       const toolGate = new ToolGate()
+      let clock: Pick<LLM.StreamInput, "astraExpiresAt" | "astraHosted"> | undefined
+      const checkToolTime = Effect.suspend(() => {
+        const deadline = clock?.astraHosted?.cutoff ?? clock?.astraExpiresAt
+        if (deadline == null || Date.now() < deadline) return Effect.void
+        return Effect.fail(new MessageV2.ModelError({
+          message: clock?.astraHosted ? AstraHosted.expired : AstraClock.expired,
+          metadata: { astraDeadline: "true" },
+        }))
+      })
       let toolScope = yield* Scope.make()
       let toolsClosed = false
       const closeTools = () => Effect.gen(function* () {
@@ -531,6 +546,8 @@ export const layer: Layer.Layer<
         const execution = Effect.gen(function* () {
           yield* Deferred.await(toolReady(callID))
           return yield* toolGate.run(options?.gateTool ?? tool, callID, Effect.gen(function* () {
+            // The call may have waited behind an earlier tool since registration.
+            yield* checkToolTime
             const call = ctx.toolcalls[callID]
             if (!call) return yield* Effect.fail(new Error("Tool call is not registered"))
             yield* session.mutateToolPart(call, (part) => {
@@ -569,7 +586,18 @@ export const layer: Layer.Layer<
         if (ctx.textNgramMonitor.append(text)) ctx.textNgramRepeat = true
       }
 
+      let lateTool: InstanceType<typeof MessageV2.ModelError> | undefined
       const handleEvent = Effect.fnUntraced(function* (value: StreamEvent) {
+        if ((value.type === "tool-input-start" || value.type === "tool-call") && !value.providerExecuted) {
+          const check = yield* Effect.result(checkToolTime)
+          if (check._tag === "Failure") {
+            // Keep draining the stream while earlier tools finish. The executor
+            // checks the same cutoff before starting this call.
+            lateTool = check.failure
+            if (value.type === "tool-call") yield* Deferred.succeed(toolReady(value.toolCallId), undefined)
+            return
+          }
+        }
         switch (value.type) {
           case "start":
             // First provider frame of this process() marks busy. Later frames belong
@@ -595,7 +623,7 @@ export const layer: Layer.Layer<
               // displayed thinking duration reflects the real candidate latency
               // instead of the ~1ms synthetic replay. Live streams omit `time`.
               time: { start: (value as { time?: { start: number } }).time?.start ?? Date.now() },
-              metadata: value.providerMetadata,
+              metadata: clock?.astraHosted ? undefined : value.providerMetadata,
             }
             yield* session.updatePart(ctx.reasoningMap[value.id])
             ctx.stepPartIds.push(ctx.reasoningMap[value.id].id)
@@ -606,7 +634,7 @@ export const layer: Layer.Layer<
             if (!(value.id in ctx.reasoningMap)) return
             ctx.reasoningMap[value.id].text += value.text
             checkTextNgram(value.text)
-            if (value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
+            if (!clock?.astraHosted && value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
             yield* session.updatePartDelta({
               sessionID: ctx.reasoningMap[value.id].sessionID,
               messageID: ctx.reasoningMap[value.id].messageID,
@@ -621,7 +649,7 @@ export const layer: Layer.Layer<
             // oxlint-disable-next-line no-self-assign -- reactivity trigger
             ctx.reasoningMap[value.id].text = ctx.reasoningMap[value.id].text
             ctx.reasoningMap[value.id].time = { ...ctx.reasoningMap[value.id].time, end: Date.now() }
-            if (value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
+            if (!clock?.astraHosted && value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
             yield* session.updatePart(ctx.reasoningMap[value.id])
             delete ctx.reasoningMap[value.id]
             return
@@ -687,7 +715,7 @@ export const layer: Layer.Layer<
                 time: { start: Date.now() },
               },
               metadata: match.metadata?.providerExecuted || value.providerExecuted
-                ? { ...value.providerMetadata, providerExecuted: true }
+                ? { ...value.providerMetadata, providerExecuted: true, ...(clock?.astraHosted && { astraHosted: true }) }
                 : value.providerMetadata,
             }))
             yield* Deferred.succeed(toolReady(value.toolCallId), undefined)
@@ -831,6 +859,12 @@ export const layer: Layer.Layer<
                 messageID: ctx.assistantMessage.parentID,
               })
               .pipe(Effect.ignore, Effect.forkIn(scope))
+            if (lateTool || (value.rawFinishReason === "reasoning_deadline_exceeded" && ctx.assistantMessage.variant === "persistent")) {
+              // This is a terminal provider finish, not a broken stream.
+              // Keep the partial text and the provider's usage accounting.
+              yield* halt(lateTool ?? new MessageV2.ModelError({ message: AstraHosted.expired }))
+              return
+            }
             if (
               !ctx.assistantMessage.summary &&
               ctx.compactsOnUsage !== false &&
@@ -851,14 +885,15 @@ export const layer: Layer.Layer<
               type: "text",
               text: "",
               time: { start: Date.now() },
-              metadata: value.providerMetadata,
+              // Hosted replies are never stored by the provider. Their IDs cannot be referenced on later turns.
+              metadata: clock?.astraHosted ? undefined : value.providerMetadata,
             }
             ctx.textPartPersisted = false
             return
 
           case "text-delta":
             if (!ctx.currentText) return
-            if (value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
+            if (!clock?.astraHosted && value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
             if (!value.text) return
             if (!ctx.firstTokenAt) ctx.firstTokenAt = Date.now()
             if (!ctx.textPartPersisted) {
@@ -894,7 +929,7 @@ export const layer: Layer.Layer<
               const end = Date.now()
               ctx.currentText.time = { start: ctx.currentText.time?.start ?? end, end }
             }
-            if (value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
+            if (!clock?.astraHosted && value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
             if (!ctx.currentText.text) {
               if (ctx.textPartPersisted) {
                 const partID = yield* session.removePart({
@@ -1010,13 +1045,22 @@ export const layer: Layer.Layer<
         // Explain a route mismatch only after the retry decision. Keep the original
         // response and the selected variant so a later turn can use the same route.
         if (
-          stream?.astraPersistent &&
+          stream?.astraPersistent === "local" &&
           MessageV2.APIError.isInstance(error) &&
           error.data.statusCode === 400 &&
           /\bunsupported reasoning effort\s*:?\s*["']?disabled\b/i.test(error.data.message)
         ) {
           error.data.message +=
             '\nAstra Persistent requires a Responses route that accepts reasoning.effort="disabled". Check the gateway route or choose a fixed effort in /variants.'
+        }
+        if (stream?.astraHosted && MessageV2.APIError.isInstance(error) && error.data.statusCode === 400 &&
+          /reasoning_deadline_exceeded|(?:reasoning |persistent )?deadline (?:has )?(?:expired|exceeded|passed)/i.test(
+            error.data.responseBody ?? error.data.message,
+          )) {
+          const recorded = yield* Effect.try({ try: stream.astraHosted.markExpired, catch: (cause) => cause })
+            .pipe(Effect.catch(() => Effect.succeed(false)))
+          error.data.message += "\nAstra hosted Persistent expired. Start a new turn with the saved tool results."
+          if (!recorded) error.data.message += " The expiry could not be saved locally."
         }
         ctx.assistantMessage.error = error
         yield* bus.publish(Session.Event.Error, {
@@ -1033,6 +1077,7 @@ export const layer: Layer.Layer<
 
       const process = Effect.fn("SessionProcessor.process")(function* (streamInput: LLM.StreamInput) {
         slog.info("process")
+        clock = streamInput
         ctx.needsOverflowHandling = false
         const cfg = yield* config.get()
         ctx.shouldBreak = cfg.experimental?.continue_loop_on_deny !== true
@@ -1191,9 +1236,9 @@ export const layer: Layer.Layer<
               (cause) => !Cause.hasInterruptsOnly(cause),
               (cause) => Effect.fail(Cause.squash(cause)),
             ),
-            Effect.tapError(() =>
+            Effect.tapError((error) =>
               Effect.gen(function* () {
-                if (!ctx.retrySafe) return
+                if (!ctx.retrySafe || (MessageV2.ModelError.isInstance(error) && error.data.metadata?.astraDeadline === "true")) return
                 for (const partId of ctx.stepPartIds) {
                   yield* session.removePart({
                     sessionID: ctx.sessionID,
@@ -1209,7 +1254,7 @@ export const layer: Layer.Layer<
                 parse,
                 phase: "stream",
                 budget: (decision) => SessionRetry.budgetFor(retryConfig, decision),
-                cap: systemAgent ? SessionRetry.boundForSystemAgent : undefined,
+                cap: AstraClock.retryCap(streamInput, systemAgent ? SessionRetry.boundForSystemAgent : undefined),
                 jitterRatio: retryConfig.jitterRatio,
                 replaySafe: () => ctx.retrySafe,
                 silentRetry: (error) => isMain && SessionRetry.isGptServerOverloadedError(error),
@@ -1369,6 +1414,7 @@ export const layer: Layer.Layer<
 
       const replay = Effect.fn("SessionProcessor.replay")(function* (input: ReplayInput) {
         slog.info("replay", { toolCalls: input.toolCalls.length, finish: input.finishReason })
+        clock = input
         ctx.needsOverflowHandling = false
         ctx.shouldBreak = (yield* config.get()).experimental?.continue_loop_on_deny !== true
 
@@ -1382,6 +1428,12 @@ export const layer: Layer.Layer<
 
         return yield* Effect.gen(function* () {
           yield* Effect.gen(function* () {
+            if (input.commitHosted) yield* Effect.try({
+              try: input.commitHosted,
+              catch: (cause) => new MessageV2.ModelError({
+                message: "Could not save the Astra hosted response. No tools were started.",
+              }, { cause }),
+            })
             ctx.currentText = undefined
             ctx.reasoningMap = {}
 
@@ -1443,10 +1495,12 @@ export const layer: Layer.Layer<
 
             for (const call of input.toolCalls) {
               if (ctx.needsOverflowHandling || ctx.blocked) break
+              if (!call.providerExecuted) yield* checkToolTime
               yield* handleEvent({
                 type: "tool-input-start",
                 id: call.toolCallId,
                 toolName: call.toolName,
+                providerExecuted: call.providerExecuted,
                 providerMetadata: call.providerMetadata,
               } as unknown as StreamEvent)
               yield* handleEvent({
@@ -1454,9 +1508,14 @@ export const layer: Layer.Layer<
                 toolCallId: call.toolCallId,
                 toolName: call.toolName,
                 input: call.input,
+                providerExecuted: call.providerExecuted,
                 providerMetadata: call.providerMetadata,
               } as unknown as StreamEvent)
 
+              if (call.providerExecuted) {
+                if (call.providerResult) yield* handleEvent(call.providerResult)
+                continue
+              }
               const t = input.tools[call.toolName]
               if (!t || !t.execute) {
                 yield* handleEvent({
@@ -1569,6 +1628,11 @@ export const layer: Layer.Layer<
 
       return {
         toolGate,
+        // Tool.Context.ask has no error channel. Settle the typed failure here
+        // before interrupting just the tool that was waiting for approval.
+        afterToolApproval: (callID) => checkToolTime.pipe(
+          Effect.catch((error) => failToolCall(callID, error.data.message).pipe(Effect.andThen(Effect.interrupt))),
+        ),
         registerTool: (name) => { localTools.add(name) },
         executeTool,
         get message() {

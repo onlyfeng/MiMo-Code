@@ -1011,7 +1011,7 @@ function hydrate(rows: (typeof MessageTable.$inferSelect)[]) {
 
 function providerMeta(metadata: Record<string, any> | undefined) {
   if (!metadata) return undefined
-  const { providerExecuted: _, ...rest } = metadata
+  const { providerExecuted: _, astraHosted: _hosted, ...rest } = metadata
   return Object.keys(rest).length > 0 ? rest : undefined
 }
 
@@ -1324,7 +1324,11 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
     }
 
     if (msg.info.role === "assistant") {
-      const differentModel = `${model.providerID}/${model.id}` !== `${msg.info.providerID}/${msg.info.modelID}`
+      // A stopped batch can already have side effects. Keep delivered text and
+      // completed call/result pairs, without the expired turn's provider state.
+      const expired = msg.info.variant === "persistent" && (msg.info.rawFinish === "reasoning_deadline_exceeded" ||
+        (ModelError.isInstance(msg.info.error) && msg.info.error.data.metadata?.astraDeadline === "true"))
+      const differentModel = expired || `${model.providerID}/${model.id}` !== `${msg.info.providerID}/${msg.info.modelID}`
       const syntheticGroups: Array<{
         tool: string
         callID: string
@@ -1377,7 +1381,7 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
       }
 
       if (
-        msg.info.error &&
+        msg.info.error && !expired &&
         !(
           AbortedError.isInstance(msg.info.error) &&
           msg.parts.some((part) => part.type !== "step-start" && part.type !== "reasoning")
@@ -1391,6 +1395,8 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
         parts: [],
       }
       for (const part of msg.parts) {
+        if (expired && !(part.type === "tool" && part.state.status === "completed") &&
+          !(part.type === "text" && !part.synthetic && !part.ignored && part.text.trim())) continue
         if (part.type === "text")
           assistantMessage.parts.push({
             type: "text",
@@ -1429,6 +1435,8 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
             const useProviderOutput =
               !part.state.time.compacted &&
               !differentModel &&
+              // The live journal restores native searches. Later turns need their inline output.
+              !part.metadata?.astraHosted &&
               part.state.providerOutput !== undefined &&
               Buffer.byteLength(safeStringify(part.state.providerOutput, { bigint: true }).serialized, "utf8") <=
                 MODEL_VISIBLE_TEXT_CAP_BYTES
