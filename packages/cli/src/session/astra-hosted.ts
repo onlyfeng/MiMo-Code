@@ -134,8 +134,11 @@ export function step(
   const digest = (msg: MessageV2.WithParts) => createHash("sha256").update(JSON.stringify(msg)).digest("hex")
   const original = new Map(messages.filter((msg) => anchors.has(msg.info.id)).map((msg) => [msg.info.id, digest(msg)]))
   let replay: ReplayRow[] = history
-  let deadline = rows.flatMap((row) => row.output).findLast(isDeadline)
-  const cutoff = () => timestamp(deadline)
+  // A new user message after a final answer can renew the server turn.
+  // Replay its latest deadline while keeping this task's original upper bound.
+  const deadlines = rows.flatMap((row) => row.output.filter(isDeadline))
+  let deadline = deadlines.at(-1)
+  const cutoff = () => timestamp(deadlines[0] ?? deadline)
   const timing = history.flatMap((row) => row.output.filter(isTiming))
   const floor = JSON.stringify([clock, reasoning, deadline])
   const estimate = (value: string): ModelMessage => ({ role: "system", content: value })
@@ -200,7 +203,7 @@ export function step(
         if (!exceeded && (next || !deadline) &&
           (typeof next?.deadline !== "string" || !Number.isFinite(Date.parse(next.deadline)) || !next.id))
           fail("Astra hosted Persistent requires a reasoning_deadline item. Check the route or select a fixed effort.")
-        if (!exceeded && next && deadline && Date.parse(String(next.deadline)) !== cutoff())
+        if (!exceeded && next && deadline && timestamp(next) !== timestamp(deadline) && next.reason !== "turn_start")
           fail("Astra hosted Persistent received a different deadline during a continuation.")
         pending = { ...owner, message_id: messageID, route, switch_user_id: switched ? startID : null, output, expired: exceeded }
         if (!defer) persist(pending)

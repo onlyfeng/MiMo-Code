@@ -10,6 +10,7 @@ import { Provider } from "../../src/provider"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { Session } from "../../src/session"
 import * as Clock from "../../src/session/astra-clock"
+import * as Hosted from "../../src/session/astra-hosted"
 import { SessionCompaction } from "../../src/session/compaction"
 import { Goal } from "../../src/session/goal"
 import { SessionModelSelection } from "../../src/session/model-selection"
@@ -482,6 +483,42 @@ it.live("a hosted answer that arrives after the deadline does not start a goal j
   }), { config }),
 )
 
+const verdict = (ok: boolean) => ({
+  id: "resp_judge", model: apiID, created_at: 1, status: "completed",
+  output: [message(JSON.stringify({ ok, reason: "Missing test results" }))],
+  usage: { input_tokens: 10, output_tokens: 10 },
+})
+
+it.live("hosted goal re-entry accepts turn_start but keeps the initial task cutoff", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const goal = yield* Goal.Service
+    const sessionID = (yield* sessions.create({ title: "Goal re-entry" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    yield* goal.set(sessionID, "Run the tests")
+    const initial = deadline(60000)
+    const renewal = { ...deadline(), id: "rd_next", reason: "turn_start" }
+    yield* llm.push(response([initial, message("I checked the files.")]))
+    yield* llm.error(200, verdict(false))
+    yield* llm.push(response([renewal, call("test")]))
+    yield* llm.error(400, { error: { message: "Invalid parameter", type: "invalid_request_error" } })
+    const stopped = yield* prompt.prompt({ ...base, sessionID })
+    expect(stopped.info).toMatchObject({ error: { name: "APIError" } })
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(4)
+    const items = wire(hits[3].body, false)
+    expect(items.filter((item) => item.type === "reasoning_deadline")).toEqual([initial, renewal])
+    expect(items.at(-1)).toMatchObject({ type: "function_call_output", call_id: "test" })
+    const rows = yield* journal(sessionID)
+    const provider = yield* Provider.Service
+    const model = yield* provider.getModel(ref.providerID, ref.modelID)
+    const messages = yield* sessions.messages({ sessionID })
+    const step = yield* storage(() => Hosted.step(sessionID, rows[0].user_id, undefined, MessageID.ascending(), model, messages))
+    expect(step.cutoff).toBe(Date.parse(initial.deadline))
+  }), { config }),
+)
+
 it.live("a failed hosted goal continuation stops after one judge request", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
     const sessions = yield* Session.Service
@@ -495,11 +532,6 @@ it.live("a failed hosted goal continuation stops after one judge request", () =>
       BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`)
     const cutoff = deadline()
     yield* llm.push(response([cutoff, message("I checked the files.")]))
-    const verdict = (ok: boolean) => ({
-      id: "resp_judge", model: apiID, created_at: 1, status: "completed",
-      output: [message(JSON.stringify({ ok, reason: "Missing test results" }))],
-      usage: { input_tokens: 10, output_tokens: 10 },
-    })
     yield* llm.error(200, verdict(false))
     yield* llm.error(200, verdict(true))
     const stopped = yield* prompt.prompt({ ...base, sessionID }).pipe(Effect.timeout("10 seconds"))
