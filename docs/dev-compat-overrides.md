@@ -369,8 +369,8 @@ behavior inherited from main.
   with a capped system-tail catalog were dropped once by main's migration
   `20261210000000_migrate_legacy_session_records`, so compat keeps main's
   system-tail recognizer.
-  Request preflight accounts for system/messages, treats current-turn context
-  as unshrinkable, includes only active tool schemas, and uses the inherited
+  Request preflight accounts for system/messages, protects current user input
+  and turn instructions, includes only active tool schemas, and uses the inherited
   effective window, including `MIMOCODE_COMPACTION_MAX_CONTEXT` and the
   upstream ratio trigger. The estimator serializes complete active tool
   schemas with JSON.stringify; the former 80 KiB estimation-only cutoff is
@@ -395,11 +395,12 @@ behavior inherited from main.
   from a compaction summary, or from a step on another model; the estimate then
   decides, as it does when the measured request also reaches the trigger. A
   measurement never raises an estimate. The recovery floor and the no-progress
-  test keep using the estimate. Since upstream #2888 the shared overflow
-  compaction that recovery routes to summarizes the current turn instead of
-  replaying it, so the floor is a conservative bound on what recovery keeps:
-  the active request reaches the next request through the summary and the
-  synthetic continuation, not verbatim. Shared thresholds do not imply identical
+  test keep using the estimate. Since upstream #2888 overflow compaction can
+  summarize the active turn. Once the source boundary is verified, the floor
+  excludes the turn's assistant and tool history while retaining user messages,
+  attachment envelopes, turn instructions and the full frozen fork prefix.
+  An uncertain boundary keeps the entire conversion. The summary and synthetic
+  continuation carry the task forward. Shared thresholds do not imply identical
   trigger timing. It routes recoverable
   overflow to existing recovery and distinguishes an unrecoverable static prefix.
   The shared rebuild helper reloads the latest persisted same-actor messages
