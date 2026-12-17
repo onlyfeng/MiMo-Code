@@ -1004,7 +1004,9 @@ export const layer: Layer.Layer<
         const error = parse(e)
         if (MessageV2.ContextOverflowError.isInstance(error)) {
           ctx.needsOverflowHandling = true
-          yield* bus.publish(Session.Event.Error, { sessionID: ctx.sessionID, error })
+          // The prompt loop can recover this step. Only bounded agents have
+          // no context management and must report the rejection immediately.
+          if (ctx.compactsOnUsage === false) yield* bus.publish(Session.Event.Error, { sessionID: ctx.sessionID, error })
           return
         }
         ctx.assistantMessage.error = error
