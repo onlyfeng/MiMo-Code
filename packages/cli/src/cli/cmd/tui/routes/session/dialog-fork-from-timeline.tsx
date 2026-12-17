@@ -5,17 +5,19 @@ import type { TextPart } from "@mimo-ai/sdk/v2"
 import { Locale } from "@/util"
 import { useSDK } from "@tui/context/sdk"
 import { useKV } from "@tui/context/kv"
+import { useLocal } from "@tui/context/local"
 import { useRoute } from "@tui/context/route"
 import { useDialog, type DialogContext } from "../../ui/dialog"
 import type { PromptInfo } from "@tui/component/prompt/history"
 import { strip } from "@tui/component/prompt/part"
 import * as Model from "@tui/util/model"
 
-export function DialogForkFromTimeline(props: { sessionID: string; onMove: (messageID?: string) => void }) {
+export function DialogForkFromTimeline(props: { sessionID: string; persistent?: boolean; onMove: (messageID?: string) => void }) {
   const sync = useSync()
   const dialog = useDialog()
   const sdk = useSDK()
   const kv = useKV()
+  const local = useLocal()
   const route = useRoute()
 
   onMount(() => {
@@ -25,7 +27,10 @@ export function DialogForkFromTimeline(props: { sessionID: string; onMove: (mess
   const options = createMemo((): DialogSelectOption<string | undefined>[] => {
     const messages = sync.data.message[props.sessionID]?.["main"] ?? []
     const last = messages.findLast((message) => message.role === "user")?.model
-    const side = last?.variant === "persistent"
+    const current = local.model.current()
+    const active =
+      current && current.providerID === last?.providerID && current.modelID === last.modelID && props.persistent
+    const side = last && (last.variant === "persistent" || active)
       ? Model.sideChatVariant(Model.get(sync.data.provider, last.providerID, last.modelID))
       : undefined
     const fork = async (dialog: DialogContext, variant?: string) => {

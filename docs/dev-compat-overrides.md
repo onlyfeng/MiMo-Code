@@ -47,7 +47,8 @@ Retired identifier: DC-PROVIDER-001 moved to shared FC-053 on 2026-11-07 and is 
 The [Astra configuration guide](gpt-6.3-astra.md) covers model aliases, third-party
 gateways and the local and hosted clocks. Match the API ID on `@ai-sdk/openai`. Keep the
 selected harness and custom Agent instructions. Supply the five ordinary efforts
-when catalog levels are absent and default to medium before user overrides.
+when catalog levels are absent. Prefer medium among available fixed efforts
+before user overrides. An explicitly empty catalog suppresses automatic effort.
 
 Validate the reserved Astra variant both in the catalog and before dispatch.
 Keep a disabled-only legacy entry only with the clock plugin's tools, hooks,
@@ -75,7 +76,11 @@ Replay `session_astra_response` only for the owning turn and route. Commit
 the winning MaxMode draw before executing tools. A deadline error preserves
 partial content and completed tool results without automatic renewal.
 Ordinary forks inherit the selection with independent timing. A side chat
-uses an available fixed effort without persisting a new default.
+uses the configured ordinary effort when available, even when the parent
+inherits Persistent. Revalidate the effort before the first side-chat turn.
+The TUI `/persistent` toggle remembers the previous selection per session and
+model without writing the shared preference (FC-030). Exercise these paths
+in `test/cli/tui/variant-resume.test.tsx` and `test/cli/tui/model.test.ts`.
 Only add the built-in decision guidance when the request exposes `question`.
 Keep custom prompts intact and reserve `plan_exit` for plan approval.
 

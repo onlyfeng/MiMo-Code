@@ -12,7 +12,9 @@
 }
 ```
 
-启用后重启 MiMo。在 TUI 选择模型后用 `/variants` 选中 `persistent`，也可以用默认快捷键 `Ctrl+T` 轮换档位。选回任意固定档位即可退出持续模式。等待过程中可以直接发新消息或停止当前任务。
+启用后重启 MiMo。在 TUI 选择模型后，输入 `/persistent` 切换当前会话的持续模式。命令本身不会创建会话或请求模型。首页的选择随第一条消息进入新会话。切换从下一条消息生效，正在运行的任务仍可通过插话或停止操作控制。
+
+再次输入 `/persistent` 会优先恢复本次开启前的有效档位。重启后或原档位失效时，优先使用模型配置的普通档位，其次是可用的 `medium`，再按目录顺序选择第一个可用的固定档位。没有固定档位时切回显式 Default，避免重新继承 Agent 的持续模式。切换不会改写跨会话保存的偏好。要保存长期偏好，用 `/variants` 或默认快捷键 `Ctrl+T`。已有同名服务端命令时，从命令面板切换持续模式。
 
 如果曾安装会自行改写请求的插件，请检查它是否会在已有 `variants.persistent` 时跳过注入。只让一个实现负责时钟和请求改写。旧版时钟插件需要同时注册两个时钟工具、参数和请求头钩子，包装该提供方的 fetch 并实际标记请求。单独写 `reasoningEffort: "disabled"`、`reasoningEffort: "high"` 或 `mode: "local"` 都不能启用持续模式。无效档位从列表移除，之前保存的失效选择会在发送前提示重新选择。
 
@@ -71,13 +73,13 @@ mimo run --model test/alias --variant persistent "运行测试，跟进到测试
 
 ## 可用档位和运行范围
 
-- 未指定推理强度时，普通请求默认使用 `medium`，已有模型、Agent 和档位配置优先。缺少目录档位的自定义模型会提供 `low`、`medium`、`high`、`xhigh`、`max`。显式的目录档位和 `disabled: true` 仍然有效。
+- 普通请求优先使用已有模型、Agent 和档位配置。没有目录声明的自定义模型提供 `low`、`medium`、`high`、`xhigh`、`max`，默认使用 `medium`。如果目录只提供部分档位或用 `disabled: true` 关闭了某档，自动选择只考虑仍可用的固定档位。没有可用固定档位或目录显式声明空列表时，MiMo 不自动填入推理强度。
 - 两种模式都要求实际模型使用 `@ai-sdk/openai` 的 `POST /responses`、推理能力、developer 消息和函数调用。本机模式要求网关接受 `reasoning.effort = "disabled"`。只支持 Chat Completions 的 `@ai-sdk/openai-compatible` 线路不能使用此功能。
 - 本机主会话在请求中保留一份完整时间提示，历史前缀不变时最多追加七条 UTC 时间更新，更新间隔至少一秒。相同请求重试复用原时间。历史改写、压缩、续期和切换线路会重建提示。模型可按任务目标提前结束，用户给定的更短时限和停止指令优先。该预算不保证运行时长，也不会启动后台定时任务。
 - `clock_curr_time` 读取本机时间和截止时间。`clock_sleep` 接受 1 至 43,200,000 毫秒的整数 `duration_ms`。新输入会唤醒等待，取消会中止等待。工具遵守会话权限和 Agent 工具白名单。可在 `permission` 中将 `clock_sleep` 设为 `"deny"`。
 - 内置提示词会引导模型先检查代码和上下文。确实需要用户决定且当前请求可调用 `question` 时，模型会收到使用该工具的指引，包括在回合结束时。自定义 Agent 提示词保持原样，计划审批仍由 `plan_exit` 处理。
 - 子代理、标题、网页辅助请求和 MaxMode 判官不使用主会话时钟。MaxMode 只保存胜出候选的托管状态。无状态的 `/v1/chat/completions` 转发服务拒绝两种持续档位。
-- 单次只读提问使用 `/btw`。在使用持续档位的会话中，`/fork` 的 **Side chat (full session)** 会复制完整历史，优先选该模型可用的 `medium` 等固定档位。菜单会显示选中的档位，不改全局偏好。首次发送前，在同一台机器的 TUI 重开侧聊仍会使用该档位。发送后按侧聊自己的最新消息恢复。它是可继续对话、按会话权限使用工具的独立分叉。**Full session** 保留原档位，单独计时。命令行可用 `mimo run --continue --fork --variant medium "请解释这段代码"` 显式选择固定档位。
+- 单次只读提问使用 `/btw`。在使用持续档位的会话中，`/fork` 的 **Side chat (full session)** 会复制完整历史，优先选用模型配置的普通档位，再尝试 `medium` 和其他可用固定档位。即使最后一条消息未记录档位，只要当前模型继承了持续模式，也可选择侧聊。没有可用固定档位时隐藏该入口。菜单显示选中的档位，不改全局偏好。首次发送前，在同一台机器的 TUI 重开侧聊会重新校验该档位。发送后按侧聊自己的最新消息恢复。侧聊可继续对话并按会话权限使用工具。**Full session** 保留历史档位，单独计时。命令行可用 `mimo run --continue --fork --variant medium "请解释这段代码"` 显式选择固定档位。
 
 持续任务频繁检索大型工作区时，可按项目配置 [Grep 和 Glob 的搜索范围](search-bounds.md)。搜索限制独立于模型和档位。
 
@@ -106,5 +108,7 @@ MiMo 的默认 OpenAI OAuth 路线使用 Codex Responses。OpenCode [按订阅�
 ## 实现参考
 
 本实现参考 OpenCode 的 [Astra 档位](https://github.com/anomalyco/opencode/pull/70452)、[会话指令](https://github.com/anomalyco/opencode/pull/70814)、[预算和提醒](https://github.com/anomalyco/opencode/pull/70824)、[专用提示词](https://github.com/anomalyco/opencode/pull/70836)、[输入窗口策略](https://github.com/anomalyco/opencode/pull/70839) 和 [交互式决策](https://github.com/anomalyco/opencode/pull/71301)，以及 Codex 源码 `9596d6e4` 的 `codex-rs/core/src/session/time_reminder.rs` 和 `codex-rs/core/src/context/world_state/persistent_mode.rs`。
+
+快捷切换和侧聊档位选择参考 [Codex 0.178.0](https://github.com/openai/codex/releases/tag/rust-v0.178.0) 和 [Codex 侧聊修复](https://github.com/openai/codex/pull/67983)。自动档位选择参考 [OpenCode 的网关能力限制](https://github.com/anomalyco/opencode/pull/71756)。
 
 在 `packages/cli` 下执行 `bun test --timeout 120000 ./test/session/astra.test.ts ./test/session/astra-hosted.test.ts` 可用本机 Responses 测试服务验证两种协议、工具可见性、插话、停止、跨进程恢复、自动压缩和会话隔离，无需外部 API 密钥。环回测试可比较实际请求前缀，线上缓存命中率仍需依据服务端用量统计。

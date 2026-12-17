@@ -1,6 +1,6 @@
 import { createStore } from "solid-js/store"
 import { createSimpleContext } from "./helper"
-import { batch, createEffect, createMemo, createSignal } from "solid-js"
+import { batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { useSync } from "@tui/context/sync"
 import { useTheme } from "@tui/context/theme"
 import { uniqueBy } from "remeda"
@@ -14,6 +14,7 @@ import { useSDK } from "./sdk"
 import { RGBA } from "@opentui/core"
 import { Filesystem } from "@/util"
 import * as Model from "../util/model"
+import { isAstra63 } from "@/provider/openai-responses"
 import { useLanguage } from "@tui/context/language"
 
 export { parse as parseModel } from "../util/model"
@@ -182,6 +183,19 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       // resumed model. model.json holds the saved choice every TUI process shares.
       const [resumed, setResumed] = createSignal<{ key: string; value: string; sessionID?: string }>()
 
+      // /persistent belongs to the session and the actual model selection. Keep
+      // the return variant across visits without writing the shared model.json.
+      type Toggle = { value: string; previous?: string; messageID?: string }
+      const [toggles, setToggle] = createStore<Record<string, Toggle | undefined>>({})
+      const scope = () => route.data.type === "session" ? route.data.sessionID : "home"
+      const toggleKey = (key: string) => `${scope()}/${key}`
+      createEffect(() => {
+        if (route.data.type !== "home") return
+        onCleanup(() => {
+          for (const key of Object.keys(toggles)) if (key.startsWith("home/")) setToggle(key, undefined)
+        })
+      })
+
       function save() {
         if (!modelStore.ready) {
           state.pending = true
@@ -228,6 +242,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             fallbackModel,
           ) ?? undefined
         )
+      })
+
+      const currentInfo = createMemo(() => {
+        const m = currentModel()
+        return m && Model.get(sync.data.provider, m.providerID, m.modelID)
       })
 
       return {
@@ -360,6 +379,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             const m = currentModel()
             if (!m) return undefined
             const key = `${m.providerID}/${m.modelID}`
+            const toggle = toggles[toggleKey(key)]
+            if (toggle) return toggle.value
             const r = resumed()
             if (r?.key === key && (!r.sessionID || (route.data.type === "session" && route.data.sessionID === r.sessionID)))
               return r.value
@@ -376,17 +397,59 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             return this.current() ?? (this.selected() === "default" ? "" : undefined)
           },
           list() {
+            return Object.keys(currentInfo()?.variants ?? {})
+          },
+          effective(implicit?: string) {
+            // An unavailable ordinary choice is omitted on the wire, so the
+            // agent can supply the effort. A stale Persistent still needs an exit.
+            const selected = this.selected()
+            if (selected === "persistent" || selected === "default") return selected
             const m = currentModel()
-            if (!m) return []
-            const provider = sync.data.provider.find((x) => x.id === m.providerID)
-            const info = provider?.models[m.modelID]
-            if (!info?.variants) return []
-            return Object.keys(info.variants)
+            const a = agent.current()
+            const inherited = m && a?.model?.providerID === m.providerID && a.model.modelID === m.modelID
+              ? a.variant
+              : undefined
+            return this.current() ?? implicit ?? inherited
+          },
+          persistent(implicit?: string) {
+            return this.effective(implicit) === "persistent"
+          },
+          canTogglePersistent(implicit?: string) {
+            const info = currentInfo()
+            if (!info?.api || !isAstra63(info.api.id)) return false
+            if (this.persistent(implicit)) return true
+            const clock = info.variants?.persistent?.astraClock
+            return info.api.npm === "@ai-sdk/openai" && (clock === "local" || clock === "hosted" || clock === "plugin")
+          },
+          togglePersistent(implicit?: string) {
+            const m = currentModel()
+            if (!m || !this.canTogglePersistent(implicit)) return undefined
+            const key = toggleKey(`${m.providerID}/${m.modelID}`)
+            const messageID = sync.data.message[scope()]?.main?.findLast((msg) => msg.role === "user")?.id
+            const previous = this.effective(implicit)
+            if (previous !== "persistent") {
+              setToggle(key, { value: "persistent", previous, messageID })
+              return "persistent"
+            }
+            const restore = toggles[key]?.previous
+            const value = restore && (restore === "default" || this.list().includes(restore))
+              ? restore
+              : Model.sideChatVariant(currentInfo()) ?? "default"
+            setToggle(key, { value, previous: undefined, messageID })
+            return value
+          },
+          startSession(sessionID: string) {
+            const m = currentModel()
+            if (!m || route.data.type !== "home") return
+            const key = `${m.providerID}/${m.modelID}`
+            const draft = toggles[toggleKey(key)]
+            if (draft) setToggle(`${sessionID}/${key}`, { ...draft })
           },
           set(value: string | undefined) {
             const m = currentModel()
             if (!m) return
             const key = `${m.providerID}/${m.modelID}`
+            setToggle(toggleKey(key), undefined)
             if (resumed()?.key === key) setResumed(undefined)
             setModelStore("variant", key, value ?? "default")
             save()
@@ -394,10 +457,14 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           // Shows the variant a resumed session's message ran at, while its model
           // is the current one, without saving it. A message without one is no
           // choice, so the saved choice shows instead.
-          resume(model: { providerID: string; modelID: string; variant?: string }, sessionID?: string) {
-            setResumed(model.variant != null
-              ? { key: `${model.providerID}/${model.modelID}`, value: model.variant || "default", sessionID }
-              : undefined)
+          resume(model: { providerID: string; modelID: string; variant?: string }, sessionID?: string, messageID?: string) {
+            const key = `${model.providerID}/${model.modelID}`
+            const toggle = sessionID && toggles[`${sessionID}/${key}`]
+            const value = model.variant === "" ? "default" : model.variant
+            // A newer turn from another client takes precedence over an unsent choice.
+            if (toggle && toggle.messageID !== messageID && toggle.value !== value)
+              setToggle(`${sessionID}/${key}`, undefined)
+            setResumed(value != null ? { key, value, sessionID } : undefined)
           },
           cycle() {
             const variants = this.list()
