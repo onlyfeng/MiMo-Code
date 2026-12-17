@@ -658,6 +658,7 @@ export const layer: Layer.Layer<
           processor.message.error = new MessageV2.InvalidOutputError({ message }).toObject()
           processor.message.finish = "error"
           yield* session.updateMessage(processor.message)
+          yield* bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: processor.message.error })
         }
         yield* session.removeMessage({ sessionID: input.sessionID, messageID: input.parentID })
         return "stop" as const
@@ -674,6 +675,7 @@ export const layer: Layer.Layer<
           }).toObject()
           processor.message.finish = "error"
           yield* session.updateMessage(processor.message)
+          yield* bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: processor.message.error })
           return yield* rollback("Compaction exceeded the model context limit")
         }
         // Extreme fallback when even the stripped/shrunk summarization call
