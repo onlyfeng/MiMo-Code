@@ -2007,6 +2007,7 @@ describe("session.message-v2.toModelMessagesWithCurrentTurn", () => {
 
     expect(result.messages).toStrictEqual(await MessageV2.toModelMessages(input, mediaModel))
     expect(result.messages.map((message) => message.role)).toStrictEqual(["user", "assistant", "user", "assistant"])
+    expect(result.recoveryFloorMessages).toStrictEqual([result.messages[2]])
     expect(result.currentTurnMessages).toStrictEqual([
       {
         role: "user",
@@ -2082,6 +2083,7 @@ describe("session.message-v2.toModelMessagesWithCurrentTurn", () => {
       "tool",
       "user",
     ])
+    expect(result.recoveryFloorMessages).toStrictEqual([result.currentTurnMessages[0], result.currentTurnMessages[3]])
     expect(result.currentTurnMessages[0]).toStrictEqual({
       role: "user",
       content: [{ type: "text", text: "run current tool" }],
@@ -2121,6 +2123,7 @@ describe("session.message-v2.toModelMessagesWithCurrentTurn", () => {
 
     expect(result.messages.map((message) => message.role)).toStrictEqual(["user", "assistant", "user"])
     expect(result.currentTurnMessages).toStrictEqual(result.messages)
+    expect(result.recoveryFloorMessages).toStrictEqual(result.messages)
   })
 
   test("records the source boundary before dropping an empty current user message", async () => {
