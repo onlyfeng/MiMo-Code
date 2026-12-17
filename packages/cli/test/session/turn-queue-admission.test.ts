@@ -16,6 +16,7 @@ import { InboxLaneStateTable, InboxTable } from "../../src/inbox/inbox.sql"
 import { provideTmpdirServer } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import { reply, TestLLMServer } from "../lib/llm-server"
+import { observeSessionErrors } from "./compaction-overflow-fixture"
 
 const it = testEffect(Layer.mergeAll(AppLayer, CrossSpawnSpawner.defaultLayer, TestLLMServer.layer))
 const config = (url: string) => ({
@@ -918,6 +919,7 @@ describe("InboxController admission and claim acceptance without child execution
             }),
           )
           const { session, sessions, prompt } = yield* setup("A overflow compaction continue")
+          const errors = yield* observeSessionErrors(session.id)
           yield* llm.text("FIRST_TURN_ANSWER")
           yield* prompt.prompt({
             sessionID: session.id,
@@ -954,6 +956,7 @@ describe("InboxController admission and claim acceptance without child execution
           if (result.info.role !== "assistant") throw new Error("assistant result missing")
           expect(result.info.error).toBeUndefined()
           expect(result.parts.some((part) => part.type === "text" && part.text === "AFTER_OVERFLOW_REPLY")).toBe(true)
+          expect(errors).toEqual([])
           const inputs = yield* llm.inputs
           // Summary call includes the latest user turn and its completed tool step.
           const summaryReq = inputs[3] as { messages: { role: string; content: unknown }[] }
