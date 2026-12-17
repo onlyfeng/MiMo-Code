@@ -6810,9 +6810,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   handle.message.time.completed = Date.now()
                   yield* sessions.updateMessage(handle.message)
                 })
-                // Recovery-floor overflow is unrecoverable: compaction and checkpoint
-                // rebuild can remove old history, but not the fixed prefix, active turn,
-                // frozen fork prefix, or request-local synthetic messages.
+                // Keep the fixed and frozen prefixes, current user input and
+                // request-local instructions in the recovery floor.
                 const finalizeUnrecoverableOverflow = Effect.fn("SessionPrompt.finalizeUnrecoverableOverflow")(function* (
                   message: string,
                 ) {
@@ -7126,7 +7125,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                       toolChoice: isLastStep ? "none" : format.type === "json_schema" ? "required" : undefined,
                       agentID: lastUser.agentID,
                     },
-                    [...forkCtx.inheritedMessages, ...ownNewModelMsgs.currentTurnMessages, ...dispatchSyntheticMessages],
+                    [...forkCtx.inheritedMessages, ...ownNewModelMsgs.recoveryFloorMessages, ...dispatchSyntheticMessages],
                   ).pipe(
                     Effect.onExit((exit) =>
                       plugin
@@ -7440,7 +7439,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 }
 
                 const stepEffect = runStep(processArgs, [
-                  ...resolvedPrefix.prefix.currentTurnMessages,
+                  ...resolvedPrefix.prefix.recoveryFloorMessages,
                   ...dispatchSyntheticMessages,
                 ])
 

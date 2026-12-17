@@ -1553,14 +1553,18 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
     )
   const messages = yield* convert(visible(result))
   if (currentUserID === undefined || currentTurnUIIndex === undefined) {
-    return { messages, currentTurnMessages: messages }
+    return { messages, currentTurnMessages: messages, recoveryFloorMessages: messages }
   }
 
   const prefixMessages = yield* convert(visible(result.slice(0, currentTurnUIIndex)))
   if (!isDeepStrictEqual(messages.slice(0, prefixMessages.length), prefixMessages)) {
-    return { messages, currentTurnMessages: messages }
+    return { messages, currentTurnMessages: messages, recoveryFloorMessages: messages }
   }
-  return { messages, currentTurnMessages: messages.slice(prefixMessages.length) }
+  const currentTurnMessages = messages.slice(prefixMessages.length)
+  // Recovery can summarize assistant steps and tool results within a known
+  // turn. Keep all user input, including attachment envelopes, in the floor.
+  const recoveryFloorMessages = currentTurnMessages.filter((m) => m.role !== "assistant" && m.role !== "tool")
+  return { messages, currentTurnMessages, recoveryFloorMessages }
 })
 
 export const toModelMessagesEffect = Effect.fnUntraced(function* (
