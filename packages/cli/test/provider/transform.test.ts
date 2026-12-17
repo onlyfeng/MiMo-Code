@@ -8,6 +8,22 @@ import { ProviderTransform, type Provider } from "../../src/provider"
 import { DEFAULT_MAX_IMAGE_DIMENSION, imageDimensions } from "../../src/provider/image"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 
+test("Astra defaults respect gateway efforts and removed variants", () => {
+  const base = ProviderTest.model({ id: ModelID.make("gpt-6.3-astra") })
+  const defaults = (efforts?: string[], disabled?: string) => {
+    const model = { ...base, capabilities: { ...base.capabilities, reasoning: true, efforts } }
+    const variants = ProviderTransform.configuredVariants(model, disabled ? { [disabled]: { disabled: true } } : {})
+    return ProviderTransform.options({ model: { ...model, variants }, sessionID: "session-test" })
+  }
+  expect(defaults().reasoningEffort).toBe("medium")
+  expect(defaults(["high", "low"]).reasoningEffort).toBe("high")
+  expect(defaults(["high", "medium"]).reasoningEffort).toBe("medium")
+  expect(defaults(["medium", "low"], "medium").reasoningEffort).toBe("low")
+  expect(defaults(["medium"], "medium")).not.toHaveProperty("reasoningEffort")
+  expect(defaults([])).not.toHaveProperty("reasoningEffort")
+  expect(defaults([]).systemMessageMode).toBe("developer")
+})
+
 describe("ProviderTransform.options - setCacheKey", () => {
   const sessionID = "test-session-123"
 

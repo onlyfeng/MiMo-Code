@@ -13,9 +13,21 @@ test("Astra side chats choose an available fixed effort on the actual API model"
   const api = { id: "openai/gpt-6.3-astra-fast", npm: "@ai-sdk/openai", url: "https://gateway.example/v1" }
   const variants = { medium: { reasoningEffort: "medium" }, low: { reasoningEffort: "low" } }
   expect(Models.sideChatVariant({ api, variants })).toBe("medium")
+  expect(Models.sideChatVariant({ api, variants, options: { reasoningEffort: "low" } })).toBe("low")
+  expect(Models.sideChatVariant({ api, variants, options: { reasoningEffort: "low" } }, "medium")).toBe("medium")
+  expect(Models.sideChatVariant({ api, variants, options: { reasoningEffort: "low" } }, "high")).toBe("low")
+  expect(Models.sideChatVariant({ api, variants, options: { reasoningEffort: "disabled" } })).toBe("medium")
+  expect(Models.sideChatVariant({ api, variants: { high: { reasoningEffort: "high" }, low: variants.low } })).toBe("high")
+  expect(Models.sideChatVariant({ api, variants: {
+    low: { reasoningEffort: "low", disabled: true },
+    medium: { reasoningEffort: "high" },
+    high: { reasoningEffort: "high", astraClock: "local" },
+    persistent: { reasoningEffort: "disabled" },
+  } })).toBeUndefined()
   expect(Models.sideChatVariant({ api, variants: { low: variants.low } })).toBe("low")
   expect(Models.sideChatVariant({ api, variants: { persistent: { astraClock: "hosted" } } })).toBeUndefined()
   expect(Models.sideChatVariant({ api: { ...api, id: "other" }, variants })).toBeUndefined()
+  expect(Models.sideChatVariant({ api: { ...api, npm: "@ai-sdk/openai-compatible" }, variants })).toBeUndefined()
 })
 
 const providers = [

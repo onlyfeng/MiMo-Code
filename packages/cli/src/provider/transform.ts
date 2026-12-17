@@ -4,6 +4,7 @@ import type { JSONSchema7, JSONSchema7Definition } from "@ai-sdk/provider"
 import type { JSONSchema } from "zod/v4/core"
 import type * as Provider from "./provider"
 import * as Astra from "./astra"
+import { astraEfforts, astraFixedEffort } from "./openai-responses"
 import type * as ModelsDev from "./models"
 import { Flag } from "@/flag/flag"
 import {
@@ -1233,7 +1234,7 @@ export function structuredOutputOptions(model: Provider.Model) {
 export function variants(model: Provider.Model): Record<string, Record<string, any>> {
   if (!model.capabilities.reasoning) return {}
   const out: Record<string, Record<string, any>> = {}
-  for (const effort of model.capabilities.efforts ?? (Astra.matches(model.api) ? Astra.efforts : [])) {
+  for (const effort of model.capabilities.efforts ?? (Astra.matches(model.api) ? astraEfforts : [])) {
     const params = effortOptions(model, effort)
     if (params) out[effort] = params
   }
@@ -1473,7 +1474,8 @@ export function options(input: {
   // the vendor default unless a variant or config sets it.
   Object.assign(result, responsesReasoningTransport(input.model))
   if (input.model.capabilities.reasoning && Astra.matches(input.model.api)) {
-    result.reasoningEffort = "medium"
+    const effort = astraFixedEffort({ efforts: input.model.capabilities.efforts, variants: input.model.variants })
+    if (effort) result.reasoningEffort = effort
     result.systemMessageMode = "developer"
   }
 

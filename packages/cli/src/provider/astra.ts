@@ -3,8 +3,6 @@ import { isAstra63 } from "./openai-responses"
 import type { Model } from "./provider"
 import { isRecord } from "@/util/record"
 
-export const efforts = ["low", "medium", "high", "xhigh", "max"] as const
-
 // Match the API deployment, never a local display name, provider ID or legacy harness alias.
 export function matches(api: Pick<Model["api"], "npm" | "id">) {
   return api.npm === "@ai-sdk/openai" && isAstra63(api.id)

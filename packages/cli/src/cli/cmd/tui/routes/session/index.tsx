@@ -604,6 +604,7 @@ export function Session() {
       onSelect: (dialog) => {
         dialog.replace(() => (
           <DialogForkFromTimeline
+            persistent={prompt?.persistent}
             onMove={(messageID) => {
               if (!messageID) return
               const child = scroll.getChildren().find((child) => {

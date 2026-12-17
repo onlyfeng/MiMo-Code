@@ -3,16 +3,22 @@ import { contextWindow as overflowWindow } from "@/session/overflow"
 import { XIAOMI_CREDENTIAL_PROVIDER_IDS } from "@/provider/xiaomi-family"
 import { Locale, Token } from "@/util"
 import { compareMessageOrder } from "@/session/message-order"
-import { isAstra63 } from "@/provider/openai-responses"
+import { astraFixedEffort, isAstra63 } from "@/provider/openai-responses"
 
 type Selection = {
   providerID: string
   modelID: string
 }
 
-export function sideChatVariant(model: Pick<Model, "api" | "variants"> | undefined) {
+type AstraModel = Pick<Model, "api" | "variants"> & Partial<Pick<Model, "options" | "capabilities">>
+
+export function sideChatVariant(model: AstraModel | undefined, previous?: string) {
   if (model?.api?.npm !== "@ai-sdk/openai" || !isAstra63(model.api.id)) return undefined
-  return ["medium", "low", "high", "xhigh", "max"].find((key) => model.variants?.[key]?.reasoningEffort === key)
+  return astraFixedEffort({
+    efforts: model.capabilities?.efforts,
+    variants: model.variants ?? {},
+    preferred: [previous, model.options?.reasoningEffort],
+  })
 }
 
 export function index(list: Provider[] | undefined) {

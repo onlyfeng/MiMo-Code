@@ -73,6 +73,7 @@ export type PromptProps = {
 export type PromptRef = {
   focused: boolean
   current: PromptInfo
+  readonly persistent?: boolean
   set(prompt: PromptInfo): void
   reset(): void
   blur(): void
@@ -702,7 +703,7 @@ export function Prompt(props: PromptProps) {
   createEffect(() => {
     const sessionID = props.sessionID
     const msg = lastUserMessage()
-    if (!sessionID || !msg || (msg.model?.variant === "persistent" && !kv.ready)) return
+    if (!sessionID || !msg || !kv.ready) return
     // Only copied history gets the fork's initial choice. Its first new turn owns the variant thereafter.
     const key = `side_chat:${sessionID}`
     const side: (UserMessage["model"] & { created: number }) | undefined = kv.get(key)
@@ -718,17 +719,42 @@ export function Prompt(props: PromptProps) {
         if (!args.agent) local.agent.set(msg.agent)
         if (msg.model) {
           local.model.set(msg.model)
-          if (side && msg.time.created <= side.created && msg.model.variant === "persistent" &&
-            side.modelID === msg.model.modelID && side.providerID === msg.model.providerID)
-            local.model.variant.resume(side, sessionID)
-          else local.model.variant.resume(msg.model, sessionID)
+          if (side && msg.time.created <= side.created &&
+            side.modelID === msg.model.modelID && side.providerID === msg.model.providerID) {
+            // A catalog refresh may have removed the saved effort. Explicit
+            // Default prevents inheriting Persistent when no fixed level remains.
+            const info = Model.get(sync.data.provider, side.providerID, side.modelID)
+            const variant = Model.sideChatVariant(info, side.variant) ?? ""
+            local.model.variant.resume({ ...msg.model, variant }, sessionID, msg.id)
+          } else local.model.variant.resume(msg.model, sessionID, msg.id)
         }
       }
     }
   })
 
+  const inheritedVariant = () => modelPreview().selection?.variant
+  const persistent = () => local.model.variant.persistent(inheritedVariant())
+  const serverPersistent = () => sync.data.command.some((cmd) => cmd.name === "persistent")
   command.register(() => {
     return [
+      {
+        title: persistent()
+          ? t("tui.command.persistent.disable")
+          : t("tui.command.persistent.enable"),
+        value: "variant.persistent",
+        category: "agent",
+        enabled: local.model.variant.canTogglePersistent(inheritedVariant()),
+        slash: serverPersistent() ? undefined : { name: "persistent" },
+        onSelect: (dialog) => {
+          const next = local.model.variant.togglePersistent(inheritedVariant())
+          if (!next) return
+          dialog.clear()
+          toast.show({
+            variant: "info",
+            message: t("tui.command.persistent.changed", { variant: next }),
+          })
+        },
+      },
       {
         title: t("tui.command.prompt.clear.title"),
         value: "prompt.clear",
@@ -962,6 +988,9 @@ export function Prompt(props: PromptProps) {
   })
 
   const ref: PromptRef = {
+    get persistent() {
+      return persistent()
+    },
     get focused() {
       return input.focused
     },
@@ -1260,6 +1289,15 @@ export function Prompt(props: PromptProps) {
       : undefined
     const serverSlash = resolvePromptCommand(inputText, sync.data.command, t, pickedSkill)
 
+    // Pasted commands bypass autocomplete. Never create a session or send
+    // the local toggle as a prompt, including on unsupported models.
+    if (store.mode !== "shell" && inputText.startsWith("/") && inputText.trim() === "/persistent" && !serverPersistent()) {
+      if (clientSlash) clientSlash.onSelect()
+      else toast.show({ variant: "warning", message: t("tui.command.persistent.unavailable") })
+      ref.reset()
+      return true
+    }
+
     const configured = serverSlash && sync.data.command.find((cmd) => cmd.name === serverSlash.command)
     const commandAgent = configured?.agent ? sync.data.agent.find((a) => a.name === configured.agent) : undefined
     const subtask = configured?.subtask ?? (commandAgent ?? agent).mode === "subagent"
@@ -1291,6 +1329,7 @@ export function Prompt(props: PromptProps) {
       }
 
       sessionID = res.data.id
+      local.model.variant.startSession(sessionID)
     }
 
     const messageID = MessageID.ascending()

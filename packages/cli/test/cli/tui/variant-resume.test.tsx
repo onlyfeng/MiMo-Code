@@ -20,10 +20,10 @@ import { TuiConfigProvider } from "../../../src/cli/cmd/tui/context/tui-config"
 import type { TuiConfig } from "../../../src/cli/cmd/tui/config/tui"
 import { ToastProvider } from "../../../src/cli/cmd/tui/ui/toast"
 import { DialogProvider } from "../../../src/cli/cmd/tui/ui/dialog"
-import { CommandProvider } from "../../../src/cli/cmd/tui/component/dialog-command"
+import { CommandProvider, useCommandDialog } from "../../../src/cli/cmd/tui/component/dialog-command"
 import { FrecencyProvider } from "../../../src/cli/cmd/tui/component/prompt/frecency"
 import { PromptHistoryProvider } from "../../../src/cli/cmd/tui/component/prompt/history"
-import { PromptRefProvider } from "../../../src/cli/cmd/tui/context/prompt"
+import { PromptRefProvider, usePromptRef } from "../../../src/cli/cmd/tui/context/prompt"
 import { KeybindProvider } from "../../../src/cli/cmd/tui/context/keybind"
 import { PromptStashProvider } from "../../../src/cli/cmd/tui/component/prompt/stash"
 import { TuiPluginRuntime } from "../../../src/cli/cmd/tui/plugin"
@@ -50,6 +50,7 @@ const AGENTS = [
 function model(id: string) {
   return {
     id,
+    api: { id: id === FALLBACK.modelID ? "other" : "gpt-6.3-astra", npm: "@ai-sdk/openai", url: "https://gateway.example/v1" },
     providerID: "test",
     name: id,
     release_date: "2025-01-01",
@@ -59,7 +60,7 @@ function model(id: string) {
     tool_call: true,
     limit: { context: 100000, output: 10000 },
     cost: { input: 0, output: 0 },
-    options: {},
+    options: { reasoningEffort: "high" },
     variants: { low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" }, persistent: { astraClock: "local" } },
   }
 }
@@ -74,6 +75,7 @@ const PROVIDERS = [
     models: {
       "test-model": model("test-model"), "other-model": model("other-model"),
       plain: { ...model("plain"), variants: {} },
+      hosted: { ...model("hosted"), variants: { persistent: { astraClock: "hosted" } } },
     },
   },
 ]
@@ -94,12 +96,22 @@ function history(sessionID: string, entries: Entry[]) {
   }))
 }
 
-function createFetch(input: { entries: Entry[]; other?: Entry[]; history?: Promise<void> }) {
+type Fixture = {
+  entries: Entry[]
+  other?: Entry[]
+  history?: Promise<void>
+  serverCommand?: string
+  implicit?: string
+}
+
+function createFetch(input: Fixture) {
+  const writes: string[] = []
   const row = (id: string) => ({ id, projectID: "p", directory: DIR, title: "t", version: "test", time: { created: 1, updated: 1 } })
   const entries: Record<string, Entry[]> = { [SESSION]: input.entries, [OTHER]: input.other ?? [] }
   const handle = async (target: string | URL | Request) => {
     const request = target instanceof Request ? target : new Request(target)
     const url = new URL(request.url)
+    if (request.method === "POST" && url.pathname.startsWith("/session")) writes.push(url.pathname)
     const ok = (body: unknown) =>
       new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
     if (url.pathname === "/path")
@@ -109,9 +121,14 @@ function createFetch(input: { entries: Entry[]; other?: Entry[]; history?: Promi
     if (url.pathname === "/provider") return ok({ all: PROVIDERS, default: {}, connected: [], authenticated: [] })
     if (url.pathname === "/agent") return ok(AGENTS)
     if (url.pathname === "/vcs") return ok({ branch: "main" })
-    if (url.pathname === "/command") return ok([])
+    if (url.pathname === "/command") return ok(input.serverCommand ? [{ name: input.serverCommand, template: "test" }] : [])
+    if (url.pathname === "/experimental/model-selection") {
+      const selection: Entry & { variant?: string } = await request.json()
+      return ok({ ...selection.model, variant: selection.variant ?? input.implicit })
+    }
     if (url.pathname === "/experimental/workspace" || url.pathname === "/experimental/workspace/status") return ok([])
     if (url.pathname === "/session") return ok([row(SESSION), row(OTHER)])
+    if (url.pathname === `/session/${SESSION}/fork` && request.method === "POST") return ok(row(OTHER))
     const session = url.pathname.match(/^\/session\/(ses_[a-z]+)$/)?.[1]
     if (session && request.method === "GET") return ok(row(session))
     const messages = url.pathname.match(/^\/session\/([^/]+)\/message$/)?.[1]
@@ -122,7 +139,7 @@ function createFetch(input: { entries: Entry[]; other?: Entry[]; history?: Promi
     if (url.pathname.match(/^\/session\/[^/]+\/(todo|diff|actors|task|children|recovery)$/)) return ok([])
     return ok({})
   }
-  return Object.assign(handle, { preconnect: fetch.preconnect })
+  return Object.assign(handle, { preconnect: fetch.preconnect, writes })
 }
 
 const events: EventSource = {
@@ -173,13 +190,15 @@ function Providers(props: { fetch: typeof fetch; children: JSX.Element }) {
   )
 }
 
-async function mount(input: { entries: Entry[]; other?: Entry[]; history?: Promise<void> }) {
+async function mount(input: Fixture) {
   // App renders once the plugin runtime settles; stub the plugin load but keep
   // the slots, which host the session Prompt.
   const initSpy = spyOn(TuiPluginRuntime, "init").mockImplementation(async (init) => {
     setupSlots(init.api)
   })
   let ctx!: {
+    command: ReturnType<typeof useCommandDialog>
+    prompt: ReturnType<typeof usePromptRef>
     local: ReturnType<typeof useLocal>
     kv: ReturnType<typeof useKV>
     route: ReturnType<typeof useRoute>
@@ -189,24 +208,28 @@ async function mount(input: { entries: Entry[]; other?: Entry[]; history?: Promi
     done = resolve
   })
   function Probe() {
+    const command = useCommandDialog()
+    const prompt = usePromptRef()
     const local = useLocal()
     const kv = useKV()
     const route = useRoute()
     onMount(() => {
-      ctx = { local, route, kv }
+      ctx = { local, route, kv, command, prompt }
       done()
     })
     return <App />
   }
   try {
+    const http = createFetch(input)
     const app = await testRender(() => (
-      <Providers fetch={createFetch(input)}>
+      <Providers fetch={http}>
         <Probe />
       </Providers>
     ))
     await ready
     return {
       app,
+      writes: http.writes,
       ...ctx,
       destroy() {
         try {
@@ -277,6 +300,156 @@ describe("resuming a session's variant (FC-030)", () => {
   afterEach(async () => {
     await fs.rm(MODEL_FILE, { force: true })
   })
+
+  test("/persistent restores the previous variant only in the originating session and model", async () => {
+    await saveChoice({ "test/other-model": "high" })
+    const h = await mountAfterLoad([{ model: { ...RESUMED, variant: "low" } }], [{ agent: "plan", model: RESUMED }])
+    try {
+      await wait(() => resumed(h))
+      const slash = () => h.command.slashes().find((cmd) => cmd.display === "/persistent")
+      const enable = slash()
+      expect(enable).toBeDefined()
+      enable!.onSelect()
+      expect(h.local.model.variant.forRequest()).toBe("persistent")
+      expect(slash()?.description).not.toBe(enable!.description)
+      h.local.model.set(FALLBACK)
+      expect(slash()).toBeUndefined()
+      expect(h.local.model.variant.forRequest()).toBeUndefined()
+      h.local.model.set(RESUMED)
+      expect(h.local.model.variant.forRequest()).toBe("persistent")
+      h.route.navigate({ type: "session", sessionID: OTHER })
+      await wait(() => h.local.agent.current()?.name === "plan")
+      expect(h.local.model.variant.forRequest()).toBe("high")
+      h.route.navigate({ type: "session", sessionID: SESSION })
+      await wait(() => h.local.agent.current()?.name === "build")
+      expect(h.local.model.variant.forRequest()).toBe("persistent")
+      slash()!.onSelect()
+      expect(h.local.model.variant.forRequest()).toBe("low")
+      slash()!.onSelect()
+      h.local.model.variant.set(undefined)
+      expect(h.local.model.variant.forRequest()).toBe("")
+      await wait(() => savedChoice().then((choice) => choice["test/other-model"] === "default", () => false))
+      slash()!.onSelect()
+      slash()!.onSelect()
+      expect(h.local.model.variant.forRequest()).toBe("")
+      await unchanged({ "test/other-model": "default" })
+    } finally {
+      h.destroy()
+    }
+  }, 20000)
+
+  test("a pasted /persistent on home is local, follows the first session and leaves a fresh home unchanged", async () => {
+    await saveChoice({ "test/other-model": "low" })
+    const h = await mountAfterLoad([{ model: RESUMED }], [{ model: { ...RESUMED, variant: "persistent" } }])
+    try {
+      await wait(() => resumed(h))
+      h.route.navigate({ type: "home" })
+      await wait(async () => {
+        await h.app.renderOnce()
+        return !!h.prompt.current
+      })
+      const prompt = h.prompt.current!
+      prompt.set({ input: "/persistent ", parts: [] })
+      prompt.submit()
+      await wait(() => h.local.model.variant.forRequest() === "persistent")
+      expect(h.writes).toEqual([])
+      h.local.model.variant.startSession(OTHER)
+      h.route.navigate({ type: "session", sessionID: OTHER })
+      await wait(() => h.local.model.variant.forRequest() === "persistent")
+      h.command.trigger("variant.persistent")
+      expect(h.local.model.variant.forRequest()).toBe("low")
+      h.route.navigate({ type: "home" })
+      await h.app.renderOnce()
+      expect(h.local.model.variant.forRequest()).toBe("low")
+      h.local.model.set(FALLBACK)
+      h.prompt.current!.set({ input: "/persistent ", parts: [] })
+      h.prompt.current!.submit()
+      await h.app.renderOnce()
+      expect(h.writes).toEqual([])
+      await unchanged({ "test/other-model": "low" })
+    } finally {
+      h.destroy()
+    }
+  }, 20000)
+
+  test("a resumed Persistent can exit into the configured effort or explicit Default", async () => {
+    await saveChoice({ "test/other-model": "persistent", "test/plain": "persistent" })
+    const h = await mountAfterLoad([{ model: RESUMED }])
+    try {
+      await wait(() => resumed(h))
+      h.command.trigger("variant.persistent")
+      expect(h.local.model.variant.forRequest()).toBe("high")
+      h.local.model.set({ providerID: "test", modelID: "plain" })
+      h.command.trigger("variant.persistent")
+      expect(h.local.model.variant.forRequest()).toBe("")
+      expect(h.command.slashes().some((cmd) => cmd.display === "/persistent")).toBe(false)
+      h.local.model.set({ providerID: "test", modelID: "hosted" })
+      h.command.trigger("variant.persistent")
+      expect(h.local.model.variant.forRequest()).toBe("persistent")
+      h.command.trigger("variant.persistent")
+      expect(h.local.model.variant.forRequest()).toBe("")
+      await unchanged({ "test/other-model": "persistent", "test/plain": "persistent" })
+    } finally {
+      h.destroy()
+    }
+  }, 20000)
+
+  test("the command palette can turn off inherited Persistent without shadowing a server command", async () => {
+    await saveChoice({})
+    const h = await mount({ entries: [{ model: RESUMED }], serverCommand: "persistent", implicit: "persistent" })
+    try {
+      await wait(() => resumed(h) && !!h.prompt.current?.persistent)
+      expect(h.command.slashes().some((cmd) => cmd.display === "/persistent")).toBe(false)
+      h.command.trigger("variant.persistent")
+      expect(h.local.model.variant.forRequest()).toBe("high")
+      expect(h.writes).toEqual([])
+      await unchanged({})
+    } finally {
+      h.destroy()
+    }
+  }, 20000)
+
+  test("a side chat handles an inherited Persistent choice even when history omitted the variant", async () => {
+    await saveChoice({ "test/other-model": "persistent" })
+    const h = await mountAfterLoad([{ model: RESUMED }], [{ agent: "plan", model: RESUMED }])
+    try {
+      await wait(() => resumed(h))
+      h.command.trigger("session.fork")
+      await wait(async () => {
+        await h.app.renderOnce()
+        return h.app.captureCharFrame().includes("Side chat (full session)")
+      })
+      expect(h.app.captureCharFrame()).toContain("high")
+      h.app.mockInput.pressArrow("down")
+      await h.app.renderOnce()
+      h.app.mockInput.pressEnter()
+      await wait(() => h.local.agent.current()?.name === "plan")
+      expect(h.writes).toEqual([`/session/${SESSION}/fork`])
+      expect(h.kv.get(`side_chat:${OTHER}`)).toMatchObject({ ...RESUMED, variant: "high" })
+      expect(h.local.model.variant.forRequest()).toBe("high")
+      await unchanged({ "test/other-model": "persistent" })
+    } finally {
+      h.kv.delete(`side_chat:${OTHER}`)
+      h.destroy()
+    }
+  }, 20000)
+
+  test("a reopened side chat cannot fall back to Persistent when its original effort disappeared", async () => {
+    const model = { providerID: "test", modelID: "hosted", variant: "persistent" }
+    await saveChoice({ "test/hosted": "persistent" })
+    const h = await mountAfterLoad([{ model: RESUMED }], [{ agent: "plan", model }])
+    try {
+      await wait(() => resumed(h))
+      h.kv.set(`side_chat:${OTHER}`, { ...model, variant: "high", created: 2 })
+      h.route.navigate({ type: "session", sessionID: OTHER })
+      await wait(() => h.local.agent.current()?.name === "plan")
+      expect(h.local.model.variant.forRequest()).toBe("")
+      await unchanged({ "test/hosted": "persistent" })
+    } finally {
+      h.kv.delete(`side_chat:${OTHER}`)
+      h.destroy()
+    }
+  }, 20000)
 
   test("a side chat starts on a fixed effort without changing the saved Persistent preference", async () => {
     await saveChoice({ "test/other-model": "persistent" })
