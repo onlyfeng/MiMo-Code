@@ -31,10 +31,16 @@ const gates = new Map<string, { requests: number; executions: number; pending: b
 let revision = 0
 let nextGeneration = 0
 let updating: Promise<void> | undefined
+let quiescing = false
+const drainWaiters = new Set<() => void>()
 const project = makeRuntime(Project.Service, Project.defaultLayer)
 const DIRECTORY_DISPOSE_TIMEOUT = 2_000
 
 const FORBIDDEN_EXACT_PATHS = ["/private", "/var", "/private/var"] as const
+
+function notifyDrain() {
+  for (const wake of [...drainWaiters]) wake()
+}
 
 function gate(directory: string) {
   let value = gates.get(directory)
@@ -62,11 +68,13 @@ function schedule(directory: string) {
       state.applied = generation
       state.closing = undefined
       schedule(directory)
+      notifyDrain()
     },
     (error) => {
       Log.Default.warn("instance dispose failed", { directory, error })
       state.pending = true
       state.failed = true
+      notifyDrain()
     },
   )
   return closing
@@ -154,6 +162,7 @@ function enter(directory: string) {
 function leave(directory: string) {
   gate(directory).requests--
   schedule(directory)
+  notifyDrain()
 }
 
 async function disposeCached(directory: string, current: Promise<InstanceContext>) {
@@ -189,6 +198,7 @@ export const Instance = {
     const directory = AppFileSystem.resolve(input.directory)
     assertSafeDirectory(directory)
     for (;;) {
+      if (quiescing) throw new InstanceBusyError(directory)
       if (updating) { await updating.catch(() => undefined); continue }
       if (gate(directory).failed) throw new InstanceBusyError(directory)
       const closing = gate(directory).closing
@@ -243,7 +253,7 @@ export const Instance = {
   claim(input: string) {
     const directory = AppFileSystem.resolve(input)
     const state = gate(directory)
-    if (state.closing || updating) throw new InstanceBusyError(directory)
+    if (quiescing || state.closing || updating) throw new InstanceBusyError(directory)
     state.executions++
     let released = false
     return () => {
@@ -251,6 +261,7 @@ export const Instance = {
       released = true
       state.executions--
       schedule(directory)
+      notifyDrain()
     }
   },
   refreshStatus(input?: string) {
@@ -313,7 +324,7 @@ export const Instance = {
         return 0
       }
     })()
-    if (updating || state.executions || state.closing || state.pending || state.requests > ownRequest) throw new InstanceBusyError(directory)
+    if (quiescing || updating || state.executions || state.closing || state.pending || state.requests > ownRequest) throw new InstanceBusyError(directory)
     const generation = state.requested
     const current = cache.get(directory)
     const closing = current ? disposeCached(directory, current) : Promise.resolve()
@@ -337,7 +348,7 @@ export const Instance = {
    * Admission is held until the callback commits or fails; unknown/busy gates defer the update.
    */
   async updateIdle(fn: (contexts: readonly InstanceContext[]) => Promise<void>): Promise<boolean> {
-    if (updating || [...gates.values()].some((state) => state.requests || state.executions || state.closing || state.pending || state.failed)) return false
+    if (quiescing || updating || [...gates.values()].some((state) => state.requests || state.executions || state.closing || state.pending || state.failed)) return false
     const current = [...cache.values()]
     const task = Promise.resolve().then(async () => fn(await Promise.all(current)))
     updating = task
@@ -378,5 +389,49 @@ export const Instance = {
         Log.Default.warn("instance dispose still running", { error })
       }),
     ))
+  },
+  /**
+   * Block new admissions, wait until every active request/execution drains to zero, and dispose
+   * all cached instances. Rejects (and lifts admission block) on timeout or disposal failure.
+   */
+  async quiesce(opts?: { timeoutMs?: number }): Promise<void> {
+    const timeoutMs = opts?.timeoutMs ?? 15_000
+    quiescing = true
+    try {
+      const deadline = Date.now() + timeoutMs
+      while (updating || [...gates.values()].some((state) => state.requests > 0 || state.executions > 0 || state.closing)) {
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) {
+          const busy = [...gates.entries()]
+            .filter(([, state]) => state.requests > 0 || state.executions > 0 || state.closing)
+            .map(([dir, state]) => `${dir}(req=${state.requests},exec=${state.executions},closing=${!!state.closing})`)
+          throw new Error(`engine instances did not drain within ${timeoutMs}ms: ${busy.join(", ") || "updating"}`)
+        }
+        await new Promise<void>((resolve) => {
+          const onWake = () => {
+            clearTimeout(timer)
+            drainWaiters.delete(onWake)
+            resolve()
+          }
+          const timer = setTimeout(onWake, Math.min(remaining, 100))
+          drainWaiters.add(onWake)
+        })
+      }
+      for (const directory of [...cache.keys()]) {
+        // A timeout releases the global fence. The directory stays closed until
+        // its own disposer settles, just as it does during a normal refresh.
+        const closing = requestDispose(directory, gate(directory).requested)
+        if (closing) await withTimeout(closing, Math.max(1, deadline - Date.now()))
+      }
+      if ([...gates.values()].some((state) => state.requests > 0 || state.executions > 0)) {
+        throw new Error("engine instances became busy during quiesce")
+      }
+    } catch (error) {
+      quiescing = false
+      throw error
+    }
+  },
+  resumeAdmission() {
+    quiescing = false
   },
 }
