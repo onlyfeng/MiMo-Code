@@ -47,8 +47,8 @@ export function estimateTextTokens(text: string) {
   return Math.max(estimate(text), Math.round(Buffer.byteLength(text, "utf8") / 3))
 }
 
-// One instance per serialized estimate. Keep each attachment's descriptor and
-// count its payload once per occurrence, including repeated references.
+// One instance per serialized estimate. Keep the wire descriptors and count
+// image and encrypted reasoning payloads separately, once per occurrence.
 export class ImageTokenEstimate {
   private tokens = 0
 
@@ -57,10 +57,25 @@ export class ImageTokenEstimate {
     return ""
   }
 
+  private reasoning(options: Record<string, unknown>) {
+    const projected = { ...options }
+    for (const [provider, data] of Object.entries(options)) {
+      if (!isRecord(data) || typeof data.reasoningEncryptedContent !== "string") continue
+      // Codex's estimate_reasoning_length discounts base64 and the encryption
+      // envelope, then estimates four bytes per token. Keep replay untouched.
+      const bytes = Math.floor((data.reasoningEncryptedContent.length * 3) / 4)
+      this.tokens += Math.ceil(Math.max(0, bytes - 650) / 4)
+      projected[provider] = { ...data, reasoningEncryptedContent: "" }
+    }
+    return projected
+  }
+
   modelMessage(message: ModelMessage): unknown {
     if (!Array.isArray(message.content)) return message
-    const before = this.tokens
-    const content = message.content.map((part) => {
+    const parts = message.content
+    const content = parts.map((part) => {
+      if (part.type === "reasoning" && part.providerOptions)
+        return { ...part, providerOptions: this.reasoning(part.providerOptions) }
       if (part.type === "file" && imageMime(part.mediaType))
         return { ...part, data: this.payload(part.data, part.mediaType) }
       if (part.type === "image") return { ...part, image: this.payload(part.image, part.mediaType) }
@@ -78,7 +93,7 @@ export class ImageTokenEstimate {
       })
       return beforeOutput === this.tokens ? part : { ...part, output: { ...part.output, value } }
     })
-    return before === this.tokens ? message : { ...message, content }
+    return content.some((part, index) => part !== parts[index]) ? { ...message, content } : message
   }
 
   private storedFile(part: unknown) {
@@ -88,7 +103,10 @@ export class ImageTokenEstimate {
   }
 
   storedPart(part: unknown): unknown {
-    if (!isRecord(part) || part.type !== "tool") return this.storedFile(part)
+    if (!isRecord(part)) return part
+    if (part.type === "reasoning" && isRecord(part.metadata))
+      return { ...part, metadata: this.reasoning(part.metadata) }
+    if (part.type !== "tool") return this.storedFile(part)
     const state = part.state
     if (!isRecord(state) || !Array.isArray(state.attachments)) return part
     const before = this.tokens

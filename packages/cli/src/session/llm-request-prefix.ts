@@ -90,8 +90,7 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
   if (!lastUserMsg) return yield* Effect.die(new Error("buildLLMRequestPrefix: no user message in msgs"))
   // Always use full msgs — slicing is a fork-capture concern that lives at the
   // caller (ForkContext.watermarkMsgID is a boundary marker, not a slice arg).
-  // Convert once through the source-ID-aware boundary helper so preflight can
-  // retain the complete active turn while omitting only proven older history.
+  // Resolve the recovery floor at the same source boundary as the active turn.
   const converted = yield* MessageV2.toModelMessagesWithCurrentTurnEffect(
     input.msgs,
     input.model,
@@ -204,6 +203,7 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
     activeTools,
     inheritedMessages,
     currentTurnMessages: converted.currentTurnMessages,
+    recoveryFloorMessages: converted.recoveryFloorMessages,
     loadedMcpTools: [],
   }
 })

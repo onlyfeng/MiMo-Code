@@ -6233,6 +6233,47 @@ it.live(
 )
 
 it.live(
+  "request preflight recovers large completed tool results in the active turn",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const { prompt, sessions, chat } = yield* boot()
+        const { assistant } = yield* seed(chat.id, { finish: "tool-calls" })
+        for (let i = 0; i < 8; i++) {
+          yield* sessions.updatePart({
+            id: PartID.ascending(),
+            messageID: assistant.id,
+            sessionID: chat.id,
+            type: "tool",
+            tool: "read",
+            callID: "read-" + i,
+            state: {
+              status: "completed",
+              input: { filePath: "/tmp/example-" + i },
+              output: "x".repeat(48 * 1024),
+              title: "read",
+              metadata: {},
+              time: { start: 0, end: 1 },
+            },
+          })
+        }
+        yield* llm.text("tool history summary")
+        yield* llm.text("final answer")
+
+        const result = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.timeout("20 seconds"))
+        expect(result.parts.some((part) => part.type === "text" && part.text === "final answer")).toBe(true)
+        const inputs = yield* llm.inputs
+        expect(inputs).toHaveLength(2)
+        expect(JSON.stringify(inputs[0].messages)).toContain("hello")
+        expect(JSON.stringify(inputs[0].messages)).toContain("Tool result omitted during compaction")
+        expect(JSON.stringify(inputs[1].messages)).toContain("tool history summary")
+      }),
+      { git: true, config: recoverableOverflowCfg },
+    ),
+  30_000,
+)
+
+it.live(
   "request preflight treats oversized current user text as unrecoverable",
   () =>
     provideTmpdirServer(
