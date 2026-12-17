@@ -570,6 +570,61 @@ describe("request preflight overflow", () => {
   })
 })
 
+describe("request preflight encrypted reasoning", () => {
+  const model = createModel({ context: 12_000, input: 8_000, output: 4_000 })
+  const cfg = mockCfg({ reserved: 0 })
+  const encrypted = "A".repeat(32_000)
+
+  test.each(["openai", "azure"])("sizes %s reasoning in the request, recovery floor and stored tail", (provider) => {
+    const metadata = { [provider]: { itemId: "rs_example", reasoningEncryptedContent: encrypted } }
+    const current: ModelMessage = {
+      role: "assistant",
+      content: [{ type: "reasoning", text: "summary", providerOptions: metadata }],
+    }
+    const stored: MessageV2.ReasoningPart = {
+      id: PartID.make("reasoning"),
+      sessionID: SessionID.make("session"),
+      messageID: MessageID.make("message"),
+      type: "reasoning",
+      text: "summary",
+      time: { start: 0, end: 1 },
+      metadata,
+    }
+    const input = {
+      cfg,
+      model,
+      messages: [textMessage("h".repeat(30_000)), current],
+      recoveryFloorMessages: [current],
+    }
+    const floor = classifyRequestOverflow(input)
+    expect(floor.type).toBe("overflow")
+    if (floor.type !== "overflow") return
+    expect(floor.recoveryFloorTokens).toBeGreaterThan(5_800)
+    expect(floor.recoveryFloorTokens).toBeLessThan(6_000)
+    expect(floor.requestTokens - floor.recoveryFloorTokens).toBeLessThan(10_100)
+
+    const result = classifyRequestOverflow({ ...input, measured: { inputTokens: 1_000, added: [[[stored]], []] } })
+    expect(result.type).toBe("ok")
+    if (result.type !== "ok") return
+    expect(result.measured?.measuredTokens).toBeGreaterThan(6_800)
+    expect(result.measured?.measuredTokens).toBeLessThan(7_000)
+    expect(metadata[provider].reasoningEncryptedContent).toBe(encrypted)
+  })
+
+  test("still counts reasoning summaries and same-named fields in tool data", () => {
+    const input = { openai: { reasoningEncryptedContent: encrypted } }
+    const messages: ModelMessage[] = [
+      { role: "assistant", content: [{ type: "reasoning", text: encrypted, providerOptions: input }] },
+      { role: "assistant", content: [{ type: "tool-call", toolCallId: "1", toolName: "echo", input }] },
+      {
+        role: "tool",
+        content: [{ type: "tool-result", toolCallId: "1", toolName: "echo", output: { type: "json", value: input } }],
+      },
+    ]
+    for (const message of messages) expect(estimateRequestTokens({ messages: [message] })).toBeGreaterThan(10_000)
+  })
+})
+
 describe("request preflight image estimates", () => {
   const cfg = mockCfg()
   // At the default 90% trigger the usable window is 245,000 tokens.
