@@ -2176,7 +2176,9 @@ own source list remains the complete watch surface.
   stripped and oversized tool results shrunk, and no longer replays the request
   (upstream #2888). If that summary request itself overflows past a boundary,
   the projection stores upstream's history-guided fallback summary, anchored at
-  the request's message ID, instead of rolling back. Rows already marked
+  the request's message ID, instead of rolling back. A provider overflow that
+  enters recovery emits no terminal `session.error`. If compaction fails,
+  the session reports the failure that stopped it. Rows already marked
   `time.compacted` still project the cleared
   placeholder, a config that still sets the removed `compaction.prune` loads
   with one warning, and checkpoint thresholds resolve against `usable()`.
@@ -3061,10 +3063,10 @@ own source list remains the complete watch surface.
     `summary`, …) a step whose reported usage reaches the compaction trigger
     (`usable` = 90% of the effective window, after `compaction.max_context`) is
     not an overflow; the loop continues.
-  - The provider rejecting a request as too large still ends a bounded agent
-    after that one request with `ContextOverflowError` (unchanged).
-  - Agents with context management are unchanged: the trigger routes them to
-    compaction/checkpoint recovery.
+  - The provider rejecting a request as too large ends a bounded agent
+    after that one request with a single `ContextOverflowError` event.
+  - For agents with context management the trigger and provider rejection
+    route to compaction or checkpoint recovery (FC-015).
   - `isBoundedComputation` is computed early in the loop, so session-environment
     injection (FD-009) uses the same `native && hidden` predicate as
     `compactsOnUsage`.
