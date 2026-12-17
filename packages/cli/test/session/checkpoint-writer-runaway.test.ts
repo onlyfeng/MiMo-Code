@@ -21,6 +21,7 @@ import { Log } from "../../src/util"
 import { provideTmpdirInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import { textStopResponse, toolCallResponse, toolCallsResponse } from "../lib/scripted-llm-server"
+import { observeSessionErrors } from "./compaction-overflow-fixture"
 
 void Log.init({ print: false })
 
@@ -220,6 +221,7 @@ describe("checkpoint writer context overflow", () => {
               const sessions = yield* Session.Service
               const prompt = yield* SessionPrompt.Service
               const session = yield* sessions.create({ title: "bounded overflow" })
+              const errors = yield* observeSessionErrors(session.id)
               const done = yield* Deferred.make<MessageV2.WithParts>()
               yield* prompt
                 .prompt({ sessionID: session.id, agent: "checkpoint-writer", parts: [{ type: "text", text: "write" }] })
@@ -235,6 +237,7 @@ describe("checkpoint writer context overflow", () => {
               expect({ settled: result._tag, sent }).toEqual({ settled: "Some", sent: 1 })
               if (result._tag !== "Some") return
               expect(result.value.info.role === "assistant" && result.value.info.error?.name).toBe("ContextOverflowError")
+              expect(errors).toEqual(["ContextOverflowError"])
             }),
           { git: true, config: config(server.url.origin) },
         )

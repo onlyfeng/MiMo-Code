@@ -8,6 +8,7 @@
  * of rebuilding.
  */
 import { Effect } from "effect"
+import { GlobalBus, type GlobalEvent } from "../../src/bus/global"
 import { Session } from "../../src/session"
 import type { MessageV2 } from "../../src/session/message-v2"
 import { MessageID, PartID, type SessionID } from "../../src/session/schema"
@@ -109,6 +110,18 @@ export const seedOverflowingTurn = Effect.fn("test.seedOverflowingTurn")(functio
     text: "an earlier answer",
   })
   return { user, assistant }
+})
+
+/** Capture the events seen by CLI clients, including errors absent from the final message. */
+export const observeSessionErrors = Effect.fn("test.observeSessionErrors")(function* (sessionID: SessionID) {
+  const errors: string[] = []
+  const observe = ({ payload }: GlobalEvent) => {
+    if (payload.type === Session.Event.Error.type && payload.properties.sessionID === sessionID)
+      errors.push(payload.properties.error?.name)
+  }
+  GlobalBus.on("event", observe)
+  yield* Effect.addFinalizer(() => Effect.sync(() => { GlobalBus.off("event", observe) }))
+  return errors
 })
 
 /** Assistant-message errors on the session, joined for substring assertions. */

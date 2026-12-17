@@ -29,6 +29,7 @@ import {
   compactionBoundary,
   compactionCfg,
   disableCheckpoint,
+  observeSessionErrors,
   seedOverflowingTurn,
   sessionErrors,
 } from "./compaction-overflow-fixture"
@@ -51,6 +52,7 @@ const driveCompaction = Effect.fn("test.driveCompaction")(function* (
   const sessions = yield* Session.Service
   const prompt = yield* SessionPrompt.Service
   const session = yield* sessions.create({ title })
+  const errorEvents = yield* observeSessionErrors(session.id)
   yield* seedOverflowingTurn(session.id)
 
   yield* prompt.prompt({
@@ -77,6 +79,7 @@ const driveCompaction = Effect.fn("test.driveCompaction")(function* (
     boundarySurvived: !!boundary,
     summary: boundary?.type === "compaction" ? (boundary.projection?.summary ?? "") : "",
     errors: yield* sessionErrors(session.id),
+    errorEvents,
   }
 })
 
@@ -120,6 +123,7 @@ it.live(
         // Exactly one retry — the bound is respected, not merely present.
         expect(result.retryRequests).toBe(1)
         expect(result.errors).toContain("Compaction produced no usable summary")
+        expect(result.errorEvents).toEqual(["InvalidOutputError"])
         expect(result.boundarySurvived).toBe(false)
       }),
       cfg,
