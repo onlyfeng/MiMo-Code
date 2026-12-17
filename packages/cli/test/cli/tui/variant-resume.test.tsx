@@ -409,6 +409,23 @@ describe("resuming a session's variant (FC-030)", () => {
     }
   }, 20000)
 
+  test("a retired ordinary variant does not hide the agent's effective Persistent selection", async () => {
+    const saved = { "test/other-model": "retired" }
+    await saveChoice(saved)
+    const h = await mount({ entries: [{ model: RESUMED }], implicit: "persistent" })
+    try {
+      await wait(() => resumed(h))
+      expect(h.local.model.variant.forRequest()).toBeUndefined()
+      expect(h.local.model.variant.persistent("persistent")).toBe(true)
+      await wait(() => !!h.prompt.current?.persistent)
+      h.command.trigger("variant.persistent")
+      expect(h.local.model.variant.forRequest()).toBe("high")
+      await unchanged(saved)
+    } finally {
+      h.destroy()
+    }
+  }, 20000)
+
   test("a side chat handles an inherited Persistent choice even when history omitted the variant", async () => {
     await saveChoice({ "test/other-model": "persistent" })
     const h = await mountAfterLoad([{ model: RESUMED }], [{ agent: "plan", model: RESUMED }])

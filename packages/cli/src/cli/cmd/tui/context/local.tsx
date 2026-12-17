@@ -399,13 +399,20 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           list() {
             return Object.keys(currentInfo()?.variants ?? {})
           },
-          persistent(implicit?: string) {
+          effective(implicit?: string) {
+            // An unavailable ordinary choice is omitted on the wire, so the
+            // agent can supply the effort. A stale Persistent still needs an exit.
+            const selected = this.selected()
+            if (selected === "persistent" || selected === "default") return selected
             const m = currentModel()
             const a = agent.current()
             const inherited = m && a?.model?.providerID === m.providerID && a.model.modelID === m.modelID
               ? a.variant
               : undefined
-            return (this.selected() ?? implicit ?? inherited) === "persistent"
+            return this.current() ?? implicit ?? inherited
+          },
+          persistent(implicit?: string) {
+            return this.effective(implicit) === "persistent"
           },
           canTogglePersistent(implicit?: string) {
             const info = currentInfo()
@@ -419,13 +426,14 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             if (!m || !this.canTogglePersistent(implicit)) return undefined
             const key = toggleKey(`${m.providerID}/${m.modelID}`)
             const messageID = sync.data.message[scope()]?.main?.findLast((msg) => msg.role === "user")?.id
-            if (!this.persistent(implicit)) {
-              setToggle(key, { value: "persistent", previous: this.selected() ?? implicit, messageID })
+            const previous = this.effective(implicit)
+            if (previous !== "persistent") {
+              setToggle(key, { value: "persistent", previous, messageID })
               return "persistent"
             }
-            const previous = toggles[key]?.previous
-            const value = previous && (previous === "default" || this.list().includes(previous))
-              ? previous
+            const restore = toggles[key]?.previous
+            const value = restore && (restore === "default" || this.list().includes(restore))
+              ? restore
               : Model.sideChatVariant(currentInfo()) ?? "default"
             setToggle(key, { value, previous: undefined, messageID })
             return value
