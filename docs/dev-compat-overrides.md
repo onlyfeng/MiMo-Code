@@ -10,11 +10,11 @@ registry/history commit does not advance either behavior reference below.
 
 ## Current review record
 
-- Last reviewed on 2026-12-15. Audited `044040f973cdcfbc0dc56ca89e68e1930e305ddc..0f3c9de4f3ce355ebd19115b317f4a29b45acc39`, upstream pull request #2918.
-- Scope covers C01–C05 (N=5). [Synchronization record](upstream-sync-2026-12-15-0f3c9de4.md).
-- Starting main was `fc39d577bb35d07a145b6722606586c7f82898a5`. Starting compat was `d7cae45e3a1c47da659954d8adcfc15dab196248`. The tested source snapshots are `0df60ed4e6aa79f7bd277a96e8b519550a6c7846` on main and `6ab7838d713f8f1ed8178c8debe61da511f3ef75` on compat.
-- Compat inherits stats-only summaries, range-aware patch requests and scoped undo from main. The regenerated SDK keeps checkpoint coverage and model overrides (DC-CONTEXT-001, DC-MODEL-001). Session ownership and cross-process delivery remain in force (DC-SESSION-001).
-- The [synchronization record](upstream-sync-2026-12-15-0f3c9de4.md) separates local validation from hosted CI.
+- Last reviewed on 2026-12-17. Audited `0f3c9de4f3ce355ebd19115b317f4a29b45acc39..768055cd64b941c6ee24f792c2bf07d3cdb93f73`, upstream pull request #2904.
+- Scope covers C01–C05 (N=5). [Synchronization record](upstream-sync-2026-12-17-768055cd.md).
+- Starting main was `ad1940659b9fba44ed5d277e54b5b023abe75513`. Starting compat was `ffd034f064a7c0eb111e2358bc66ab4fbd78191f`. The tested source snapshots are `b77c571cdc25d3691c9dfa431ef4dc5234941266` on main and `64a5da63915ef4a2037a72af3bc9e77021071e01` on compat.
+- Compat inherits the standalone worker, instance and database lifecycle, legacy part conversion and index recovery. DC-SESSION-001 keeps process ownership and wake signals on the local device. DC-BUILD-001 and the prefix cache extensions retain their existing behavior.
+- The [synchronization record](upstream-sync-2026-12-17-768055cd.md) separates local validation from hosted CI.
 
 Earlier review records and dated propagation notes (75 sections, dated 2026-09-09 to 2026-11-06) moved verbatim to [the compat history](dev-compat-registry-history.md#2026-11-07-registry-normalization). They record past decisions; the DC entries below and the current review record above are the live contract.
 
@@ -1218,6 +1218,13 @@ coordination database defers adoption until a later attempt.
   ownership, so every window needs a restart. Switching sessions inside a
   window claims on the first turn, not on view. Opening a window for a
   receiver nobody has open is not automatic.
+- Desktop migration (2026-12-17): `packages/cli/src/migration/merge.ts`
+  classifies `session_owner` and `inbox_wake` as device-local. Overwriting a
+  session removes its old owner and wake rows, including those of replaced
+  descendants. Kept sessions retain both. Durable inbox messages travel without
+  a foreign process claim. The standalone worker relies on the caller to
+  coordinate other processes sharing the database. `Instance.quiesce()`
+  drains only its own process. See `packages/cli/test/migration/merge.test.ts`.
 - Source surfaces: `packages/cli/src/session/{process-liveness,session-owner,session-owner.sql,execution-ownership,run-state,prompt}.ts`,
   `packages/cli/src/inbox/{controller,inbox,inbox.sql,schema,render}.ts`,
   `packages/cli/src/cron/scheduler.ts` (`onFire`'s slot, `firesElsewhere`),

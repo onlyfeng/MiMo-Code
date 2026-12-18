@@ -17,14 +17,14 @@ This record covers both this registry and
 
 - Status: active
 - Canonical owner: fork `main`; inherited unchanged by `dev/compat`
-- Last reviewed: 2026-12-15
-- Upstream: `0f3c9de4f3ce355ebd19115b317f4a29b45acc39`
-- Prior reviewed upstream: `044040f973cdcfbc0dc56ca89e68e1930e305ddc` ([2026-12-10 record](upstream-sync-2026-12-10-044040f9.md))
-- Review completion: C01–C05 cover stats-only summaries, patch budgets, persisted ranges and migration, HTTP/SDK opt-in and revert in upstream #2918. FC-048 incorporates the shared bounds and keeps the indexed anchors and queue. [Synchronization record](upstream-sync-2026-12-15-0f3c9de4.md).
-- Main behavior (runtime/tests): `0df60ed4e6aa79f7bd277a96e8b519550a6c7846`
-- Inherited compat behavior: `6ab7838d713f8f1ed8178c8debe61da511f3ef75`
+- Last reviewed: 2026-12-17
+- Upstream: `768055cd64b941c6ee24f792c2bf07d3cdb93f73`
+- Prior reviewed upstream: `0f3c9de4f3ce355ebd19115b317f4a29b45acc39` ([2026-12-15 record](upstream-sync-2026-12-15-0f3c9de4.md))
+- Review completion: C01–C05 cover the standalone desktop SQLite worker, instance admission, database suspension, legacy imports and device-local session state in [upstream #2904](https://github.com/XiaomiMiMo/MiMo-Code/pull/2904). [Synchronization record](upstream-sync-2026-12-17-768055cd.md).
+- Main behavior (runtime/tests): `b77c571cdc25d3691c9dfa431ef4dc5234941266`
+- Inherited compat behavior: `64a5da63915ef4a2037a72af3bc9e77021071e01`
 - Bundled guidance content: `771f8f56993e47a822b7498a002723231a9f4994` (Python, DOCX and PPTX skills).
-- Prior fork `main` tip is `fc39d577bb35d07a145b6722606586c7f82898a5`. Prior fork `dev/compat` tip is `d7cae45e3a1c47da659954d8adcfc15dab196248`.
+- Prior fork `main` tip is `ad1940659b9fba44ed5d277e54b5b023abe75513`. Prior fork `dev/compat` tip is `ffd034f064a7c0eb111e2358bc66ab4fbd78191f`.
 - Complete code-difference audit: [2026-09-15 implementation closure](fork-difference-closure-2026-09-15.md), with fixed Git trees, per-file ownership, completed F01–F11 decisions and retained boundaries.
 - Original audit baseline: [2026-09-15 findings](fork-difference-audit-2026-09-15.md); its 529 file pairs, source snapshots and pre-implementation findings remain historical.
 - History: [fork-registry-history.md](fork-registry-history.md)
@@ -37,8 +37,6 @@ reference, and neither do fork pull requests merged between synchronizations
 entry names its own evidence, and the next synchronization reviews it. The
 selected released capability audit is recorded in
 [the model API review](released-model-api-review-2026-09-08.md).
-
-Latest reviewed synchronization covers three Python and Office skill changes. [Synchronization record](upstream-sync-2026-12-10-044040f9.md).
 
 Path note: living registry entries use the `packages/cli/` and `packages/sdk/` layout from the 2026-10-02 synchronization, including inside older dated bullets; dated synchronization records keep the paths of their time.
 
