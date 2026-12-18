@@ -441,6 +441,34 @@ it.live("summary and many-attachment lists have total byte budgets, locators rem
   ),
 )
 
+it.live("imported text keeps its classification without projecting unrelated metadata or exposing flags in previews", () =>
+  provideTmpdirInstance(() =>
+    Effect.gen(function* () {
+      seed([
+        { type: "text", text: "generated", synthetic: true },
+        { type: "text", text: "command", metadata: { mimo: { kind: "compose-next-slash", extra: "private" } } },
+        { type: "text", text: "ordinary", synthetic: false, metadata: { other: "private" } },
+      ])
+      const db = Database.Client()
+      const rows = db.select(projection()).from(PartTable).orderBy(PartTable.id).all()
+      expect(JSON.stringify(rows)).not.toContain("private")
+      for (const row of db.select(projection(true)).from(PartTable).all()) {
+        expect(row.data).not.toHaveProperty("metadata")
+        expect(row.data).not.toHaveProperty("synthetic")
+      }
+      Database.transaction((tx) => indexImportedParts(tx, rows.map((row) => row.id)))
+      expect(db.$client.prepare("SELECT kind FROM history_fts ORDER BY part_id").all()).toEqual([
+        { kind: "synthetic_text" },
+        { kind: "synthetic_text" },
+        { kind: "user_text" },
+      ])
+      const history = yield* History.Service
+      const hits = yield* history.search({ query: "generated", scope: "global" })
+      expect(hits).toHaveLength(1)
+    }),
+  ),
+)
+
 it.live("uniform indexing finds reasoning, full tool output and images, then get reads original content", () =>
   provideTmpdirInstance(() =>
     Effect.gen(function* () {
