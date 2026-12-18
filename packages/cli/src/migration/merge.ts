@@ -279,9 +279,11 @@ export function sessionInfos(db: SqlHandle, schema = "main"): Map<string, Sessio
 
 function sessionInfosInner(db: SqlHandle, schema = "main"): Map<string, SessionInfo> {
   const q = quote(schema)
-  // A touch alone changes time_updated. Undo and redo change revert without
-  // necessarily writing any messages or parts.
-  const revert = columns(db, schema, "session").includes("revert") ? "s.revert" : "NULL"
+  // Undo, redo and session rule edits can leave the transcript unchanged.
+  // Ignore timestamp-only touches and the device-local project grants table.
+  const sessionColumns = columns(db, schema, "session")
+  const revert = sessionColumns.includes("revert") ? "s.revert" : "NULL"
+  const permission = sessionColumns.includes("permission") ? "s.permission" : "NULL"
   const rows = db
     .prepare(
       `WITH RECURSIVE tree(id, root_id) AS (
@@ -316,7 +318,7 @@ function sessionInfosInner(db: SqlHandle, schema = "main"): Map<string, SessionI
          JOIN ${q}.part p ON p.session_id = t.id
          GROUP BY t.root_id
        )
-       SELECT s.id, s.title, s.time_updated, s.time_archived, ${revert} AS revert,
+       SELECT s.id, s.title, s.time_updated, s.time_archived, ${revert} AS revert, ${permission} AS permission,
               COALESCE(d.descendants, 0) AS descendants,
               COALESCE(d.desc_updated, 0) AS desc_updated,
               COALESCE(m.root_messages, 0) AS messages,
@@ -338,6 +340,7 @@ function sessionInfosInner(db: SqlHandle, schema = "main"): Map<string, SessionI
     time_updated: number
     time_archived: number | null
     revert: string | null
+    permission: string | null
     descendants: number
     desc_updated: number
     messages: number
@@ -356,6 +359,7 @@ function sessionInfosInner(db: SqlHandle, schema = "main"): Map<string, SessionI
           r.title,
           r.time_archived,
           r.revert,
+          r.permission,
           r.descendants,
           r.desc_updated,
           r.tree_messages,
