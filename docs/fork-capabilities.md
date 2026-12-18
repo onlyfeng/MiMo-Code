@@ -1401,6 +1401,11 @@ own source list remains the complete watch surface.
 
 - Status: active
 - Canonical owner: fork `main` instance and Bash path-safety boundary
+- 2026-12-17: Desktop quiescence blocks `provide`, `claim`, `reload` and
+  `updateIdle`. It drains active work before disposing cached generations.
+  After a timeout the directory stays closed until its own disposer settles.
+  See `packages/cli/test/migration/lifecycle.test.ts` and
+  [the migration review](upstream-sync-2026-12-17-768055cd.md).
 - 2026-12-08: VCS queries from a subdirectory filter Git output to that directory. `Vcs.diff` reads file bodies using the repository-relative Git path from the active worktree root. `test/project/vcs.test.ts` covers tracked and untracked text with `diff.relative=true`.
 - Observable contract: session cwd is the fixed `Instance.directory`;
   `SessionCwd.get()` has no mutable store, setter, or cleanup. The
@@ -1768,6 +1773,7 @@ own source list remains the complete watch surface.
 - Watch surfaces: `packages/cli/src/session/message-v2.ts`,
   `packages/cli/src/session/processor.ts`,
   `packages/cli/src/session/compaction.ts`, `packages/cli/src/storage/json-migration.ts`,
+  `packages/cli/src/migration/{imported-part,merge}.ts` (FC-017),
   `packages/cli/migration/20261212000000_repair_legacy_image_events/migration.sql`,
   `packages/cli/src/sync/index.ts`, and synthetic producers in
   prompt, checkpoint, plan, dream, and distill flows.
@@ -2309,6 +2315,22 @@ own source list remains the complete watch surface.
 - Observable contract: SQLite projection keeps JSON escapes until final parsing so NUL-containing strings survive old SQLite. Individual preview fields are selected by a 4,000-byte decoded-value check; the complete projected attachment metadata list is checked against 4,000 bytes of serialized JSON. Both decisions occur in SQLite before crossing the driver boundary. Escaping and multiple fields add JSON bytes: this is not a 4,000-byte bound on a field's serialized representation, the whole driver row, SQLite's internal materialization cost or complete `history get` results. Inline data URLs are omitted from previews, while original attachment positions/locators and raw stored data remain unchanged.
 - An oversized attachment list produces a structural omission notice, never a fabricated `tool:0` attachment. A real attachment whose MIME equals the notice text remains an attachment because its URL key distinguishes the shape, including a null URL after data removal.
 - Legacy retry rows: migration `20261210000000_migrate_legacy_session_records` rewrote, once, every historical error-based `retry` part without a string `message` (in `part` rows and stored `message.part.updated.1` sync events) to the strict public `RetryPart`: the joined error message and response body, `phase: "stream"`, `scope: "live-step"`, `kind: "unknown"`, attempt 0 when absent, and `next`/`time.updated` at the created time. The message is joined as JSON text, so an embedded NUL survives Bun's SQLite. Readers, sync replay, session file import and export use upstream's strict schema with no normalization; an export file written before 2026-10-22 that holds such a part no longer imports, as upstream.
+- 2026-12-17: Both importers use `src/migration/imported-part.ts` after the
+  local SQL migrations have run. The standalone desktop merge converts legacy
+  retries and tagged image reminders in written sessions only. An invalid retry
+  aborts the transaction. The v8 job repairs the affected history range after
+  reopen. A failed WAL checkpoint leaves both history and memory index jobs
+  scheduled. See `packages/cli/src/migration/merge.ts`, `src/storage/db.ts`
+  and `packages/cli/test/migration/{merge,lifecycle}.test.ts`.
+- 2026-12-18 desktop import follow-up. The conflict fingerprint includes the
+  root session’s `revert` value so an undo or redo can be selected even when
+  messages and parts are unchanged. A timestamp-only root touch stays silent.
+  Imported parts missing search rows extend the v8 repair range, including
+  descendants and sources without a history index. Structural markers alone
+  do not reopen a completed job. The clean phase retains its own FTS cursor.
+  Covered by `packages/cli/test/migration/merge.test.ts` at `3b561faf7047d301839a1384d9545043ce693839`.
+  Local merge tests passed. GitHub returned HTTP 422 on test dispatch for
+  that commit and recorded no runs.
 - Legacy JSON storage: `JsonMigration.run` runs after the SQL migrations.
   It converts error-based retries with a missing or null message before indexing
   imported parts. An unrecognized retry without a string message is reported

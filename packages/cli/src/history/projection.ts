@@ -15,6 +15,13 @@ export function projection(preview = false) {
     const size = sql`length(CAST(json_extract(replace(${value}, ${"\\u0000"}, ${"\\u0001"}), '$') AS BLOB))`
     return sql`json(CASE WHEN ${size} > 4000 THEN '"[large field omitted; use history get part_id]"' ELSE ${value} END)`
   }
+  // Imports and index repair classify text with the same flags as the live
+  // writer. Keep the rest of the metadata and all preview rows unchanged.
+  const classification = preview
+    ? sql``
+    : sql`
+      'synthetic', ${field("$.synthetic")},
+      'metadata', json_object('mimo', json_object('kind', ${field("$.metadata.mimo.kind")})),`
   const attachments = sql`(SELECT json_group_array(json_object(
     'filename', json(value -> '$.filename'),
     'mime', json(value -> '$.mime'),
@@ -31,6 +38,7 @@ export function projection(preview = false) {
     time_created: PartTable.time_created,
     data: sql<string>`json_object(
       'type', json_extract(${PartTable.data}, '$.type'),
+      ${classification}
       'text', ${field("$.text")},
       'filename', ${field("$.filename")},
       'mime', ${field("$.mime")},
