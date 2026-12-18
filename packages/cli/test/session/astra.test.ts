@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url"
 import { Cause, Clock as EffectClock, Deferred, Duration, Effect, Exit, Fiber, Layer, Schedule } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import z from "zod"
+import { Bus } from "../../src/bus"
 import { AppLayer } from "../../src/effect/app-runtime"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { Permission } from "../../src/permission"
@@ -1139,6 +1140,61 @@ it.live("streamed gateway_concurrency_limit retries in Persistent and respects a
       retry: {
         request: { initialDelayMs: 50, maxDelayMs: 50, jitterRatio: 0 },
         rateLimit: { initialDelayMs: 50, maxDelayMs: 50, jitterRatio: 0 },
+      },
+    }),
+  }),
+)
+
+it.live("local Persistent reports HTTP/2 stream failures as network retries before and after output", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const bus = yield* Bus.Service
+    const sessionID = (yield* sessions.create({ title: "Transport recovery" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const retries: string[] = []
+    const off = yield* bus.subscribeCallback(Session.Event.RetryAttempt, (event) => {
+      if (event.properties.sessionID === sessionID) retries.push(event.properties.phase + "/" + event.properties.kind)
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(off))
+    const message = "Upstream HTTP/2 stream failed"
+    yield* llm.tool("clock_curr_time", {})
+    yield* llm.push(
+      raw({
+        responses: true,
+        chunks: [{ type: "response.failed", sequence_number: 1, response: { error: { code: null, message } } }],
+      }),
+      raw({
+        responses: true,
+        chunks: [
+          {
+            type: "response.output_item.added", sequence_number: 1, output_index: 0,
+            item: { type: "message", id: "msg_test", role: "assistant", content: [] },
+          },
+          { type: "response.output_text.delta", sequence_number: 2, item_id: "msg_test", output_index: 0, delta: "partial" },
+          { type: "error", sequence_number: 3, code: "upstream_http2_stream_failed", message },
+        ],
+      }),
+    )
+    yield* llm.text("Recovered.")
+    const result = yield* prompt.prompt({
+      sessionID, agent: "build", model: ref, variant: "persistent",
+      parts: [{ type: "text", text: "Recover this response." }],
+    }).pipe(Effect.timeout("12 seconds"))
+    expect(result.info).toMatchObject({ finish: "stop", variant: "persistent" })
+    expect(retries).toEqual(["request/network", "stream/network"])
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(4)
+    expect(hits[2].body.input).toEqual(hits[1].body.input)
+    expect(hits[3].body.input).toEqual(hits[1].body.input)
+    const tools = (yield* sessions.messages({ sessionID })).flatMap((entry) => entry.parts.filter((part) => part.type === "tool"))
+    expect(tools).toMatchObject([{ tool: "clock_curr_time", state: { status: "completed" } }])
+  }), {
+    config: (url) => ({
+      ...limited(url, 30_000),
+      retry: {
+        request: { initialDelayMs: 50, maxDelayMs: 50, jitterRatio: 0 },
+        network: { initialDelayMs: 50, maxDelayMs: 50, jitterRatio: 0 },
       },
     }),
   }),

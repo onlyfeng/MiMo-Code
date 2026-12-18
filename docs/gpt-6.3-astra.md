@@ -105,6 +105,7 @@ MiMo 的默认 OpenAI OAuth 路线使用 Codex Responses。OpenCode [按订阅�
 - 先核对正在运行的构建和会话档位。旧版插件的工具叫 `astra_clock_now`、`astra_clock_sleep`，实际调用 `clock_curr_time` 或 `clock_sleep` 并返回截止时间可验证本机时钟。没有调用时钟的任务也能使用持续模式。
 - 本机模式下，网关的 HTTP 400 主错误明确拒绝 `reasoning.effort = "disabled"` 时，MiMo 在原始错误后追加线路提示，保留所选档位。提示兼容 JSON、转义引号和常见 SDK 包装。其他参数、相似值和回显的输入不会触发提示。检查当前 Responses 路由是否支持该值，需要临时继续时可用 `/variants` 手动选择固定档位。
 - 第三方网关在 HTTP 200 SSE 流（`error` 或 `response.failed`）中报告 `gateway_concurrency_limit` 时，MiMo 按限流策略退避。优先检查完整错误码，缺码时接受以该码开头的主错误和常见空码包装。相似码、其他错误引用的限流原文不会触发这项重试。账号额度耗尽会停止重试。退避或休眠后超过 `astraMaxDurationMs` 或托管截止时间时，MiMo 停止派发。
+- 本机持续模式收到网关的明确断流消息 `Upstream HTTP/2 stream failed` 时，MiMo 按网络故障处理。输出前使用请求重试预算，输出后仅在可以安全重放时重试。固定截止时间和取消操作始终生效。普通 HTTP 响应、模型错误以及输入中引用的断流消息仍按原错误处理。
 - 本地预检提示当前请求过大时，先检查 `compaction.max_context` 和可用窗口。压缩仅能移除可丢弃的历史。当前任务、系统指令和工具描述仍超限时，缩小本轮输入、关掉不用的工具，或在确认线路容量后调整窗口。时钟续期不会扩大上下文。
 
 ## 实现参考

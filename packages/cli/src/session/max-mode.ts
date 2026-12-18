@@ -104,6 +104,7 @@ function retryPolicy(input: MaxStepInput, scope: "max-candidate" | "max-judge", 
   return SessionRetry.policy({
     phase: "stream",
     scope,
+    source: input,
     budget: (decision) => SessionRetry.budgetFor(retryConfig, decision),
     cap: AstraClock.retryCap(input),
     deadlineAt: AstraClock.cutoff(input),

@@ -68,6 +68,10 @@ Preserve the gateway error and the user's variant. Streamed Responses frames
 (`error` and `response.failed`) with an exact `gateway_concurrency_limit` code
 use the rate-limit budget within the active turn cutoff. Accept a leading code
 in text only when the code is missing or a placeholder. Quota errors take priority.
+For local Persistent only, route an explicit `Upstream HTTP/2 stream failed`
+diagnostic through transport recovery, including the SDK's synthetic 500 on
+early SSE failure. Preserve request and candidate budgets, replay safety and
+the turn cutoff. Exclude auxiliary calls and judges.
 
 Recover the deadline from `session_astra_budget` only for the same interrupted
 main turn. Transfer its parent on committed internal continuations, including

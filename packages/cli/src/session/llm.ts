@@ -1095,7 +1095,7 @@ const live: Layer.Layer<
                           aborted: ctrl.signal.aborted,
                           allow404Retry: ProviderError.allowsModelNotFoundRetry(input.model),
                         })
-                        if (SessionRetry.decide(normalized, "request", input.retryScope).retryable) return yield* Effect.fail(event.error)
+                        if (SessionRetry.decide(normalized, "request", input.retryScope, input).retryable) return yield* Effect.fail(event.error)
                       }
                       if (event.type !== "start" && event.type !== "error") hasProviderOutput = true
                       nativeState.output = hasProviderOutput
@@ -1168,7 +1168,7 @@ const live: Layer.Layer<
                 // MaxMode owns the candidate/judge retry ladder and its status events.
                 // Retrying here would consume that scope's budget without notifying it.
                 if (input.retryScope) return Stream.failCause(primaryCause)
-                const decision = SessionRetry.decide(normalized, "request", input.retryScope)
+                const decision = SessionRetry.decide(normalized, "request", input.retryScope, input)
                 if (!decision.retryable) return Stream.failCause(primaryCause)
                 const configured = SessionRetry.budgetFor(retryConfig, decision)
                 // Background system agents retry within a bounded budget (FC-013).

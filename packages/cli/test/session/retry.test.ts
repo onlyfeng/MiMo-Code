@@ -1640,6 +1640,77 @@ describe("retry decision and coordinator budget", () => {
 })
 
 describe("mandatory network recovery", () => {
+  const local = { astraPersistent: "local" } as const
+  const message = "Upstream HTTP/2 stream failed"
+
+  test("local Persistent uses transport recovery only for explicit HTTP/2 stream failures", () => {
+    for (const phase of ["request", "stream"] as const) {
+      for (const prefix of ["", "Error Code undefined: ", "Error Code null: ", "unknown: ", "upstream_http2_stream_failed: "]) {
+        const error = new MessageV2.APIError({
+          message: prefix + message, isRetryable: false, responseHeaders: { "retry-after-ms": "250" },
+        })
+        expect(decide(error, phase, undefined, local)).toMatchObject({
+          kind: "network", retryable: true, retryAfterMs: 250, message: prefix + message,
+        })
+        for (const source of [undefined, { astraPersistent: "hosted" }, { astraPersistent: "plugin" },
+          { ...local, small: true }, { ...local, ephemeral: true }] as const) {
+          expect(decide(error, phase, undefined, source).kind).toBe("terminal")
+        }
+      }
+      for (const text of [
+        "invalid_model: " + message, "Error Code insufficient_quota: " + message,
+        "Invalid input: " + message, message + " because the model is unavailable",
+      ]) {
+        const error = new MessageV2.APIError({ message: text, isRetryable: false })
+        expect(decide(error, phase, undefined, local).kind).toBe("terminal")
+      }
+      for (const code of ["invalid_model", "insufficient_quota", "upstream_http2_stream_failed_other"]) {
+        const responseBody = JSON.stringify({ type: "response.failed", response: { error: { code, message } } })
+        const error = new MessageV2.APIError({ message, responseBody, isRetryable: false })
+        expect(decide(error, phase, undefined, local).kind).toBe("terminal")
+      }
+    }
+  })
+
+  test("HTTP/2 recovery respects explicit HTTP status, host policy, cancellation and candidate budgets", () => {
+    const responseBody = JSON.stringify({ type: "error", code: "upstream_http2_stream_failed", message })
+    for (const [statusCode, kind] of [[400, "terminal"], [403, "terminal"], [429, "rate_limit"], [500, "server"]] as const) {
+      const error = new MessageV2.APIError({ message, responseBody, statusCode, isRetryable: false })
+      expect(decide(error, "stream", "live-step", local).kind).toBe(kind)
+    }
+    const host = new MessageV2.APIError({ message, isRetryable: true, hostCode: "test", hostRetryClass: "terminal" })
+    const aborted = new MessageV2.AbortedError({ message })
+    for (const error of [host, aborted]) expect(decide(error, "stream", "live-step", local).retryable).toBe(false)
+    const error = new MessageV2.APIError({ message, isRetryable: false })
+    expect(decide(error, "stream", "max-judge", local).kind).toBe("terminal")
+    const candidate = decide(error, "stream", "max-candidate", local)
+    expect(candidate.kind).toBe("network")
+    expect(budgetFor(SessionRetry.resolve({}), candidate).mode).toBe("bounded")
+  })
+
+  it.effect("HTTP/2 recovery cannot replay unsafe tools or wait beyond the fixed cutoff", () => Effect.gen(function* () {
+    const start = yield* Clock.currentTimeMillis
+    const failure = new MessageV2.APIError({ message, isRetryable: false, responseHeaders: { "retry-after": "60" } })
+    for (const safe of [true, false]) {
+      let attempts = 0
+      const result = yield* Effect.suspend(() => {
+        attempts++
+        return Effect.fail(failure)
+      }).pipe(
+        Effect.retry(SessionRetry.policy({
+          source: local,
+          parse: () => failure.toObject(),
+          deadlineAt: () => start + (safe ? 1000 : 120_000),
+          replaySafe: () => safe,
+          set: () => Effect.die("unexpected transport retry"),
+        })),
+        Effect.flip,
+      )
+      expect(result).toBe(failure)
+      expect(attempts).toBe(1)
+    }
+  }))
+
   test("configured network limits remain visible while request and max scopes stay isolated", () => {
     const config = SessionRetry.resolve({
       retry: { network: { mode: "bounded", maxRetries: 0, deadlineMs: 1, initialDelayMs: 10, maxDelayMs: 100, jitterRatio: 0 } },

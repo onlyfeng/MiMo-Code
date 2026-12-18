@@ -1255,6 +1255,7 @@ export const layer: Layer.Layer<
               SessionRetry.policy({
                 parse,
                 phase: "stream",
+                source: streamInput,
                 budget: (decision) => SessionRetry.budgetFor(retryConfig, decision),
                 cap: AstraClock.retryCap(streamInput, systemAgent ? SessionRetry.boundForSystemAgent : undefined),
                 deadlineAt: AstraClock.cutoff(streamInput),
@@ -1315,7 +1316,7 @@ export const layer: Layer.Layer<
                   return
                 }
                 if (!ctx.retrySafe) {
-                  const decision = SessionRetry.decide(parse(e), "stream", "live-step")
+                  const decision = SessionRetry.decide(parse(e), "stream", "live-step", streamInput)
                   const parts = MessageV2.parts(ctx.assistantMessage.id)
                   const toolParts = parts.filter((p) => p.type === "tool")
                   const hasFinalText = parts.some(
