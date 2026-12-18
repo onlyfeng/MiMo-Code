@@ -464,6 +464,32 @@ test("history_fts: overwrites cleanly, rewrites paths, backfills empty body_idx,
   unindexed.local.close()
 })
 
+test("desktop import seeds pre-queue inbox timestamps and keeps pending content for delivery", () => {
+  const { local, incoming, incomingPath } = setup({ local: 200, incoming: 100 })
+  project(incoming, "p1", "/tmp/example", "App")
+  session(incoming, "root")
+  session(incoming, "child", { parent: "root" })
+  incoming.exec("DROP TABLE inbox")
+  incoming.exec(readFileSync(new URL("../../migration/20260527000100_inbox/migration.sql", import.meta.url), "utf8"))
+  const content = JSON.stringify({ text: "pending" })
+  incoming.prepare(`INSERT INTO inbox (id, receiver_session_id, receiver_actor_id, content, created_at)
+    VALUES ('in_1', 'child', 'worker', ?, ?)`).run(content, T)
+  incoming.close()
+  local.prepare("ATTACH DATABASE ? AS incoming").run(incomingPath)
+  try {
+    expect(Migration.merge(local, { overwrite: [] }).imported).toBe(1)
+    expect(local.prepare("SELECT * FROM main.inbox").get()).toMatchObject({
+      id: "in_1", receiver_session_id: "child", receiver_actor_id: "worker", content,
+      input_message_id: null, state: "accepted", epoch: 0, consumed: 0, idempotency_key: "",
+      created_at: T, time_updated: T,
+    })
+    expect(local.prepare("SELECT * FROM incoming.inbox").get()).not.toHaveProperty("time_updated")
+    expect(local.prepare("PRAGMA main.foreign_key_check").all()).toEqual([])
+  } finally {
+    local.close()
+  }
+})
+
 test("schema drift (older incoming missing nullable column) and folderPaths", () => {
   const { local, incoming, incomingPath } = setup({ local: 200, incoming: 100 })
   for (const db of [local, incoming]) project(db, "p1", "/repo/one", "One")
@@ -653,7 +679,7 @@ test("invalid legacy retry rolls back the overwrite and preserves local caches",
   }
   incoming.exec(`UPDATE part SET data = '{"type":"retry","error":{"data":{"message":7}}}'`)
   incoming.exec(`INSERT INTO inbox (id, receiver_session_id, input_message_id, idempotency_key, created_at, time_updated)
-    VALUES ('in_1', 'shared', 'msg_shared_0', 'key', 1, 1)`)
+    VALUES ('in_1', 'shared', 'msg_shared_0', 'key', 1, 2)`)
   incoming.close()
   local.prepare("ATTACH DATABASE ? AS incoming").run(incomingPath)
   try {
@@ -664,8 +690,8 @@ test("invalid legacy retry rolls back the overwrite and preserves local caches",
     local.exec(`UPDATE incoming.part SET data = '{"type":"text","text":"ok"}'`)
     expect(Migration.merge(local, { overwrite: ["shared"] }).overwritten).toBe(1)
     expect(count(local, "SELECT count(*) AS n FROM session_prefix_snapshot")).toBe(0)
-    expect(local.prepare("SELECT input_message_id, idempotency_key FROM inbox").get()).toEqual({
-      input_message_id: "msg_shared_0", idempotency_key: "key",
+    expect(local.prepare("SELECT input_message_id, idempotency_key, created_at, time_updated FROM inbox").get()).toEqual({
+      input_message_id: "msg_shared_0", idempotency_key: "key", created_at: 1, time_updated: 2,
     })
     expect(local.prepare("PRAGMA main.foreign_key_check").all()).toEqual([])
   } finally {
