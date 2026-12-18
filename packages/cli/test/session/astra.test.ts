@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Schedule } from "effect"
+import { Cause, Clock as EffectClock, Deferred, Duration, Effect, Exit, Fiber, Layer, Schedule } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import z from "zod"
 import { AppLayer } from "../../src/effect/app-runtime"
@@ -24,7 +24,7 @@ import { provideTmpdirServer } from "../fixture/fixture"
 import { astraProcess } from "../fixture/astra-process"
 import { savedBudget, storage } from "../fixture/astra-storage"
 import { testEffect } from "../lib/effect"
-import { TestLLMServer } from "../lib/llm-server"
+import { raw, TestLLMServer } from "../lib/llm-server"
 
 const it = testEffect(Layer.mergeAll(AppLayer, CrossSpawnSpawner.defaultLayer, TestLLMServer.layer))
 const ref = { providerID: ProviderID.make("test"), modelID: ModelID.make("alias") }
@@ -443,7 +443,7 @@ it.live("a local time limit clamps sleep, stops dispatch and allows an independe
   }), { config: (url) => limited(url, 1500) }),
 )
 
-test("local reminders are bounded, reset on history, route and deadline changes, and preserve retries", () => {
+test("local reminders preserve prefix across renewal, cap at MAX_REMINDERS, and reset on history or route changes", () => {
   const start = Date.parse("2026-01-01T00:00:00Z")
   const messages = [{ role: "user" as const, content: "First" }]
   const time = Clock.step(undefined, start)
@@ -457,20 +457,53 @@ test("local reminders are bounded, reset on history, route and deadline changes,
     .toEqual(third.messages)
   const retry = Clock.reminders(messages, Clock.step(time, start + 5000), "test/model", first.state)
   expect(retry.messages).toEqual(first.messages)
+
+  // Keep the prefix intact past the old 8-step wipe, up to MAX_REMINDERS.
   let previous = first
   for (let i = 1; i <= 17; i++) {
     messages.push({ role: "user", content: `More ${i}` })
     previous = Clock.reminders(messages, Clock.step(time, start + i * 1000), "test/model", previous.state)
-    expect(previous.state.entries.length).toBeLessThanOrEqual(8)
+    expect(previous.state.entries.length).toBe(i + 1)
     expect(JSON.stringify(previous.messages).match(/<persistent_mode>/g)).toHaveLength(1)
   }
-  const now = Clock.step(time, start + 18000)
+
+  // A 12-hour renewal on an intact prefix appends a replacement line without busting the cache.
+  const noon = Date.parse("2026-01-01T12:00:00Z")
+  messages.push({ role: "user", content: "After 12 hours" })
+  const renewedTime = Clock.step(time, noon)
+  const renewed = Clock.reminders(messages, renewedTime, "test/model", previous.state)
+  expect(renewed.state.entries.length).toBe(previous.state.entries.length + 1)
+  expect(renewed.messages.slice(0, previous.messages.length)).toEqual(previous.messages)
+  expect(renewed.added).toHaveLength(1)
+  expect(renewed.added[0]).toContain(`The task deadline is ${new Date(renewedTime.deadline).toISOString()}. This replaces the previous task deadline.`)
+  expect(renewed.added[0]).toContain("<current_time_reminder>")
+  expect(JSON.stringify(renewed.messages).match(/<persistent_mode>/g)).toHaveLength(1)
+  // Retrying the renewed request remains byte-identical.
+  expect(Clock.reminders(messages, Clock.step(renewedTime, noon + 5000), "test/model", renewed.state).messages)
+    .toEqual(renewed.messages)
+
+  // Bound unbounded loop growth at MAX_REMINDERS while keeping a single <persistent_mode>.
+  let capped = renewed
+  for (let i = 1; i <= Clock.MAX_REMINDERS + 10; i++) {
+    messages.push({ role: "user", content: `Step ${i}` })
+    capped = Clock.reminders(messages, Clock.step(renewedTime, noon + i * 1000), "test/model", capped.state)
+    expect(capped.state.entries.length).toBeLessThanOrEqual(Clock.MAX_REMINDERS)
+    expect(JSON.stringify(capped.messages).match(/<persistent_mode>/g)).toHaveLength(1)
+  }
+
+  // A fixed non-renewing cap includes handoff guidance while keeping the deadline regex intact.
+  const fixed = Clock.step(undefined, start, 3_600_000)
+  const fixedReminder = Clock.reminder(fixed)
+  expect(/The task deadline is (.+Z)\./.exec(fixedReminder)?.[1]).toBe(new Date(fixed.deadline).toISOString())
+  expect(fixedReminder).toContain("fixed time limit that will not renew")
+
+  // History rewrites, truncation and route changes still reset the cache prefix.
+  const now = Clock.step(renewedTime, noon + (Clock.MAX_REMINDERS + 20) * 1000)
   const changed = messages.map((m, i) => i === 0 ? { ...m, content: "Updated" } : m)
   for (const reset of [
-    Clock.reminders(changed, now, "test/model", previous.state),
-    Clock.reminders(messages.slice(-1), now, "test/model", previous.state),
-    Clock.reminders(messages, now, "test/other", previous.state),
-    Clock.reminders(messages, { ...now, deadline: time.deadline + 1 }, "test/model", previous.state),
+    Clock.reminders(changed, now, "test/model", capped.state),
+    Clock.reminders(messages.slice(-1), now, "test/model", capped.state),
+    Clock.reminders(messages, now, "test/other", capped.state),
   ]) expect(reset.state.entries).toHaveLength(1)
 })
 
@@ -896,6 +929,8 @@ it.live("Astra uses the API ID, keeps harness choice and scopes local Persistent
       })).toBeUndefined()
       const native = SystemPrompt.provider(model, "default")
       expect(native.join("\n")).toContain("Recheck challenges against evidence")
+      expect(native.join("\n")).toContain("keep going")
+      expect(native.join("\n")).toContain("concrete handoff")
       expect(native.join("\n")).not.toContain("You are Codex")
       const codex = SystemPrompt.provider(model, "codex", true).join("\n")
       expect(codex).toContain("based on GPT-6.3 Astra")
@@ -968,5 +1003,184 @@ testEffect(Layer.empty).effect("Astra waiting observes new input and abort indep
     expect(Exit.isFailure(cancelled) && Cause.hasInterruptsOnly(cancelled.cause)).toBe(true)
     const beforeStart = yield* Effect.exit(Clock.wait(1, cancel.signal))
     expect(Exit.isFailure(beforeStart) && Cause.hasInterruptsOnly(beforeStart.cause)).toBe(true)
+  }),
+)
+
+testEffect(Layer.empty).effect("Astra waiting enforces fixed deadlines immediately and across 60s recheck slices", () =>
+  Effect.gen(function* () {
+    const cancel = new AbortController()
+    const readyInput = yield* Deferred.make<void>()
+    yield* Deferred.succeed(readyInput, undefined)
+    const start = yield* EffectClock.currentTimeMillis
+    // An already-expired limit returns "deadline" immediately without racing input.
+    expect(yield* Clock.wait(60_000, cancel.signal, Deferred.await(readyInput), start)).toBe("deadline")
+
+    // A 180s wait under a 120s deadline rechecks in 60s slices and stops at 120s.
+    const capped = yield* Clock.wait(180_000, cancel.signal, undefined, start + 120_000).pipe(Effect.forkScoped)
+    yield* TestClock.adjust("60 seconds")
+    expect(capped.pollUnsafe()).toBeUndefined()
+    yield* TestClock.adjust("60 seconds")
+    expect(yield* Fiber.join(capped)).toBe("deadline")
+
+    // A wall-clock jump past the deadline (simulating OS sleep) wakes at the first 60s recheck as "deadline".
+    const baseClock = yield* EffectClock.Clock
+    let offsetMs = 0
+    const sleeps: number[] = []
+    const jumpingClock: EffectClock.Clock = {
+      currentTimeMillisUnsafe: () => baseClock.currentTimeMillisUnsafe() + offsetMs,
+      currentTimeMillis: Effect.map(baseClock.currentTimeMillis, (ms) => ms + offsetMs),
+      currentTimeNanosUnsafe: () => baseClock.currentTimeNanosUnsafe() + BigInt(offsetMs) * 1_000_000n,
+      currentTimeNanos: Effect.map(baseClock.currentTimeNanos, (ns) => ns + BigInt(offsetMs) * 1_000_000n),
+      sleep: (duration) =>
+        Effect.gen(function* () {
+          sleeps.push(Duration.toMillis(duration))
+          yield* baseClock.sleep(duration)
+          offsetMs += 5 * 60_000
+        }),
+    }
+    const jumpStart = yield* EffectClock.currentTimeMillis
+    const jumped = yield* Clock.sleepUntil(180_000, jumpStart + 150_000).pipe(
+      Effect.provideService(EffectClock.Clock, jumpingClock),
+      Effect.forkScoped,
+    )
+    yield* TestClock.adjust("60 seconds")
+    expect(yield* Fiber.join(jumped)).toBe("deadline")
+    expect(sleeps).toEqual([60_000])
+  }),
+)
+
+it.live("streamed gateway_concurrency_limit retries in Persistent and respects a local time limit", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Concurrency retry" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    yield* llm.push(
+      raw({
+        responses: true,
+        chunks: [{
+          type: "response.failed",
+          sequence_number: 1,
+          response: {
+            id: "resp_concurrency_1",
+            status: "failed",
+            error: { code: "gateway_concurrency_limit", message: "Too many concurrent requests." },
+          },
+        }],
+      }),
+      raw({
+        responses: true,
+        chunks: [{
+          type: "error",
+          sequence_number: 1,
+          error: {
+            type: "invalid_request_error",
+            code: "gateway_concurrency_limit",
+            message: "Too many concurrent requests.",
+          },
+        }],
+      }),
+    )
+    yield* llm.text("Recovered after concurrency limit.")
+    const recovered = yield* prompt.prompt({
+      sessionID, agent: "build", model: ref, variant: "persistent",
+      parts: [{ type: "text", text: "Keep going despite concurrency limits." }],
+    }).pipe(Effect.timeout("10 seconds"))
+    expect(recovered.info).toMatchObject({ finish: "stop", variant: "persistent" })
+    expect(yield* llm.hits).toHaveLength(3)
+  }), {
+    config: (url) => ({
+      ...limited(url, 30_000),
+      retry: {
+        request: { initialDelayMs: 50, maxDelayMs: 50, jitterRatio: 0 },
+        rateLimit: { initialDelayMs: 50, maxDelayMs: 50, jitterRatio: 0 },
+      },
+    }),
+  }),
+)
+
+it.live("streamed gateway_concurrency_limit stops before retrying past a local time limit", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Limited concurrency retry" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    yield* llm.push(
+      raw({
+        responses: true,
+        chunks: [{
+          type: "response.failed",
+          sequence_number: 1,
+          response: {
+            id: "resp_concurrency_limit",
+            status: "failed",
+            error: { code: "gateway_concurrency_limit", message: "Too many concurrent requests." },
+          },
+        }],
+      }),
+    )
+    yield* llm.text("Unexpected retry past limit.")
+    const stopped = yield* prompt.prompt({
+      sessionID, agent: "build", model: ref, variant: "persistent",
+      parts: [{ type: "text", text: "Do not retry past limit." }],
+    }).pipe(Effect.timeout("8 seconds"))
+    expect(stopped.info).toMatchObject({ error: { name: "APIError" } })
+    expect(yield* llm.hits).toHaveLength(1)
+  }), {
+    config: (url) => ({
+      ...limited(url, 5000),
+      retry: {
+        request: { initialDelayMs: 60_000, maxDelayMs: 60_000, jitterRatio: 0 },
+        rateLimit: { initialDelayMs: 60_000, maxDelayMs: 60_000, jitterRatio: 0 },
+      },
+    }),
+  }),
+)
+
+it.live("child sessions never implicitly inherit agent-configured Persistent", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const provider = yield* Provider.Service
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const unconfigured = { ...ref, modelID: ModelID.make("plain-astra") }
+
+    const resolved = yield* SessionModelSelection.resolve(
+      provider,
+      { agent: { model: unconfigured, variant: "persistent" }, allowPersistent: false },
+      Effect.succeed(unconfigured),
+    )
+    expect(resolved).toEqual({ ...unconfigured, variant: undefined })
+
+    const parent = yield* sessions.create({ title: "Parent session" })
+    const child = yield* sessions.create({ title: "Child session", parentID: parent.id })
+    yield* Effect.addFinalizer(() => prompt.cancel(child.id))
+    yield* llm.text("Child answered cleanly.")
+    const result = yield* prompt.prompt({
+      sessionID: child.id, agent: "build", parts: [{ type: "text", text: "Answer a side question." }],
+    })
+    expect(result.info).toMatchObject({ finish: "stop" })
+    expect(result.info.role === "assistant" ? result.info.variant : undefined).toBeUndefined()
+    const [hit] = yield* llm.hits
+    expect(hit.body.reasoning).not.toMatchObject({ effort: "disabled" })
+    expect(toolNames(hit.body).filter((name) => name?.startsWith("clock_"))).toEqual([])
+  }), {
+    config: (url) => {
+      const settings = config(url)
+      return {
+        ...settings,
+        agent: {
+          build: { model: "test/plain-astra", variant: "persistent" },
+        },
+        provider: {
+          test: {
+            ...settings.provider.test,
+            models: {
+              ...settings.provider.test.models,
+              "plain-astra": { id: apiID, limit: { context: 272000, output: 16000 } },
+            },
+          },
+        },
+      }
+    },
   }),
 )

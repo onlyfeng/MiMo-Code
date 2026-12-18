@@ -3502,9 +3502,23 @@ End your turn by requesting a necessary clarification or by submitting the finis
         throw error
       }
 
+      const primarySession =
+        (!input.agentID || input.agentID === "main") &&
+        input.source !== "spawn" &&
+        !(yield* sessions.get(input.sessionID).pipe(
+          Effect.map((s) => Boolean(s.parentID)),
+          Effect.catch(() => Effect.succeed(false)),
+        ))
+
       const model = yield* SessionModelSelection.resolve(
         provider,
-        { agent: ag, model: input.model, modelRef: input.modelRef, variant: input.variant },
+        {
+          agent: ag,
+          model: input.model,
+          modelRef: input.modelRef,
+          variant: input.variant,
+          allowPersistent: primarySession,
+        },
         lastModel(input.sessionID),
       )
 

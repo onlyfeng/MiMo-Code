@@ -91,9 +91,14 @@ function restore(input: Item[], rows: ReplayRow[], nativeSearch: boolean, deadli
     input.splice(start, end - start, ...output)
     cursor = start + output.length
   }
-  // Local compaction replaces old turns. Retain the original server cutoff,
-  // never the compacted calls, their encrypted reasoning or a fresh update.
-  if (deadline && !input.some(isDeadline)) input.splice(first, 0, deadline)
+  // Local compaction replaces old turns. Retain the original server cutoff
+  // before the resumed user turn, never the compacted calls, their encrypted
+  // reasoning or a fresh update.
+  if (deadline && !input.some(isDeadline)) {
+    const lastUser = input.findLastIndex((item) => item.role === "user")
+    const at = first < input.length ? first : marker || lastUser < 0 ? input.length : lastUser
+    input.splice(at, 0, deadline)
+  }
   if (!marker) return false
   const user = input.findIndex((item) => item.role === "user" && Array.isArray(item.content) &&
     item.content.some((part) => isRecord(part) && part.text === marker))

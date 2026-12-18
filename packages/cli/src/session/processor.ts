@@ -1257,6 +1257,7 @@ export const layer: Layer.Layer<
                 phase: "stream",
                 budget: (decision) => SessionRetry.budgetFor(retryConfig, decision),
                 cap: AstraClock.retryCap(streamInput, systemAgent ? SessionRetry.boundForSystemAgent : undefined),
+                deadlineAt: AstraClock.cutoff(streamInput),
                 jitterRatio: retryConfig.jitterRatio,
                 replaySafe: () => ctx.retrySafe,
                 silentRetry: (error) => isMain && SessionRetry.isGptServerOverloadedError(error),

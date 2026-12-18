@@ -106,6 +106,7 @@ function retryPolicy(input: MaxStepInput, scope: "max-candidate" | "max-judge", 
     scope,
     budget: (decision) => SessionRetry.budgetFor(retryConfig, decision),
     cap: AstraClock.retryCap(input),
+    deadlineAt: AstraClock.cutoff(input),
     jitterRatio: retryConfig.jitterRatio,
     parse: (error) => MessageV2.fromLiveError(error, { providerID: input.model.providerID, aborted: aborted(), allow404Retry: ProviderError.allowsModelNotFoundRetry(input.model) }),
     set: (info) =>

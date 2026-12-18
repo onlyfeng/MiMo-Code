@@ -13,6 +13,8 @@ export const resolve = Effect.fn("SessionModelSelection.resolve")(function* (
     model?: Pick<Model, "providerID" | "modelID">
     modelRef?: string
     variant?: string
+    /** Child sessions, subagents and side queries never inherit Astra Persistent implicitly. */
+    allowPersistent?: boolean
   },
   fallback: Effect.Effect<Model>,
 ) {
@@ -32,6 +34,9 @@ export const resolve = Effect.fn("SessionModelSelection.resolve")(function* (
   const full = candidate
     ? yield* provider.getModel(providerID, modelID).pipe(Effect.catchDefect(() => Effect.void))
     : undefined
+  if (input.allowPersistent === false && full && Astra.reserved(full, candidate)) {
+    return { providerID, modelID, variant: undefined }
+  }
   // Let the request guard explain a stale Persistent choice instead of
   // silently spending a turn on the default effort.
   const keep = candidate && full && (full.variants?.[candidate] || Astra.reserved(full, candidate))
