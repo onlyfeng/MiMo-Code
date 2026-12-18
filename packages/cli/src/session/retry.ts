@@ -2,6 +2,7 @@ import { NamedError } from "@mimo-ai/shared/util/error"
 import { Cause, Clock, Duration, Effect, Schedule } from "effect"
 import { hostRetryClass, isHardTerminalStatus, isSafetyTerminal, retryConstraint, type RetryClass } from "@/error/host-registry"
 import { MessageV2 } from "./message-v2"
+import type { StreamInput } from "./llm"
 import { ProviderError } from "@/provider"
 import { isRecord } from "@/util/record"
 import type { Budget as RetryBudgetConfig, Info as RetryConfig } from "@/config/retry"
@@ -253,6 +254,7 @@ export function boundForSystemAgent(budget: RetryBudget): RetryBudget {
 
 export type RetryPhase = "request" | "stream"
 export type RetryScope = "request" | "live-step" | "max-candidate" | "max-judge"
+type RetrySource = Pick<StreamInput, "astraPersistent" | "small" | "ephemeral">
 export type RetryKind = "network" | "rate_limit" | "server" | "stream" | "unknown" | "terminal"
 export type RetryDecision = {
   retryable: boolean
@@ -388,7 +390,27 @@ function bodySignals(body: Record<string, unknown> | undefined) {
 }
 
 const gatewayCode = "gateway_concurrency_limit"
-const gatewayMessage = /^(?:Error Code (?:undefined|null|unknown)?:\s*|Error Code |unknown:\s*)?gateway_concurrency_limit(?:\s*:|$)/i
+const gatewayPrefix = /^(?:Error Code (?:undefined|null|unknown)?:\s*|Error Code |unknown:\s*)/i
+
+function streamCode({ code, type }: ReturnType<typeof bodySignals>) {
+  if (!/^(?:undefined|null|unknown)?$/i.test(code)) return code.toLowerCase()
+  if (!/^(?:undefined|null|unknown|error|response\.failed)?$/i.test(type)) return type.toLowerCase()
+  return undefined
+}
+
+function http2Failure(error: unknown, signals: ReturnType<typeof bodySignals>, message: string, status?: number) {
+  // Before the first output the SDK wraps an SSE failure in a synthetic 500.
+  // An actual HTTP error keeps its own status and retry policy.
+  if (status != null) {
+    if (status !== 500 || !signals.frame || !MessageV2.APIError.isInstance(error)) return false
+    const contentType = error.data.responseHeaders?.["content-type"] ?? ""
+    if (!/^text\/event-stream(?:\s*;|$)/i.test(contentType)) return false
+  }
+  const code = streamCode(signals)
+  if (code && code !== "upstream_http2_stream_failed") return false
+  const detail = (signals.message || message).trim().replace(gatewayPrefix, "")
+  return /^(?:upstream_http2_stream_failed:\s*)?Upstream HTTP\/2 stream failed$/i.test(detail)
+}
 
 function rateLimitMessage(signals: ReturnType<typeof bodySignals>, message: string, status?: number) {
   const { code, type } = signals
@@ -401,12 +423,10 @@ function rateLimitMessage(signals: ReturnType<typeof bodySignals>, message: stri
     const detail = signals.message || message
     // The Responses SDK can synthesize 400 for a streamed invalid_request_error.
     if (isHardTerminalStatus(status) && !(status === 400 && signals.frame)) return undefined
-    if (code.toLowerCase() === gatewayCode) return detail
-    if (!/^(?:undefined|null|unknown)?$/i.test(code)) return undefined
-    if (type.toLowerCase() === gatewayCode) return detail
-    if (status === 400) return undefined
-    if (!/^(?:undefined|null|unknown|error|response\.failed)?$/i.test(type)) return undefined
-    return gatewayMessage.test(detail.trim()) ? detail : undefined
+    const primary = streamCode(signals)
+    if (primary) return primary === gatewayCode ? detail : undefined
+    const text = detail.trim().replace(gatewayPrefix, "")
+    return status !== 400 && /^gateway_concurrency_limit(?:\s*:|$)/i.test(text) ? detail : undefined
   }
   if (ordinaryRateLimit(signals.message)) return "Too Many Requests"
   return ordinaryRateLimit(message) ? message : undefined
@@ -424,6 +444,7 @@ export function decide(
   error: unknown,
   phase: RetryPhase = "stream",
   scope: RetryScope = phase === "request" ? "request" : "live-step",
+  source?: RetrySource,
 ): RetryDecision {
   if (error === null || typeof error !== "object")
     return { retryable: false, phase, scope, kind: "terminal", message: String(error) }
@@ -520,6 +541,11 @@ export function decide(
   if (quota) return terminal(quota)
   if (status === 402 || status === 501 || status === 505) return terminal()
   if (status === 404 && (!MessageV2.APIError.isInstance(error) || error.data.metadata?.allow404Retry !== "true")) return terminal()
+  if (
+    source?.astraPersistent === "local" && !source.small && !source.ephemeral && scope !== "max-judge" &&
+    http2Failure(error, signals, message, status) && retryConstraint(error) !== "terminal"
+  )
+    return retry("network", phase, signals.message || message)
   if (signals.code === "stream_read_error" || signals.type === "upstream_error")
     return retry("stream", "stream", signals.message || "Upstream stream read failed")
   if (ProviderError.isRetryableNetworkError(error)) return retry("network")
@@ -602,6 +628,7 @@ export function policy(opts: {
   }) => Effect.Effect<void>
   phase?: RetryPhase
   scope?: RetryScope
+  source?: RetrySource
   maxRetries?: number
   maxElapsedMs?: number
   jitterRatio?: number
@@ -622,7 +649,7 @@ export function policy(opts: {
   return Schedule.fromStepWithMetadata(
     Effect.succeed((meta: Schedule.InputMetadata<unknown>) => Effect.flatMap(Clock.currentTimeMillis, (now) => {
       const error = opts.parse(meta.input)
-      const decision = decide(error, phase, scope)
+      const decision = decide(error, phase, scope, opts.source)
       if (!decision.retryable) {
         return opts.onTerminal
           ? Effect.flatMap(opts.onTerminal(decision), () => Cause.done(meta.attempt))
