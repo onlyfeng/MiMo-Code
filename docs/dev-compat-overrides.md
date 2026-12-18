@@ -28,7 +28,7 @@ The dated notes that entries still carried through 2026-11-26 (155 notes) and th
 | DC-NET-002      | Remote MCP URL and lifecycle tests                                                                                                         | Compat guarantee; no production fork                                         | Keep RFC1918 client creation unless policy changes explicitly                                                             |
 | DC-PLATFORM-001 | `ripgrep` and `archive` fallbacks                                                                                                          | Restricted-network/Windows adaptation under fixed-cwd path semantics         | Keep compat-only; preserve inherited relative-path resolution                                                             |
 | DC-MODEL-001    | Agent config, MaxMode, retry status, title path, SDK/OpenAPI                                                                               | Per-agent extension over shared bounded retry; title generation stays shared | Preserve opt-in, final-step bound, title isolation, and subagent status isolation                                         |
-| DC-PROVIDER-002 | Astra Responses options, SDK fetch, session prompts, clock tools, recovery, compaction, Actor, MaxMode, web and stateless proxy | GPT-6.3 Astra defaults and opt-in local Persistent | Preserve ordinary efforts, gateway compatibility and per-turn main-session isolation |
+| DC-PROVIDER-002 | Astra Responses options, SDK fetch, session prompts, clock tools, recovery, desktop migration, compaction, Actor, MaxMode, web and stateless proxy | GPT-6.3 Astra defaults and opt-in local or hosted Persistent | Preserve ordinary efforts, gateway compatibility and per-turn, per-device recovery state |
 | DC-CONTEXT-001  | Model-visible text, request preflight, title/skills/memory, compaction, checkpoint coverage, chronology, and TUI context/revert projection | Bounded-content hardening around shared request construction                 | Preserve caps, snapshots, stable paths, effective-window preflight, positional coverage, chronology, and recovery routing |
 | DC-CONTEXT-002 | `compact_context`, CLI, prompt assembly, tool descriptions and schemas, skill catalog and search | Opt-in shorter model context | Compare both modes whenever an upstream change alters model-facing guidance or discovery |
 | DC-ACTOR-001    | Actor context, default-fork checkpoint, replace-agent, static-prefix overflow                                                              | Full-context extension beyond shared capture and actor identity scope        | Preserve frozen membership/system/cwd and fail unrecoverable prefixes                                                     |
@@ -75,6 +75,14 @@ hosted clock. Keep `store: false`, encrypted reasoning and ordered raw output.
 Replay `session_astra_response` only for the owning turn and route. Commit
 the winning MaxMode draw before executing tools. A deadline error preserves
 partial content and completed tool results without automatic renewal.
+
+Desktop imports keep both recovery tables local to the device. When the
+user replaces a session, `src/migration/merge.ts` clears its old clock and
+hosted responses, including those of replaced descendants. Kept sessions
+retain their state. New and replaced sessions receive the transcript without
+the source device's recovery records. See `test/migration/merge.test.ts`
+under `packages/cli` and DC-SESSION-001 for process ownership.
+
 Ordinary forks inherit the selection with independent timing. A side chat
 uses the configured ordinary effort when available, even when the parent
 inherits Persistent. Revalidate the effort before the first side-chat turn.
