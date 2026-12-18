@@ -1,8 +1,9 @@
 import { NamedError } from "@mimo-ai/shared/util/error"
 import { Cause, Clock, Duration, Effect, Schedule } from "effect"
-import { hostRetryClass, isSafetyTerminal, retryConstraint, type RetryClass } from "@/error/host-registry"
+import { hostRetryClass, isHardTerminalStatus, isSafetyTerminal, retryConstraint, type RetryClass } from "@/error/host-registry"
 import { MessageV2 } from "./message-v2"
 import { ProviderError } from "@/provider"
+import { isRecord } from "@/util/record"
 import type { Budget as RetryBudgetConfig, Info as RetryConfig } from "@/config/retry"
 
 export type Err = ReturnType<NamedError["toObject"]>
@@ -271,7 +272,7 @@ export type RetryDecision = {
 
 const RETRYABLE_HTTP_STATUS = new Set([425, 429])
 
-export function isRateLimitMessage(message: string): boolean {
+function ordinaryRateLimit(message: string): boolean {
   const lower = message.toLowerCase()
   return (
     lower.includes("too many requests") ||
@@ -279,8 +280,7 @@ export function isRateLimitMessage(message: string): boolean {
     lower.includes("rate limit") ||
     lower.includes("rate_limit") ||
     lower.includes("rate limited") ||
-    lower.includes("rate increased too quickly") ||
-    lower.includes("gateway_concurrency_limit")
+    lower.includes("rate increased too quickly")
   )
 }
 
@@ -292,11 +292,11 @@ function capRetryHint(ms: number) {
   return Math.min(Math.max(RETRY_MIN_DELAY, ms), RETRY_MAX_DELAY)
 }
 
-function parseBody(input: unknown): Record<string, any> | undefined {
-  if (typeof input !== "string") return undefined
+function parseBody(input: unknown) {
+  if (typeof input !== "string" || !input.trimStart().startsWith("{")) return undefined
   try {
-    const parsed = JSON.parse(input)
-    return parsed && typeof parsed === "object" ? parsed : undefined
+    const parsed: unknown = JSON.parse(input)
+    return isRecord(parsed) ? parsed : undefined
   } catch {
     return undefined
   }
@@ -372,12 +372,52 @@ function retryAfterFromMessage(message: string): number | undefined {
   return Math.min(capRetryHint(Math.ceil(value * multiplier)), RETRY_MAX_DELAY_MESSAGE)
 }
 
-function bodySignals(body: Record<string, any> | undefined) {
-  const error = body?.error ?? (body?.type === "response.failed" ? body?.response?.error : undefined)
-  const code = String(error?.code ?? body?.code ?? "")
-  const type = String(error?.type ?? body?.type ?? "")
-  const message = String(error?.message ?? body?.message ?? "")
-  return { code, type, message }
+function bodySignals(body: Record<string, unknown> | undefined) {
+  const response = body?.type === "response.failed" && isRecord(body.response) ? body.response : undefined
+  const error = isRecord(response?.error) ? response.error : isRecord(body?.error) ? body.error : undefined
+  const code = error?.code ?? response?.code ?? body?.code
+  const type = error?.type ?? body?.type
+  const message = error?.message ?? body?.message
+  const frame = body?.type === "error" || body?.type === "response.failed"
+  return {
+    code: typeof code === "string" || typeof code === "number" ? String(code) : "",
+    type: typeof type === "string" ? type : "",
+    message: typeof message === "string" ? message : "",
+    frame,
+  }
+}
+
+const gatewayCode = "gateway_concurrency_limit"
+const gatewayMessage = /^(?:Error Code (?:undefined|null|unknown)?:\s*|Error Code |unknown:\s*)?gateway_concurrency_limit(?:\s*:|$)/i
+
+function rateLimitMessage(signals: ReturnType<typeof bodySignals>, message: string, status?: number) {
+  const { code, type } = signals
+  if (type === "too_many_requests" || type.includes("rate_limit") || code.includes("rate_limit") || code === "429")
+    return "Too Many Requests"
+
+  // A quoted gateway error can itself contain "Too many requests". Resolve
+  // the primary code first, without falling back to that text on a mismatch.
+  if ([code, type, signals.message, message].some((value) => value.toLowerCase().includes(gatewayCode))) {
+    const detail = signals.message || message
+    // The Responses SDK can synthesize 400 for a streamed invalid_request_error.
+    if (isHardTerminalStatus(status) && !(status === 400 && signals.frame)) return undefined
+    if (code.toLowerCase() === gatewayCode) return detail
+    if (!/^(?:undefined|null|unknown)?$/i.test(code)) return undefined
+    if (type.toLowerCase() === gatewayCode) return detail
+    if (status === 400) return undefined
+    if (!/^(?:undefined|null|unknown|error|response\.failed)?$/i.test(type)) return undefined
+    return gatewayMessage.test(detail.trim()) ? detail : undefined
+  }
+  if (ordinaryRateLimit(signals.message)) return "Too Many Requests"
+  return ordinaryRateLimit(message) ? message : undefined
+}
+
+export function isRateLimitMessage(message: string, responseBody?: string, status?: number): boolean {
+  const body = parseBody(responseBody ?? message)
+  if (ProviderError.quotaMessage(body)) return false
+  const signals = bodySignals(body)
+  if (!body && responseBody) signals.message = responseBody
+  return rateLimitMessage(signals, message, status) != null
 }
 
 export function decide(
@@ -433,9 +473,9 @@ export function decide(
 
   const status = statusOf(error)
   const responseBody = responseBodyOf(error)
-  const body = parseBody(responseBody)
-  const signals = bodySignals(body)
   const message = messageOf(error)
+  const body = parseBody(responseBody ?? message)
+  const signals = bodySignals(body)
   const retryAfterMs = MessageV2.APIError.isInstance(error)
     ? (retryAfterFromHeaders(error) ?? retryAfterFromMessage(message))
     : retryAfterFromMessage(message)
@@ -492,17 +532,8 @@ export function decide(
   )
     return retry("network", phase, error.data.message)
   if (/\brequest timed out\b/i.test(message) || /\betimedout\b/i.test(message)) return retry("network", phase, message)
-  if (
-    signals.type === "too_many_requests" ||
-    signals.type.includes("rate_limit") ||
-    signals.code.includes("rate_limit") ||
-    signals.type.toLowerCase().includes("gateway_concurrency_limit") ||
-    signals.code.toLowerCase().includes("gateway_concurrency_limit") ||
-    signals.code === "429" ||
-    isRateLimitMessage(signals.message)
-  )
-    return retry("rate_limit", phase, signals.code.toLowerCase().includes("gateway_concurrency_limit") ? (signals.message || message) : "Too Many Requests")
-  if (isRateLimitMessage(message)) return retry("rate_limit", phase, message)
+  const limited = rateLimitMessage(signals, message, status)
+  if (limited != null) return retry("rate_limit", phase, limited)
   if (retryConstraint(error) === "terminal") return terminal()
   if (signals.code.includes("exhausted") || signals.code.includes("unavailable"))
     return retry("server", phase, "Provider is overloaded")
@@ -551,8 +582,9 @@ export function isGptServerOverloadedError(error: Err): boolean {
   const body = parseBody(error.data.responseBody)
   return (
     body?.type === "error" &&
-    body?.error?.type === "service_unavailable_error" &&
-    body?.error?.code === "server_is_overloaded"
+    isRecord(body.error) &&
+    body.error.type === "service_unavailable_error" &&
+    body.error.code === "server_is_overloaded"
   )
 }
 

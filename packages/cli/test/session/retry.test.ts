@@ -1979,6 +1979,71 @@ describe("host v2 enforced budgets", () => {
     }
   })
 
+  test("gateway concurrency accepts exact codes and missing-code wrappers in both retry phases", () => {
+    const code = "gateway_concurrency_limit"
+    const message = code + ": Too many requests in flight"
+    for (const phase of ["request", "stream"] as const) {
+      for (const text of [
+        code, message, "Error Code " + message, "unknown: " + code,
+        ...["undefined", "null", "unknown", ""].map((value) => "Error Code " + value + ": " + message),
+      ]) {
+        const error = new MessageV2.APIError({ message: text, isRetryable: false })
+        expect(SessionRetry.isRateLimitMessage(text)).toBe(true)
+        expect(decide(error, phase)).toMatchObject({ retryable: true, kind: "rate_limit", message: text })
+      }
+      for (const error of [
+        { type: code, message: "Busy" },
+        { code: code.toUpperCase(), type: "invalid_request_error", message: "Busy" },
+        { code: "unknown", message: "Error Code null: " + code },
+        { code: null, message: code },
+      ]) {
+        const candidate = new MessageV2.APIError({
+          message: "Provider error", isRetryable: false,
+          responseBody: JSON.stringify({ type: "response.failed", response: { error } }),
+        })
+        expect(decide(candidate, phase)).toMatchObject({ retryable: true, kind: "rate_limit", message: error.message })
+      }
+    }
+  })
+
+  test("gateway concurrency rejects lookalikes, echoed input and conflicting errors", () => {
+    const code = "gateway_concurrency_limit"
+    const message = code + ": Too many requests in flight"
+    for (const phase of ["request", "stream"] as const) {
+      for (const text of [
+        code + "_unrelated: rejected", "invalid_model: " + message, "Error Code other: " + code,
+        "Error Code insufficient_quota: " + message, "The tool input was: " + message, "Concurrency limit exceeded",
+      ]) {
+        const error = new MessageV2.APIError({ message: text, isRetryable: false })
+        expect(SessionRetry.isRateLimitMessage(text)).toBe(false)
+        expect(decide(error, phase)).toMatchObject({ retryable: false, kind: "terminal" })
+      }
+      for (const body of [
+        { error: { code: code + "_unrelated", message: "Too many requests in flight" } },
+        { error: { type: "other_" + code, message: "Busy" } },
+        { code: "invalid_model", error: { message } },
+        { type: "error", error: { code: "invalid_model", type: code, message } },
+        { type: "response.failed", response: { error: { code: "invalid_model", message } } },
+        { type: "response.failed", response: { error: { type: "insufficient_quota", code, message } } },
+        { error: { message: "Invalid input", received: message } },
+      ]) {
+        const error = new MessageV2.APIError({ message, responseBody: JSON.stringify(body), isRetryable: false })
+        expect(SessionRetry.isRateLimitMessage(message, error.data.responseBody)).toBe(false)
+        expect(decide(error, phase)).toMatchObject({ retryable: false, kind: "terminal" })
+      }
+      for (const statusCode of [400, 403]) {
+        const denied = new MessageV2.APIError({ message, statusCode, isRetryable: false })
+        expect(decide(denied, phase).retryable).toBe(false)
+      }
+      const limited = new MessageV2.APIError({ message: "invalid_model: " + message, statusCode: 429, isRetryable: false })
+      expect(decide(limited, phase).kind).toBe("rate_limit")
+      const failed = new MessageV2.APIError({ message: "other: " + message, statusCode: 503, isRetryable: true })
+      expect(decide(failed, phase).kind).toBe("server")
+    }
+    expect(SessionRetry.isRateLimitMessage("Busy", JSON.stringify({ error: { code } }))).toBe(true)
+    expect(SessionRetry.isRateLimitMessage("Busy", "Too many requests")).toBe(true)
+  })
+
   it.effect("policy deadlineAt stops silent retries at cutoff and rechecks waits across clock jumps", () => Effect.gen(function* () {
     const start = yield* Clock.currentTimeMillis
     const overloaded = new MessageV2.APIError({

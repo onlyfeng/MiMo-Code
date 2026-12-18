@@ -92,7 +92,7 @@ export function clear(sessionID: SessionID) {
 }
 
 function tick(time: Timing) {
-  return "<current_time_reminder>It is " + new Date(time.now).toISOString() + ".</current_time_reminder>"
+  return "<current_time_reminder>This step started at " + new Date(time.now).toISOString() + ".</current_time_reminder>"
 }
 
 function deadlineLine(time: Timing, replaced = false) {

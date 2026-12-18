@@ -180,6 +180,22 @@ for (const switched of [false, true]) {
   )
 }
 
+it.live("hosted Astra never suggests a local disabled-effort workaround", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Hosted error" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const message = 'Unsupported reasoning effort: "disabled"'
+    yield* llm.error(400, { error: { message, type: "invalid_request_error" } })
+    const result = yield* prompt.prompt({ ...base, sessionID })
+    expect(result.info).toMatchObject({ variant: "persistent", error: { name: "APIError", data: { message, statusCode: 400 } } })
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(1)
+    wire(hits[0].body, false)
+  }), { config }),
+)
+
 it.live("hosted Astra continues a text-only length limit with the original deadline and message", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
     const sessions = yield* Session.Service

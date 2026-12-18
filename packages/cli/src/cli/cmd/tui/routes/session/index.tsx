@@ -1945,8 +1945,7 @@ function errorKind(error: MessageError): "rate-limit" | "error" {
     const data = error.data as { statusCode?: number; responseBody?: string; message?: string }
     if (
       data.statusCode === 429 ||
-      SessionRetry.isRateLimitMessage(data.message ?? "") ||
-      (typeof data.responseBody === "string" && SessionRetry.isRateLimitMessage(data.responseBody))
+      SessionRetry.isRateLimitMessage(data.message ?? "", data.responseBody, data.statusCode)
     ) {
       return "rate-limit"
     }

@@ -42,6 +42,41 @@ export function selection(model: Model, variant: string | undefined) {
   return reserved(model, variant) ? resolve(model, model.variants?.persistent) : undefined
 }
 
+const badRequest = /^(?:\S+ )?API error \(400\):\s*/i
+
+// Gateways can wrap a diagnostic in an HTTP prefix, a JSON string or an
+// OpenAI error envelope. Never search arbitrary fields containing echoed input.
+function diagnostic(raw: string) {
+  const text = raw.trim().replace(badRequest, "").replace(/^(?:400\s+|Bad Request:\s*)+/i, "")
+  if (!text.startsWith("{") && !text.startsWith('"')) return text
+  let body: unknown
+  try {
+    body = JSON.parse(text)
+  } catch {
+    // A plain diagnostic can start with the quoted value "disabled".
+    return text
+  }
+  if (typeof body === "string") return body
+  if (!isRecord(body)) return undefined
+  const error = body.error
+  for (const entry of [body, error]) {
+    if (isRecord(entry) && entry.param != null && entry.param !== "" && entry.param !== "reasoning.effort") return undefined
+  }
+  const detail = (isRecord(error) ? error.message : undefined) ?? body.message ?? error
+  return typeof detail === "string" ? detail : undefined
+}
+
+export function rejectsDisabled(input: { statusCode?: number; message: string; responseBody?: string }) {
+  if (input.statusCode !== 400 && !(input.statusCode == null && badRequest.test(input.message.trim()))) return false
+  const detail = input.responseBody?.trim() ? diagnostic(input.responseBody) : input.message
+  if (!detail) return false
+  const text = diagnostic(detail)?.trim().replaceAll('\\"', '"')
+  if (!text) return false
+  const rejected = /^(?:unsupported|invalid value for)\s+(["']?)reasoning[. ]effort\1(?:\s*:\s*|\s+)(.*)/i.exec(text)
+  if (rejected) return /^(["']?)disabled\1(?=[.,;:]?(?:\s|$))/i.test(rejected[2])
+  return /^(?:unsupported value:\s*)?(["']?)disabled\1\s+is not supported for\s+(["']?)reasoning[. ]effort\2(?=[.,;:]?(?:\s|$))/i.test(text)
+}
+
 // The pinned OpenAI SDK removes "disabled" from GPT-6 requests. Carry the selection
 // through this invocation of doStream, without mutating a shared SDK or adding headers.
 type Hosted = (body: Record<string, unknown>, url: URL) => void
