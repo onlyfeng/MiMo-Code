@@ -2322,6 +2322,15 @@ own source list remains the complete watch surface.
   reopen. A failed WAL checkpoint leaves both history and memory index jobs
   scheduled. See `packages/cli/src/migration/merge.ts`, `src/storage/db.ts`
   and `packages/cli/test/migration/{merge,lifecycle}.test.ts`.
+- 2026-12-18 desktop import follow-up. The conflict fingerprint includes the
+  root session’s `revert` value so an undo or redo can be selected even when
+  messages and parts are unchanged. A timestamp-only root touch stays silent.
+  Imported parts missing search rows extend the v8 repair range, including
+  descendants and sources without a history index. Structural markers alone
+  do not reopen a completed job. The clean phase retains its own FTS cursor.
+  Covered by `packages/cli/test/migration/merge.test.ts` at `3b561faf7047d301839a1384d9545043ce693839`.
+  Local merge tests passed. GitHub returned HTTP 422 on test dispatch for
+  that commit and recorded no runs.
 - Legacy JSON storage: `JsonMigration.run` runs after the SQL migrations.
   It converts error-based retries with a missing or null message before indexing
   imported parts. An unrecognized retry without a string message is reported
