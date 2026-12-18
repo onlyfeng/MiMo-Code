@@ -82,6 +82,31 @@ test("conflicts: identical sessions are skipped, differing ones are listed", () 
   expect(conflicts[0]).toMatchObject({ localMessages: 1, incomingMessages: 3 })
 })
 
+test("sessionInfos detects setting and clearing a root revert but ignores a timestamp-only touch", () => {
+  const { local, incoming } = setup()
+  for (const db of [local, incoming]) {
+    project(db, "p1", "/tmp/example", "Example")
+    session(db, "root")
+  }
+  const conflicts = () => Migration.sessionConflicts(Migration.sessionInfos(local), Migration.sessionInfos(incoming))
+  const revert = JSON.stringify({ messageID: "msg_root_0" })
+  try {
+    incoming.prepare("UPDATE session SET time_updated = ?").run(T + 1)
+    expect(conflicts()).toEqual([])
+    incoming.prepare("UPDATE session SET revert = ?").run(revert)
+    expect(conflicts()).toMatchObject([{ id: "root", incomingUpdatedAt: T + 1 }])
+    local.prepare("UPDATE session SET revert = ?").run(revert)
+    expect(conflicts()).toEqual([])
+    incoming.exec("UPDATE session SET revert = NULL")
+    expect(conflicts().map((c) => c.id)).toEqual(["root"])
+    incoming.exec("ALTER TABLE session DROP COLUMN revert")
+    expect(conflicts().map((c) => c.id)).toEqual(["root"])
+  } finally {
+    local.close()
+    incoming.close()
+  }
+})
+
 test("merge: imports new sessions with descendants, overwrites only chosen ones, keeps the rest, rewrites paths", () => {
   const { local, incoming, incomingPath } = setup()
   project(local, "p1", "/new/ws/app", "Local name")
@@ -471,6 +496,63 @@ test("schema drift (older incoming missing nullable column) and folderPaths", ()
   expect(() => Migration.merge(strict.local, { overwrite: [] })).toThrow("NOT NULL")
   expect(count(strict.local, "SELECT count(*) AS n FROM session WHERE id = 'ses_strict'")).toBe(0)
   strict.local.close()
+})
+
+test.each(["done", "finalize", "repair", "clean"])("desktop import repairs missing text with a %s destination index", (phase) => {
+  const { local, incoming, incomingPath } = setup({ local: 200, incoming: 100 })
+  for (const db of [local, incoming]) project(db, "p1", "/tmp/example", "Example")
+  session(local, "kept")
+  session(incoming, "root")
+  session(incoming, "child", { parent: "root" })
+  local.prepare("INSERT INTO history_index_migration VALUES (8, ?, 10, 10, 10)").run(phase)
+  incoming.exec(`
+    UPDATE message SET data = '{"role":"user"}';
+    UPDATE part SET data = '{"type":"text","text":"copied"}' WHERE session_id = 'root';
+    UPDATE part SET data = '{"type":"text","text":"missingneedle"}' WHERE session_id = 'child';
+    INSERT INTO history_fts (part_id, session_id, message_id, project_id, kind, body, body_idx, time_created)
+      VALUES ('prt_msg_root_0', 'root', 'msg_root_0', 'p1', 'user_text', 'copied', 'copied', 1);
+    INSERT INTO history_index_migration VALUES (8, 'repair', 1, 1, 2);
+  `)
+  if (phase === "done") incoming.exec("DROP TABLE history_fts; DROP TABLE history_index_migration")
+  incoming.close()
+  local.prepare("ATTACH DATABASE ? AS incoming").run(incomingPath)
+  try {
+    Migration.merge(local, { overwrite: [] })
+    const state = () => local.prepare("SELECT phase, cursor, part_end FROM history_index_migration WHERE version = 8").get()
+    if (phase === "clean") expect(state()).toEqual({ phase, cursor: 10, part_end: 10 })
+    if (phase === "done") expect(state()).toEqual({ phase: "repair", cursor: 1, part_end: 3 })
+    const db = drizzle({ client: local })
+    for (let i = 0; i < 10 && migrateIndexBatch(db); i++) {}
+    expect(count(local, "SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH 'missingneedle'")).toBe(1)
+    expect(count(local, "SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH 'copied'")).toBe(1)
+    expect(state()).toMatchObject({ phase: "done" })
+    Migration.merge(local, { overwrite: [] })
+    expect(state()).toMatchObject({ phase: "done" })
+  } finally {
+    local.close()
+  }
+})
+
+test("desktop import keeps a complete index done when only step markers have no search row", () => {
+  const { local, incoming, incomingPath } = setup()
+  for (const db of [local, incoming]) project(db, "p1", "/tmp/example", "Example")
+  session(incoming, "root", { messages: 2 })
+  local.exec("INSERT INTO history_index_migration VALUES (8, 'done', 0, 0, 0)")
+  incoming.exec(`
+    UPDATE part SET data = '{"type":"step-start"}' WHERE id = 'prt_msg_root_0';
+    UPDATE part SET data = '{"type":"text","text":"copied"}' WHERE id = 'prt_msg_root_1';
+    INSERT INTO history_fts (part_id, session_id, message_id, project_id, kind, body, body_idx, time_created)
+      VALUES ('prt_msg_root_1', 'root', 'msg_root_1', 'p1', 'user_text', 'copied', 'copied', 1);
+  `)
+  incoming.close()
+  local.prepare("ATTACH DATABASE ? AS incoming").run(incomingPath)
+  try {
+    Migration.merge(local, { overwrite: [] })
+    expect(local.prepare("SELECT phase FROM history_index_migration WHERE version = 8").get()).toEqual({ phase: "done" })
+    expect(count(local, "SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH 'copied'")).toBe(1)
+  } finally {
+    local.close()
+  }
 })
 
 test("desktop import upgrades legacy parts only in written sessions and repairs the search index", () => {

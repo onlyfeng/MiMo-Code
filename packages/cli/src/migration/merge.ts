@@ -194,8 +194,22 @@ function upgradeImportedParts(db: SqlHandle, sessions: readonly string[]) {
       }
     }
   }
-  if (!last || !hasTable(db, "main", "history_index_migration")) return
-  // Let the v8 history writer re-extract the corrected bodies on reopen. A
+  if (!hasTable(db, "main", "history_index_migration")) return
+  // Older sources may have no history index or only a partial backfill.
+  // Bound repair to written sessions and ignore structural parts that
+  // history/extract deliberately never indexes, even in a complete database.
+  if (hasTable(db, "main", "history_fts")) {
+    const missing = db.prepare(`
+      SELECT min(p.rowid) AS first, max(p.rowid) AS last FROM main.part p
+      WHERE p.session_id IN (SELECT id FROM mig_ids)
+        AND NOT EXISTS (SELECT 1 FROM main.history_fts h WHERE h.part_id = p.id)
+        AND json_extract(p.data, '$.type') NOT IN ('snapshot', 'checkpoint', 'step-start', 'step-finish', 'elicitation')
+    `).get() as { first: number | null; last: number | null }
+    first = Math.min(first, missing.first ?? Infinity)
+    last = Math.max(last, missing.last ?? 0)
+  }
+  if (!last) return
+  // Let the v8 history writer re-extract corrected or missing bodies on reopen. A
   // clean cursor counts FTS rows, so it must not be moved to a part rowid.
   db.prepare(`
     UPDATE main.history_index_migration SET
@@ -254,6 +268,9 @@ export function sessionInfos(db: SqlHandle, schema = "main"): Map<string, Sessio
 
 function sessionInfosInner(db: SqlHandle, schema = "main"): Map<string, SessionInfo> {
   const q = quote(schema)
+  // A touch alone changes time_updated. Undo and redo change revert without
+  // necessarily writing any messages or parts.
+  const revert = columns(db, schema, "session").includes("revert") ? "s.revert" : "NULL"
   const rows = db
     .prepare(
       `WITH RECURSIVE tree(id, root_id) AS (
@@ -288,7 +305,7 @@ function sessionInfosInner(db: SqlHandle, schema = "main"): Map<string, SessionI
          JOIN ${q}.part p ON p.session_id = t.id
          GROUP BY t.root_id
        )
-       SELECT s.id, s.title, s.time_updated, s.time_archived,
+       SELECT s.id, s.title, s.time_updated, s.time_archived, ${revert} AS revert,
               COALESCE(d.descendants, 0) AS descendants,
               COALESCE(d.desc_updated, 0) AS desc_updated,
               COALESCE(m.root_messages, 0) AS messages,
@@ -309,6 +326,7 @@ function sessionInfosInner(db: SqlHandle, schema = "main"): Map<string, SessionI
     title: string
     time_updated: number
     time_archived: number | null
+    revert: string | null
     descendants: number
     desc_updated: number
     messages: number
@@ -326,6 +344,7 @@ function sessionInfosInner(db: SqlHandle, schema = "main"): Map<string, SessionI
         JSON.stringify([
           r.title,
           r.time_archived,
+          r.revert,
           r.descendants,
           r.desc_updated,
           r.tree_messages,
