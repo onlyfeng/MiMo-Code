@@ -428,7 +428,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             const messageID = sync.data.message[scope()]?.main?.findLast((msg) => msg.role === "user")?.id
             const previous = this.effective(implicit)
             if (previous !== "persistent") {
-              setToggle(key, { value: "persistent", previous, messageID })
+              setToggle(key, { value: "persistent", previous: previous ?? "default", messageID })
               return "persistent"
             }
             const restore = toggles[key]?.previous

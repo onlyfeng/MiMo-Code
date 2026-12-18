@@ -927,10 +927,20 @@ const live: Layer.Layer<
                         if (next.value.type === "raw") {
                           const value = next.value.rawValue
                           hosted?.capture(value)
-                          pendingRaw = value !== null && typeof value === "object" && !Array.isArray(value) &&
-                            "error" in value && value.error !== null && typeof value.error === "object" &&
-                            "message" in value.error && typeof value.error.message === "string"
-                            ? { frame: value, message: value.error.message } : undefined
+                          const rawError =
+                            value !== null && typeof value === "object" && !Array.isArray(value)
+                              ? "error" in value && value.error !== null && typeof value.error === "object" && !Array.isArray(value.error)
+                                ? value.error
+                                : "type" in value && value.type === "response.failed" && "response" in value &&
+                                    value.response !== null && typeof value.response === "object" && !Array.isArray(value.response) &&
+                                    "error" in value.response && value.response.error !== null && typeof value.response.error === "object" && !Array.isArray(value.response.error)
+                                  ? value.response.error
+                                  : undefined
+                              : undefined
+                          pendingRaw =
+                            rawError && "message" in rawError && typeof rawError.message === "string"
+                              ? { frame: value as object, message: rawError.message }
+                              : undefined
                           if (!forwardRaw) continue
                           controller.enqueue(next.value)
                           return
@@ -1219,7 +1229,12 @@ const live: Layer.Layer<
                           nextDelayMs: wait,
                           hostCode: decision.hostCode,
                         })
-                    yield* Effect.sleep(Duration.millis(wait))
+                    if (cutoff != null) {
+                      const outcome = yield* AstraClock.sleepUntil(wait, cutoff)
+                      if (outcome === "deadline") return Stream.failCause(primaryCause)
+                    } else {
+                      yield* Effect.sleep(Duration.millis(wait))
+                    }
                     // A budget retry may repair prefill again. A spent native shot stays spent.
                     const nextOnce = { prefill: false, native: once.native }
                     return retryRequest(attempt(false, true, nextOnce), nextAttempt, deadlineStart, nextOnce)

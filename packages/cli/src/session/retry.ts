@@ -279,7 +279,8 @@ export function isRateLimitMessage(message: string): boolean {
     lower.includes("rate limit") ||
     lower.includes("rate_limit") ||
     lower.includes("rate limited") ||
-    lower.includes("rate increased too quickly")
+    lower.includes("rate increased too quickly") ||
+    lower.includes("gateway_concurrency_limit")
   )
 }
 
@@ -313,6 +314,7 @@ function statusOf(error: unknown): number | undefined {
 }
 
 function messageOf(error: unknown): string {
+  if (MessageV2.APIError.isInstance(error)) return error.data.message
   if (typeof error === "object" && error !== null) {
     const message = (error as { message?: unknown }).message
     if (typeof message === "string") return message
@@ -371,9 +373,10 @@ function retryAfterFromMessage(message: string): number | undefined {
 }
 
 function bodySignals(body: Record<string, any> | undefined) {
-  const code = String(body?.error?.code ?? body?.code ?? "")
-  const type = String(body?.error?.type ?? body?.type ?? "")
-  const message = String(body?.error?.message ?? body?.message ?? "")
+  const error = body?.error ?? (body?.type === "response.failed" ? body?.response?.error : undefined)
+  const code = String(error?.code ?? body?.code ?? "")
+  const type = String(error?.type ?? body?.type ?? "")
+  const message = String(error?.message ?? body?.message ?? "")
   return { code, type, message }
 }
 
@@ -493,10 +496,12 @@ export function decide(
     signals.type === "too_many_requests" ||
     signals.type.includes("rate_limit") ||
     signals.code.includes("rate_limit") ||
+    signals.type.toLowerCase().includes("gateway_concurrency_limit") ||
+    signals.code.toLowerCase().includes("gateway_concurrency_limit") ||
     signals.code === "429" ||
     isRateLimitMessage(signals.message)
   )
-    return retry("rate_limit", phase, "Too Many Requests")
+    return retry("rate_limit", phase, signals.code.toLowerCase().includes("gateway_concurrency_limit") ? (signals.message || message) : "Too Many Requests")
   if (isRateLimitMessage(message)) return retry("rate_limit", phase, message)
   if (retryConstraint(error) === "terminal") return terminal()
   if (signals.code.includes("exhausted") || signals.code.includes("unavailable"))
@@ -572,6 +577,9 @@ export function policy(opts: {
   budget?: (decision: RetryDecision, error: Err) => RetryBudget
   // Applied last, after host and network constraints have widened the budget.
   cap?: (budget: RetryBudget) => RetryBudget
+  // Hard wall-clock deadline (e.g. Astra fixed limit or hosted cutoff). Checked
+  // live before silent retries and in bounded slices so OS sleep cannot overshoot.
+  deadlineAt?: () => number | undefined
   replaySafe?: (decision: RetryDecision) => boolean
   onTerminal?: (decision: RetryDecision) => Effect.Effect<void>
   silentRetry?: (error: Err) => boolean
@@ -588,6 +596,8 @@ export function policy(opts: {
           ? Effect.flatMap(opts.onTerminal(decision), () => Cause.done(meta.attempt))
           : Cause.done(meta.attempt)
       }
+      const deadline = opts.deadlineAt?.()
+      if (deadline != null && now >= deadline) return Cause.done(meta.attempt)
       const mandatoryNetwork = decision.kind === "network" && scope !== "max-candidate" && scope !== "max-judge"
       const selected = opts.budget?.(decision, error) ?? (mandatoryNetwork ? {
         ...DEFAULT_RETRY_CONFIG.network,
@@ -616,21 +626,33 @@ export function policy(opts: {
       if (startedAt === undefined) startedAt = now
       const elapsed = now - startedAt
       const wait = retryDelay(meta.attempt, decision, budget.jitterRatio, budget.initialDelayMs, budget.maxDelayMs)
-      if (budget.maxElapsedMs > 0 && (elapsed >= budget.maxElapsedMs || wait >= budget.maxElapsedMs - elapsed))
+      if (
+        (deadline != null && wait >= deadline - now) ||
+        (budget.maxElapsedMs > 0 && (elapsed >= budget.maxElapsedMs || wait >= budget.maxElapsedMs - elapsed))
+      )
         return Cause.done(meta.attempt)
       return Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis
+        const start = yield* Clock.currentTimeMillis
+        if (deadline != null && (start >= deadline || wait >= deadline - start)) return yield* Cause.done(meta.attempt)
         yield* opts.set({
           attempt: meta.attempt,
           message: decision.message,
-          next: now + wait,
+          next: start + wait,
           maxAttempts: budget.maxRetries ?? 0,
           phase: decision.phase,
           scope: decision.scope,
           kind: decision.kind,
           hostCode: decision.hostCode,
         })
-        return [meta.attempt, Duration.millis(wait)] as [number, Duration.Duration]
+        if (deadline == null) return [meta.attempt, Duration.millis(wait)] as [number, Duration.Duration]
+        const target = start + wait
+        while (true) {
+          const current = yield* Clock.currentTimeMillis
+          if (current >= deadline) return yield* Cause.done(meta.attempt)
+          if (current >= target) return [meta.attempt, Duration.zero] as [number, Duration.Duration]
+          const slice = Math.min(60_000, deadline - current, target - current)
+          yield* Effect.sleep(Duration.millis(Math.max(1, Math.ceil(slice))))
+        }
       })
     })),
   )

@@ -999,8 +999,11 @@ for (const compact of [false, true]) {
       const hits = yield* llm.hits
       const input = wire(hits.at(-1)!.body, false)
       expect(input.filter((item) => item.type === "reasoning_deadline")).toEqual([cutoff])
-      if (compact) expect(input).not.toContainEqual(call("once"))
-      else expect(input).toEqual(items.parse(hits[1].body.input))
+      if (compact) {
+        expect(input).not.toContainEqual(call("once"))
+        expect(input.at(-1)?.role).toBe("user")
+        expect(input.findIndex((item) => item.type === "reasoning_deadline")).toBeLessThan(input.length - 1)
+      } else expect(input).toEqual(items.parse(hits[1].body.input))
       expect(yield* journal(sessionID)).toEqual([])
     }), { config }),
   )

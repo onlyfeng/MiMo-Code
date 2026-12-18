@@ -1,4 +1,4 @@
-import { Clock, Effect } from "effect"
+import { Clock, Duration, Effect } from "effect"
 import { createHash } from "node:crypto"
 import type { ModelMessage } from "ai"
 import z from "zod"
@@ -11,6 +11,10 @@ import { SessionAstraBudgetTable as Budget } from "./session.sql"
 const hour = 3_600_000
 const renewal = 12 * hour
 const budget = 24 * hour
+const recheckMs = 60_000
+// Keep enough prompt-only time ticks to avoid busting the prompt cache across
+// typical compaction windows while still bounding unbounded loop growth.
+export const MAX_REMINDERS = 64
 
 export interface Timing {
   now: number
@@ -19,6 +23,17 @@ export interface Timing {
 }
 
 export const expired = "The local Astra Persistent time limit has been reached. Start a new turn to continue."
+
+// Recheck fixed wall-clock limits in bounded slices so OS sleep or clock jumps
+// cannot overshoot an explicit turn cutoff.
+export function untilCheck(expiresAt: number, now: number) {
+  return Math.min(recheckMs, expiresAt - now)
+}
+
+export function cutoff(input: { astraExpiresAt?: number; astraHosted?: { readonly cutoff?: number } }) {
+  if (input.astraExpiresAt == null && !input.astraHosted) return undefined
+  return () => input.astraHosted?.cutoff ?? input.astraExpiresAt
+}
 
 // SessionRetry starts measuring elapsed time at its first failure. Capture
 // the remaining duration once so later failures do not subtract it twice.
@@ -80,19 +95,34 @@ function tick(time: Timing) {
   return "<current_time_reminder>It is " + new Date(time.now).toISOString() + ".</current_time_reminder>"
 }
 
+function deadlineLine(time: Timing, replaced = false) {
+  const base = "The task deadline is " + new Date(time.deadline).toISOString() + "."
+  const suffix = replaced ? " This replaces the previous task deadline." : ""
+  const fixed = time.expiresAt != null && time.deadline === time.expiresAt
+    ? " This is a fixed time limit that will not renew; wrap up and leave a clear handoff before it expires."
+    : ""
+  return base + suffix + fixed
+}
+
 export function reminder(time: Timing) {
   return [
     "<persistent_mode>",
-    "Continue useful work within the user's scope until the requested outcome is verified or requires their input. Respect shorter limits, changes in direction and stop requests. Finish early when the goal is met.",
-    "For an outstanding operation, prefer its completion signal. If waiting is needed, use an available clock tool and check the result after waking. Keep the next check and the stopping condition in context.",
+    'Continue useful work within the user\'s scope until the requested outcome is verified or genuinely requires their input. Before stopping on a substantial task, ask what you would do if the user replied "keep going" and take any remaining in-scope step that materially completes or verifies the goal. Finish early when the goal is met; do not invent busywork.',
+    "Respect shorter limits, direction changes and stop requests. Prefer completion signals over polling; when waiting with an available clock tool, use proportionate intervals (often 1-3 minutes for active near-term work, backing off for slower jobs) and keep the target, last state, stopping condition and next check in context across sleeps and compaction.",
+    "If a blocker or fixed time limit prevents full completion, preserve a concrete handoff with verified progress, the exact blocker and remaining steps.",
     "</persistent_mode>",
-    "The task deadline is " + new Date(time.deadline).toISOString() + ".",
+    deadlineLine(time),
     tick(time),
   ].join("\n")
 }
 
+function renewalReminder(time: Timing) {
+  return [deadlineLine(time, true), tick(time)].join("\n")
+}
+
 // Retain positions and a digest, never another copy of the conversation.
-// A changed prefix (including compaction), route or deadline starts over.
+// A changed prefix (including compaction) or route starts over; a deadline
+// renewal on the same prefix appends an update without busting the cache.
 export type Reminders = {
   route: string
   deadline: number
@@ -112,14 +142,18 @@ export function reminders(messages: ModelMessage[], time: Timing, route: string,
     hash.update(JSON.stringify(message))
   }
   const current = hash.digest("hex")
-  const reuse = previous && last && previous.route === route && previous.deadline === time.deadline &&
-    time.now >= last.now && previous.digest === (messages.length === previous.length ? current : prefix)
-  const entries = reuse ? [...previous.entries] : []
-  // Keep at most one full instruction and seven short clock readings. The
-  // same request, including its timestamp, is immutable across retries.
-  if (!reuse || (messages.length > previous.length && time.now !== last.now)) {
-    if (entries.length >= 8) entries.length = 0
-    entries.push({ at: messages.length, now: time.now, content: entries.length ? tick(time) : reminder(time) })
+  const prefixMatch = Boolean(
+    previous && last && previous.route === route && time.now >= last.now &&
+    previous.digest === (messages.length === previous.length ? current : prefix),
+  )
+  const renewed = prefixMatch && previous!.deadline !== time.deadline
+  const entries = prefixMatch ? [...previous!.entries] : []
+  // Keep one full instruction plus bounded short updates. Retries of the same
+  // request (unchanged length and deadline) stay byte-identical.
+  if (!prefixMatch || renewed || (messages.length > previous!.length && time.now !== last!.now)) {
+    if (entries.length >= MAX_REMINDERS) entries.length = 0
+    const content = !entries.length ? reminder(time) : renewed ? renewalReminder(time) : tick(time)
+    entries.push({ at: messages.length, now: time.now, content })
   }
   const result = [...messages]
   for (const [i, entry] of entries.entries()) result.splice(entry.at + i, 0, { role: "system", content: entry.content })
@@ -130,16 +164,40 @@ export function reminders(messages: ModelMessage[], time: Timing, route: string,
   }
 }
 
-export function wait(ms: number, signal: AbortSignal, input?: Effect.Effect<void>) {
+export const sleepUntil = Effect.fnUntraced(function* (
+  ms: number,
+  expiresAt?: number,
+): Effect.fn.Return<"elapsed" | "deadline"> {
+  if (expiresAt == null) {
+    yield* Effect.sleep(Duration.millis(ms))
+    return "elapsed" as const
+  }
+  const start = yield* Clock.currentTimeMillis
+  if (start >= expiresAt) return "deadline" as const
+  const target = start + ms
+  while (true) {
+    const now = yield* Clock.currentTimeMillis
+    if (now >= expiresAt) return "deadline" as const
+    if (now >= target) return "elapsed" as const
+    const slice = Math.min(untilCheck(expiresAt, now), target - now)
+    yield* Effect.sleep(Duration.millis(Math.max(1, Math.ceil(slice))))
+  }
+})
+
+export function wait(ms: number, signal: AbortSignal, input?: Effect.Effect<void>, expiresAt?: number) {
   const aborted = Effect.callback<never>((resume) => {
     const stop = () => resume(Effect.interrupt)
     if (signal.aborted) return stop()
     signal.addEventListener("abort", stop, { once: true })
     return Effect.sync(() => signal.removeEventListener("abort", stop))
   })
-  const elapsed = Effect.sleep(ms).pipe(Effect.as("elapsed" as const))
-  const wake = input ? elapsed.pipe(Effect.raceFirst(input.pipe(Effect.as("input" as const)))) : elapsed
-  return wake.pipe(Effect.raceFirst(aborted))
+  return Effect.gen(function* () {
+    if (signal.aborted) return yield* Effect.interrupt
+    if (expiresAt != null && (yield* Clock.currentTimeMillis) >= expiresAt) return "deadline" as const
+    const elapsed = sleepUntil(ms, expiresAt)
+    const wake = input ? elapsed.pipe(Effect.raceFirst(input.pipe(Effect.as("input" as const)))) : elapsed
+    return yield* wake.pipe(Effect.raceFirst(aborted))
+  })
 }
 
 export const tools = Effect.fn("AstraClock.tools")(function* (time: Timing, input?: Effect.Effect<void>) {
@@ -159,8 +217,9 @@ export const tools = Effect.fn("AstraClock.tools")(function* (time: Timing, inpu
     execute: ({ duration_ms }: { duration_ms: number }, ctx: Tool.Context) => Effect.gen(function* () {
       yield* ctx.ask({ permission: "clock_sleep", patterns: [String(duration_ms)], always: ["*"], metadata: { duration_ms } })
       const start = yield* Clock.currentTimeMillis
-      const duration = Math.min(duration_ms, Math.max(0, (time.expiresAt ?? Infinity) - start))
-      const wake = yield* wait(duration, ctx.abort, input)
+      const wake = time.expiresAt != null && start >= time.expiresAt
+        ? ("deadline" as const)
+        : yield* wait(duration_ms, ctx.abort, input, time.expiresAt)
       const end = yield* Clock.currentTimeMillis
       const reason = wake === "elapsed" && time.expiresAt != null && end >= time.expiresAt ? "deadline" : wake
       const output = JSON.stringify({ reason, elapsed_ms: Math.max(0, end - start), current: new Date(end).toISOString(), deadline })

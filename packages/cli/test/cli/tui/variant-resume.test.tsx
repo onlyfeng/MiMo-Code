@@ -338,6 +338,22 @@ describe("resuming a session's variant (FC-030)", () => {
     }
   }, 20000)
 
+  test("/persistent from implicit Default restores explicit Default without overriding to side-chat effort", async () => {
+    await saveChoice({})
+    const h = await mountAfterLoad([{ model: RESUMED }])
+    try {
+      await wait(() => resumed(h))
+      expect(h.local.model.variant.forRequest()).toBeUndefined()
+      h.command.trigger("variant.persistent")
+      expect(h.local.model.variant.forRequest()).toBe("persistent")
+      h.command.trigger("variant.persistent")
+      expect(h.local.model.variant.forRequest()).toBe("")
+      await unchanged({})
+    } finally {
+      h.destroy()
+    }
+  }, 20000)
+
   test("a pasted /persistent on home is local, follows the first session and leaves a fresh home unchanged", async () => {
     await saveChoice({ "test/other-model": "low" })
     const h = await mountAfterLoad([{ model: RESUMED }], [{ model: { ...RESUMED, variant: "persistent" } }])

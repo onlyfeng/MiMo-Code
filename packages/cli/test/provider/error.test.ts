@@ -272,4 +272,58 @@ describe("provider stream error", () => {
       responseBody: JSON.stringify(input),
     })
   })
+
+  test("marks streamed gateway_concurrency_limit frames as retryable across error and response.failed", () => {
+    for (const input of [
+      {
+        type: "error",
+        sequence_number: 1,
+        error: {
+          type: "invalid_request_error",
+          code: "gateway_concurrency_limit",
+          message: "Too many concurrent requests.",
+        },
+      },
+      {
+        type: "response.failed",
+        sequence_number: 2,
+        response: {
+          id: "resp_failed",
+          status: "failed",
+          error: {
+            code: "gateway_concurrency_limit",
+            message: "Too many concurrent requests.",
+          },
+        },
+      },
+    ]) {
+      expect(parseStreamError(input)).toStrictEqual({
+        type: "api_error",
+        message: "Too many concurrent requests.",
+        isRetryable: true,
+        responseBody: JSON.stringify(input),
+      })
+    }
+  })
+
+  test("unwraps response.failed context overflow and quota errors", () => {
+    const overflow = {
+      type: "response.failed",
+      response: { error: { code: "context_length_exceeded", message: "too long" } },
+    }
+    expect(parseStreamError(overflow)).toStrictEqual({
+      type: "context_overflow",
+      message: "Input exceeds context window of this model",
+      responseBody: JSON.stringify(overflow),
+    })
+    const quota = {
+      type: "response.failed",
+      response: { error: { type: "usage_limit_reached", message: "Usage limit reached" } },
+    }
+    expect(parseStreamError(quota)).toMatchObject({
+      type: "api_error",
+      isRetryable: false,
+      responseBody: JSON.stringify(quota),
+    })
+  })
 })

@@ -358,13 +358,19 @@ export type ParsedStreamError =
 
 export function parseStreamError(input: unknown): ParsedStreamError | undefined {
   const raw = json(input)
-  const body = raw?.type === "error" ? raw : json(raw?.data)
+  const body = raw?.type === "error" || raw?.type === "response.failed" ? raw : json(raw?.data)
   if (!body) return
 
   const responseBody = JSON.stringify(body)
-  if (body.type !== "error") return
+  const error =
+    body.type === "error"
+      ? body.error
+      : body.type === "response.failed"
+        ? body.response?.error
+        : undefined
+  if (!error || typeof error !== "object") return
 
-  if ([body.error?.code, body.error?.type].some((value) =>
+  if ([error.code, error.type].some((value) =>
     value === "context_length_exceeded" || value === "context_window_exceeded",
   )) return {
     type: "context_overflow",
@@ -372,24 +378,25 @@ export function parseStreamError(input: unknown): ParsedStreamError | undefined 
     responseBody,
   }
 
-  const quota = quotaMessage(body)
+  const quota = quotaMessage(body.type === "response.failed" ? body.response : body)
   if (quota) return { type: "api_error", message: quota, isRetryable: false, responseBody }
 
-  switch (body?.error?.code || body?.error?.type) {
+  switch (error.code || error.type) {
+    case "gateway_concurrency_limit":
     case "overloaded_error":
     case "server_is_overloaded":
     case "server_error":
     case "stream_read_error":
       return {
         type: "api_error",
-        message: typeof body?.error?.message === "string" ? body.error.message : "OpenAI server error",
+        message: typeof error.message === "string" ? error.message : "OpenAI server error",
         isRetryable: true,
         responseBody,
       }
     case "invalid_prompt":
       return {
         type: "api_error",
-        message: typeof body?.error?.message === "string" ? body?.error?.message : "Invalid prompt.",
+        message: typeof error.message === "string" ? error.message : "Invalid prompt.",
         isRetryable: false,
         responseBody,
       }

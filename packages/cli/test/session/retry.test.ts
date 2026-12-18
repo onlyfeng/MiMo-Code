@@ -1955,4 +1955,108 @@ describe("host v2 enforced budgets", () => {
       expect(scheduled).toBe(0)
     }
   })
+
+  test("streamed gateway_concurrency_limit frames classify as retryable rate limits", () => {
+    const candidates = [
+      MessageV2.fromError({
+        type: "error",
+        error: { type: "invalid_request_error", code: "gateway_concurrency_limit", message: "Too many concurrent requests." },
+      }, { providerID }),
+      MessageV2.fromError({
+        type: "response.failed",
+        response: { error: { code: "gateway_concurrency_limit", message: "Too many concurrent requests." } },
+      }, { providerID }),
+      new MessageV2.APIError({
+        message: "Error Code gateway_concurrency_limit: too many concurrent requests",
+        statusCode: 500,
+        isRetryable: false,
+      }),
+    ]
+    for (const candidate of candidates) {
+      for (const phase of ["request", "stream"] as const) {
+        expect(decide(candidate, phase)).toMatchObject({ retryable: true, kind: "rate_limit" })
+      }
+    }
+  })
+
+  it.effect("policy deadlineAt stops silent retries at cutoff and rechecks waits across clock jumps", () => Effect.gen(function* () {
+    const start = yield* Clock.currentTimeMillis
+    const overloaded = new MessageV2.APIError({
+      message: "Our servers are currently overloaded. Please try again later.",
+      statusCode: 503,
+      isRetryable: true,
+    })
+
+    // Already past deadline: even attempt-1 silent retry must not fire.
+    let expiredAttempts = 0
+    const expired = yield* Effect.suspend(() => {
+      expiredAttempts++
+      return Effect.fail(overloaded)
+    }).pipe(
+      Effect.retry(SessionRetry.policy({
+        parse: (err) => err as MessageV2.APIError,
+        set: () => Effect.void,
+        silentRetry: () => true,
+        deadlineAt: () => start,
+      })),
+      Effect.exit,
+    )
+    expect(Exit.isFailure(expired)).toBe(true)
+    expect(expiredAttempts).toBe(1)
+
+    // A 120s backoff under a 150s deadline completes normally across 60s recheck slices.
+    let okAttempts = 0
+    const okFiber = yield* Effect.suspend(() => ++okAttempts === 1 ? Effect.fail(overloaded) : Effect.succeed("recovered")).pipe(
+      Effect.retry(SessionRetry.policy({
+        parse: (err) => err as MessageV2.APIError,
+        set: () => Effect.void,
+        budget: () => ({ mode: "bounded", maxRetries: 2, maxElapsedMs: 300_000, initialDelayMs: 120_000, maxDelayMs: 120_000, jitterRatio: 0 }),
+        deadlineAt: () => start + 150_000,
+      })),
+      Effect.forkChild,
+    )
+    yield* TestClock.adjust("60 seconds")
+    expect(okAttempts).toBe(1)
+    yield* TestClock.adjust("60 seconds")
+    expect(yield* Fiber.join(okFiber)).toBe("recovered")
+    expect(okAttempts).toBe(2)
+
+    // Simulate OS suspend/clock jump past deadline during the first 60s slice:
+    // waking up must abort without dispatching a second attempt or sleeping past 60s.
+    const baseClock = yield* Clock.Clock
+    let offsetMs = 0
+    const sleeps: number[] = []
+    const jumpingClock: Clock.Clock = {
+      currentTimeMillisUnsafe: () => baseClock.currentTimeMillisUnsafe() + offsetMs,
+      currentTimeMillis: Effect.map(baseClock.currentTimeMillis, (ms) => ms + offsetMs),
+      currentTimeNanosUnsafe: () => baseClock.currentTimeNanosUnsafe() + BigInt(offsetMs) * 1_000_000n,
+      currentTimeNanos: Effect.map(baseClock.currentTimeNanos, (ns) => ns + BigInt(offsetMs) * 1_000_000n),
+      sleep: (duration) =>
+        Effect.gen(function* () {
+          sleeps.push(Duration.toMillis(duration))
+          yield* baseClock.sleep(duration)
+          offsetMs += 5 * 60_000
+        }),
+    }
+    const jumpStart = yield* Clock.currentTimeMillis
+    let jumpAttempts = 0
+    const jumpFiber = yield* Effect.suspend(() => {
+      jumpAttempts++
+      return Effect.fail(overloaded)
+    }).pipe(
+      Effect.retry(SessionRetry.policy({
+        parse: (err) => err as MessageV2.APIError,
+        set: () => Effect.void,
+        budget: () => ({ mode: "bounded", maxRetries: 2, maxElapsedMs: 300_000, initialDelayMs: 120_000, maxDelayMs: 120_000, jitterRatio: 0 }),
+        deadlineAt: () => jumpStart + 150_000,
+      })),
+      Effect.provideService(Clock.Clock, jumpingClock),
+      Effect.exit,
+      Effect.forkChild,
+    )
+    yield* TestClock.adjust("60 seconds")
+    expect(Exit.isFailure(yield* Fiber.join(jumpFiber))).toBe(true)
+    expect(jumpAttempts).toBe(1)
+    expect(sleeps).toEqual([60_000])
+  }))
 })

@@ -59,22 +59,32 @@ inside the selected model call. Recheck this adapter when upgrading the SDK.
 The main loop owns the budget and two permission-checked function tools.
 Include them in preflight and live MaxMode candidates. Keep temporary tools and
 reminders out of frozen Actor prefixes, title generation and auxiliary requests.
-The stateless proxy cannot execute this variant. For a live local request, the
-session processor explains explicit HTTP 400 rejections of disabled reasoning
-after retry handling. Preserve the gateway error and the user's variant.
+Child sessions, subagents and `/btw` side queries never implicitly inherit an
+agent-configured Persistent variant. The stateless proxy cannot execute this
+variant. For a live local request, the session processor explains explicit HTTP
+400 rejections of disabled reasoning after retry handling. Preserve the gateway
+error and the user's variant. Streamed Responses `gateway_concurrency_limit`
+frames (`error` and `response.failed`) classify as retryable rate limits
+bounded by the active turn cutoff.
 
 Recover the deadline from `session_astra_budget` only for the same interrupted
 main turn. Transfer its parent on committed internal continuations, including
 automatic compaction on the same model. Clear it on completion, explicit stop
 or exit from local Persistent. The optional `astraMaxDurationMs` bounds renewal,
-sleep and retry waits. Reuse a bounded set of prompt-only clock readings while
-the request prefix is stable. Keep clock ticks out of durable messages.
+sleep and retry waits (including silent retries), rechecking fixed wall-clock
+deadlines in `<= 60s` slices so OS suspend cannot overshoot. Keep up to 64
+prompt-only clock readings while the request prefix is stable, appending 12h
+deadline renewals at the tail without wiping the cached prefix, and include
+non-renewing handoff guidance on fixed caps. Keep clock ticks out of durable
+messages.
 
 Only `astraClock = "hosted"` enables the experimental Responses deadline and
 hosted clock. Keep `store: false`, encrypted reasoning and ordered raw output.
-Replay `session_astra_response` only for the owning turn and route. Commit
-the winning MaxMode draw before executing tools. A deadline error preserves
-partial content and completed tool results without automatic renewal.
+Replay `session_astra_response` only for the owning turn and route, restoring
+the original `reasoning_deadline` before the continuation user turn after local
+compaction. Commit the winning MaxMode draw before executing tools. A deadline
+error preserves partial content and completed tool results without automatic
+renewal.
 
 Desktop imports keep both recovery tables local to the device. When the
 user replaces a session, `src/migration/merge.ts` clears its old clock and
@@ -87,7 +97,8 @@ Ordinary forks inherit the selection with independent timing. A side chat
 uses the configured ordinary effort when available, even when the parent
 inherits Persistent. Revalidate the effort before the first side-chat turn.
 The TUI `/persistent` toggle remembers the previous selection per session and
-model without writing the shared preference (FC-030). Exercise these paths
+model without writing the shared preference (FC-030), restoring explicit
+Default (`""`) when toggled on from implicit Default. Exercise these paths
 in `test/cli/tui/variant-resume.test.tsx` and `test/cli/tui/model.test.ts`.
 Only add the built-in decision guidance when the request exposes `question`.
 Keep custom prompts intact and reserve `plan_exit` for plan approval.
