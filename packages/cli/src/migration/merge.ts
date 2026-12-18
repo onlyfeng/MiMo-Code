@@ -867,7 +867,7 @@ function mergeInner(db: SqlHandle, plan: MergePlan, incoming = "incoming"): Merg
       }
     }
 
-    // 4. Session-keyed tables, shared columns only. Plain INSERT INTO so any unexpected FK,
+    // 4. Session-keyed tables. Plain INSERT INTO so any unexpected FK,
     //    NOT NULL, CHECK, or UNIQUE violation aborts and rolls back the whole transaction.
     if (importedSessionIds.length > 0) {
       for (const { table, column, skip, orderBy } of SESSION_TABLES) {
@@ -876,10 +876,22 @@ function mergeInner(db: SqlHandle, plan: MergePlan, incoming = "incoming"): Merg
         const incCols = columns(db, incoming, table)
         const shared = incCols.filter((c) => mine.includes(c) && !skip?.includes(c))
         if (shared.length === 0) continue
+        const target = shared.map(quote)
+        const source = [...target]
+        // Match the inbox_queue migration for rows written before the queue existed.
+        if (
+          table === "inbox" &&
+          mine.includes("time_updated") &&
+          !incCols.includes("time_updated") &&
+          incCols.includes("created_at")
+        ) {
+          target.push(quote("time_updated"))
+          source.push(quote("created_at"))
+        }
         const order = orderBy && incCols.includes(orderBy) ? ` ORDER BY ${quote(orderBy)}` : ""
         db.exec(
-          `INSERT INTO main.${quote(table)} (${shared.map(quote).join(", ")})
-           SELECT ${shared.map(quote).join(", ")} FROM ${inc}.${quote(table)}
+          `INSERT INTO main.${quote(table)} (${target.join(", ")})
+           SELECT ${source.join(", ")} FROM ${inc}.${quote(table)}
            WHERE ${quote(column)} IN (SELECT id FROM mig_ids)${order}`,
         )
       }
