@@ -22,6 +22,7 @@ import { SessionRetry } from "./retry"
 import { SessionStatus } from "./status"
 import { SessionSummary } from "./summary"
 import { ProviderError } from "@/provider"
+import * as Astra from "@/provider/astra"
 import type { Provider } from "@/provider"
 import { Question } from "@/question"
 import { errorMessage } from "@/util/error"
@@ -1049,8 +1050,7 @@ export const layer: Layer.Layer<
         if (
           stream?.astraPersistent === "local" &&
           MessageV2.APIError.isInstance(error) &&
-          error.data.statusCode === 400 &&
-          /\bunsupported reasoning effort\s*:?\s*["']?disabled\b/i.test(error.data.message)
+          Astra.rejectsDisabled(error.data)
         ) {
           error.data.message +=
             '\nAstra Persistent requires a Responses route that accepts reasoning.effort="disabled". Check the gateway route or choose a fixed effort in /variants.'

@@ -62,10 +62,12 @@ reminders out of frozen Actor prefixes, title generation and auxiliary requests.
 Child sessions, subagents and `/btw` side queries never implicitly inherit an
 agent-configured Persistent variant. The stateless proxy cannot execute this
 variant. For a live local request, the session processor explains explicit HTTP
-400 rejections of disabled reasoning after retry handling. Preserve the gateway
-error and the user's variant. Streamed Responses `gateway_concurrency_limit`
-frames (`error` and `response.failed`) classify as retryable rate limits
-bounded by the active turn cutoff.
+400 rejections of `reasoning.effort="disabled"` after retry handling. Read the
+primary diagnostic, respect an explicit parameter and ignore echoed input.
+Preserve the gateway error and the user's variant. Streamed Responses frames
+(`error` and `response.failed`) with an exact `gateway_concurrency_limit` code
+use the rate-limit budget within the active turn cutoff. Accept a leading code
+in text only when the code is missing or a placeholder. Quota errors take priority.
 
 Recover the deadline from `session_astra_budget` only for the same interrupted
 main turn. Transfer its parent on committed internal continuations, including
@@ -73,7 +75,7 @@ automatic compaction on the same model. Clear it on completion, explicit stop
 or exit from local Persistent. The optional `astraMaxDurationMs` bounds renewal,
 sleep and retry waits (including silent retries), rechecking fixed wall-clock
 deadlines in `<= 60s` slices so OS suspend cannot overshoot. Keep up to 64
-prompt-only clock readings while the request prefix is stable, appending 12h
+prompt-only step start times while the request prefix is stable, appending 12h
 deadline renewals at the tail without wiping the cached prefix, and include
 non-renewing handoff guidance on fixed caps. Keep clock ticks out of durable
 messages.

@@ -290,7 +290,7 @@ it.live("Astra keeps the complete previous request prefix through tools and iden
     expect(retry).toEqual(two)
     expect(three.slice(0, two.length)).toEqual(two)
     expect(two.at(-1)?.role).toBe("developer")
-    expect(String(two.at(-1)?.content)).toStartWith("<current_time_reminder>")
+    expect(String(two.at(-1)?.content)).toStartWith("<current_time_reminder>This step started at ")
     expect(String(two.at(-1)?.content).length).toBeLessThan(120)
     expect(JSON.stringify(three).match(/<persistent_mode>/g)).toHaveLength(1)
     expect(JSON.stringify(yield* sessions.messages({ sessionID }))).not.toContain("<current_time_reminder>")
@@ -448,6 +448,7 @@ test("local reminders preserve prefix across renewal, cap at MAX_REMINDERS, and 
   const messages = [{ role: "user" as const, content: "First" }]
   const time = Clock.step(undefined, start)
   const first = Clock.reminders(messages, time, "test/model")
+  expect(first.added[0]).toContain(`This step started at ${new Date(start).toISOString()}.`)
   const fast = [...messages, { role: "user" as const, content: "Second" }]
   const rapid = Clock.reminders(fast, time, "test/model", first.state)
   const third = Clock.reminders([...fast, ...messages], time, "test/model", rapid.state)
@@ -476,7 +477,7 @@ test("local reminders preserve prefix across renewal, cap at MAX_REMINDERS, and 
   expect(renewed.messages.slice(0, previous.messages.length)).toEqual(previous.messages)
   expect(renewed.added).toHaveLength(1)
   expect(renewed.added[0]).toContain(`The task deadline is ${new Date(renewedTime.deadline).toISOString()}. This replaces the previous task deadline.`)
-  expect(renewed.added[0]).toContain("<current_time_reminder>")
+  expect(renewed.added[0]).toContain(`This step started at ${new Date(noon).toISOString()}.`)
   expect(JSON.stringify(renewed.messages).match(/<persistent_mode>/g)).toHaveLength(1)
   // Retrying the renewed request remains byte-identical.
   expect(Clock.reminders(messages, Clock.step(renewedTime, noon + 5000), "test/model", renewed.state).messages)
@@ -839,19 +840,63 @@ it.live("Persistent can narrow a rejected directory search to an exact file in t
   ),
 )
 
+test("Astra reads only explicit disabled effort rejections from the primary HTTP 400 diagnostic", () => {
+  const invalid = 'Invalid value for "reasoning.effort": "disabled".'
+  const escaped = invalid.replaceAll('"', '\\"')
+  const wrapped = (error: unknown) => "test API error (400): 400 " + JSON.stringify({ error })
+  for (const message of [
+    invalid, escaped, 'Unsupported reasoning effort: "disabled"', "Unsupported reasoning.effort: disabled; expected low.",
+    '"disabled" is not supported for "reasoning.effort"',
+    "Unsupported value: 'disabled' is not supported for 'reasoning.effort' with this model.",
+    "Bad Request: " + invalid, "API error (400): 400 " + escaped, "400 " + JSON.stringify(invalid),
+    '400 "disabled" is not supported for "reasoning.effort"', wrapped({ message: escaped, param: "reasoning.effort" }),
+    wrapped({ message: invalid, param: "" }), wrapped(invalid),
+    JSON.stringify({ error: "invalid_request_error", message: "  " + invalid, param: "reasoning.effort" }),
+  ]) {
+    expect(Astra.rejectsDisabled({ statusCode: 400, message })).toBe(true)
+  }
+  for (const message of [
+    'Invalid value for "tool_choice": "disabled"', "Unsupported reasoning effort: disabled-legacy",
+    'Invalid value for "reasoning.effort": "disabled.default".', '"not-disabled" is not supported for "reasoning.effort"',
+    '"disabled" is not supported for "reasoning.effort.default"', '"disabled" is not supported for "reasoning.effort[0]"',
+    "Unsupported reasoning effort: high", "The tool input was: " + invalid,
+    wrapped({ message: invalid, param: "input" }), wrapped({ message: "Invalid input", received: invalid }),
+    wrapped({ message: { detail: invalid } }), wrapped({ message: invalid }).slice(0, -1),
+    JSON.stringify({ error: "invalid_request_error", message: invalid, param: "input" }),
+    JSON.stringify({ error: { message: "Invalid input" }, message: invalid }),
+    JSON.stringify({ error: invalid, message: "Invalid input" }),
+  ]) {
+    expect(Astra.rejectsDisabled({ statusCode: 400, message })).toBe(false)
+  }
+  expect(Astra.rejectsDisabled({ message: wrapped(invalid) })).toBe(true)
+  expect(Astra.rejectsDisabled({ message: invalid })).toBe(false)
+  for (const statusCode of [403, 429]) {
+    expect(Astra.rejectsDisabled({ statusCode, message: wrapped(invalid) })).toBe(false)
+  }
+  const responseBody = JSON.stringify({ error: { message: invalid, param: null } })
+  expect(Astra.rejectsDisabled({ statusCode: 400, message: "Bad Request", responseBody })).toBe(true)
+  expect(Astra.rejectsDisabled({ statusCode: 400, message: invalid, responseBody: wrapped({ message: "Invalid input" }) })).toBe(false)
+})
+
 it.live("Astra identifies disabled effort rejection without downgrading or relabeling ordinary errors", () =>
   provideTmpdirServer(
     Effect.fnUntraced(function* ({ llm }) {
       const sessions = yield* Session.Service
       const prompt = yield* SessionPrompt.Service
-      for (const [variant, message, explain] of [
-        ["persistent", 'unsupported reasoning effort: "disabled"', true],
-        ["persistent", "invalid tool parameters", false],
-        ["max", 'unsupported reasoning effort: "disabled"', false],
-      ] as const) {
+      const cases = [
+        ["persistent", 'unsupported reasoning effort: "disabled"', true, null],
+        ["persistent", 'Invalid value for "reasoning.effort": "disabled".', true, "reasoning.effort"],
+        ["persistent", '"disabled" is not supported for "reasoning.effort"', true, null],
+        ["persistent", "invalid tool parameters", false, null],
+        ["persistent", "Unsupported reasoning effort: disabled-legacy", false, null],
+        ["persistent", "Unsupported reasoning effort: disabled", false, "input"],
+        ["persistent", "The tool input was: Unsupported reasoning effort: disabled", false, null],
+        ["max", 'unsupported reasoning effort: "disabled"', false, null],
+      ] as const
+      for (const [variant, message, explain, param] of cases) {
         const session = yield* sessions.create({ title: "Rejected effort" })
         yield* Effect.addFinalizer(() => prompt.cancel(session.id))
-        yield* llm.error(400, { error: { message, type: "invalid_request_error" } })
+        yield* llm.error(400, { error: { message, type: "invalid_request_error", param } })
         const result = yield* prompt.prompt({
           sessionID: session.id, agent: "build", model: ref, variant,
           parts: [{ type: "text", text: "Check this route." }],
@@ -867,9 +912,9 @@ it.live("Astra identifies disabled effort rejection without downgrading or relab
         if (explain) expect(error.data.message).toContain("/variants")
       }
       const hits = yield* llm.hits
-      expect(hits.map(({ body }) => body.reasoning)).toMatchObject([
-        { effort: "disabled" }, { effort: "disabled" }, { effort: "max" },
-      ])
+      expect(hits.map(({ body }) => body.reasoning)).toMatchObject(
+        cases.map(([variant]) => ({ effort: variant === "persistent" ? "disabled" : variant })),
+      )
     }), { config },
   ),
 )
@@ -1097,6 +1142,28 @@ it.live("streamed gateway_concurrency_limit retries in Persistent and respects a
       },
     }),
   }),
+)
+
+it.live("an explicit model or quota failure ends Persistent even if it quotes a gateway limit", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const message = "gateway_concurrency_limit: Too many requests in flight"
+    for (const code of ["invalid_model", "insufficient_quota"]) {
+      const sessionID = (yield* sessions.create({ title: "Rejected request" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      yield* llm.push(raw({
+        responses: true,
+        chunks: [{ type: "response.failed", sequence_number: 1, response: { error: { code, message } } }],
+      }))
+      const result = yield* prompt.prompt({
+        sessionID, agent: "build", model: ref, variant: "persistent",
+        parts: [{ type: "text", text: "Check the route." }],
+      }).pipe(Effect.timeout("10 seconds"))
+      expect(result.info).toMatchObject({ variant: "persistent", error: { name: "APIError", data: { message } } })
+    }
+    expect(yield* llm.hits).toHaveLength(2)
+  }), { config }),
 )
 
 it.live("streamed gateway_concurrency_limit stops before retrying past a local time limit", () =>

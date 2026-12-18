@@ -331,12 +331,13 @@ const QUOTA_MESSAGES = new Map([
 // Providers can put an account limit in either field, alongside a generic 429.
 export function quotaMessage(body: unknown) {
   if (!isRecord(body)) return
-  const error = isRecord(body.error) ? body.error : body
-  for (const value of [error.code, error.type, body.code, body.type]) {
+  const response = body.type === "response.failed" && isRecord(body.response) ? body.response : undefined
+  const error = isRecord(response?.error) ? response.error : isRecord(body.error) ? body.error : body
+  for (const value of [error.code, error.type, response?.code, response?.type, body.code, body.type]) {
     const fallback = typeof value === "string" && QUOTA_MESSAGES.get(value)
     if (!fallback) continue
     const message = (typeof error.message === "string" && error.message.trim()) || fallback
-    const seconds = error.resets_at ?? body.resets_at
+    const seconds = error.resets_at ?? response?.resets_at ?? body.resets_at
     if (typeof seconds !== "number" || seconds <= 0) return message
     const reset = new Date(seconds * 1000)
     return Number.isFinite(reset.getTime()) ? `${message} Resets at ${reset.toISOString()}.` : message
@@ -378,7 +379,7 @@ export function parseStreamError(input: unknown): ParsedStreamError | undefined 
     responseBody,
   }
 
-  const quota = quotaMessage(body.type === "response.failed" ? body.response : body)
+  const quota = quotaMessage(body)
   if (quota) return { type: "api_error", message: quota, isRetryable: false, responseBody }
 
   switch (error.code || error.type) {
