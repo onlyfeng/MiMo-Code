@@ -551,6 +551,9 @@ test("desktop import schedules missing rows exactly when the history extractor p
     { type: "compaction", auto: true, projection: { ...projection, manifest: "manifest" } },
     { type: "text", text: "" },
     { type: "text", text: "\0needle" },
+    { type: "text", text: "generated", synthetic: true },
+    { type: "text", text: "generated", metadata: { mimo: { kind: "compose-next-slash" } } },
+    { type: "text", text: "ordinary", synthetic: false, metadata: { mimo: { kind: "example" } } },
     { type: "reasoning", text: "", time: { start: 1 } },
     { type: "patch", hash: "example", files: [] },
     { ...tool, state: { status: "pending", input: {}, raw: "" } },
@@ -632,6 +635,7 @@ test("desktop import upgrades legacy parts only in written sessions and repairs 
     for (let i = 0; i < 10 && migrateIndexBatch(db); i++) {}
     expect(local.prepare("SELECT phase FROM history_index_migration WHERE version = 8").get()).toEqual({ phase: "done" })
     expect(count(local, "SELECT count(*) AS n FROM history_fts WHERE kind = 'retry' AND session_id = 'older'")).toBe(1)
+    expect(local.prepare("SELECT kind FROM history_fts WHERE part_id = 'prt_msg_older_1'").get()).toEqual({ kind: "synthetic_text" })
     expect(count(local, "SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH 'reminder'")).toBe(1)
   } finally {
     local.close()
