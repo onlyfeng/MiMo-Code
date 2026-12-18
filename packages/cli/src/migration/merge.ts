@@ -196,14 +196,22 @@ function upgradeImportedParts(db: SqlHandle, sessions: readonly string[]) {
   }
   if (!hasTable(db, "main", "history_index_migration")) return
   // Older sources may have no history index or only a partial backfill.
-  // Bound repair to written sessions and ignore structural parts that
-  // history/extract deliberately never indexes, even in a complete database.
+  // Match history/extract without loading the engine or sending part bodies
+  // across the driver. Compare JSON strings before decoding embedded NULs.
   if (hasTable(db, "main", "history_fts")) {
     const missing = db.prepare(`
       SELECT min(p.rowid) AS first, max(p.rowid) AS last FROM main.part p
       WHERE p.session_id IN (SELECT id FROM mig_ids)
         AND NOT EXISTS (SELECT 1 FROM main.history_fts h WHERE h.part_id = p.id)
-        AND json_extract(p.data, '$.type') NOT IN ('snapshot', 'checkpoint', 'step-start', 'step-finish', 'elicitation')
+        AND CASE json_extract(p.data, '$.type')
+          WHEN 'text' THEN (p.data -> '$.text') NOT IN ('""', 'null')
+          WHEN 'reasoning' THEN (p.data -> '$.text') NOT IN ('""', 'null')
+          WHEN 'tool' THEN json_extract(p.data, '$.state.status') IN ('completed', 'error')
+          WHEN 'compaction' THEN (p.data -> '$.projection.summary') NOT IN ('""', 'null')
+                              OR (p.data -> '$.projection.manifest') NOT IN ('""', 'null')
+          WHEN 'patch' THEN json_array_length(p.data, '$.files') > 0
+          ELSE json_extract(p.data, '$.type') IN ('file', 'subtask', 'agent', 'retry')
+        END
     `).get()
     if (!missing || typeof missing !== "object" || !("first" in missing) || !("last" in missing)) {
       throw new Error("could not read imported history repair bounds")

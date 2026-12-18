@@ -4,10 +4,12 @@ import { drizzle } from "drizzle-orm/bun-sqlite"
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { buildSearchIndexText } from "../../src/history/extract"
+import { buildSearchIndexText, extract } from "../../src/history/extract"
 import { migrateIndexBatch } from "../../src/history/migration-batch"
+import { MessageV2 } from "../../src/session/message-v2"
 import { Database } from "../../src/storage"
 import { Migration } from "../../src/migration-node"
+import { partExamples } from "../history/fixtures/parts"
 
 // Desktop data-migration [TP-R14a-01..03][TP-R16-01][TP-R17-02][TP-R17a-02]: merge another
 // device's engine database, using the real migrated schema of this engine build.
@@ -534,6 +536,46 @@ test.each([
     expect(state()).toMatchObject({ phase: "done" })
     Migration.merge(local, { overwrite: [] })
     expect(state()).toMatchObject({ phase: "done" })
+  } finally {
+    local.close()
+  }
+})
+
+test("desktop import schedules missing rows exactly when the history extractor produces content", () => {
+  const tool = { type: "tool", callID: "call_test", tool: "read" }
+  const projection = { version: 1, summary_message_id: "msg_summary", summary: "", trigger: "manual" }
+  const examples = [
+    ...partExamples.map(({ data }) => data),
+    { type: "compaction", auto: true },
+    { type: "compaction", auto: true, projection },
+    { type: "compaction", auto: true, projection: { ...projection, manifest: "manifest" } },
+    { type: "text", text: "" },
+    { type: "text", text: "\0needle" },
+    { type: "reasoning", text: "", time: { start: 1 } },
+    { type: "patch", hash: "example", files: [] },
+    { ...tool, state: { status: "pending", input: {}, raw: "" } },
+    { ...tool, state: { status: "running", input: {}, time: { start: 1 } } },
+    { ...tool, state: { status: "error", input: {}, error: "example", time: { start: 1, end: 2 } } },
+  ]
+  const { local, incoming, incomingPath } = setup()
+  for (const db of [local, incoming]) project(db, "p1", "/tmp/example", "Example")
+  session(incoming, "ses_root")
+  incoming.close()
+  local.prepare("ATTACH DATABASE ? AS incoming").run(incomingPath)
+  local.exec("INSERT INTO history_index_migration VALUES (8, 'done', 0, 0, 0)")
+  const db = drizzle({ client: local })
+  try {
+    for (const data of examples) {
+      const part = MessageV2.Part.parse({ id: "prt_msg_ses_root_0", sessionID: "ses_root", messageID: "msg_ses_root_0", ...data })
+      const expected = extract(part, "assistant")
+      local.prepare("UPDATE incoming.part SET data = ?").run(JSON.stringify(data))
+      Migration.merge(local, { overwrite: ["ses_root"] })
+      const state = local.prepare("SELECT phase FROM history_index_migration WHERE version = 8").get()
+      expect(state, JSON.stringify(data)).toEqual({ phase: expected ? "repair" : "done" })
+      for (let i = 0; i < 10 && migrateIndexBatch(db); i++) {}
+      const rows = local.prepare("SELECT kind FROM history_fts WHERE part_id = ?").all(part.id)
+      expect(rows).toEqual(expected ? [{ kind: expected.kind }] : [])
+    }
   } finally {
     local.close()
   }
