@@ -109,6 +109,38 @@ test("sessionInfos detects setting and clearing a root revert but ignores a time
   }
 })
 
+test("permission-only conflicts offer a session choice and leave project grants on this device", () => {
+  const { local, incoming, incomingPath } = setup()
+  const rules = (action: "ask" | "deny") => JSON.stringify([{ permission: "bash", pattern: "*", action }])
+  for (const db of [local, incoming]) {
+    project(db, "p1", "/tmp/example", "Example")
+    session(db, "root")
+    db.prepare("UPDATE session SET permission = ?").run(rules("ask"))
+    db.prepare("INSERT INTO permission (project_id, time_created, time_updated, data) VALUES ('p1', ?, ?, ?)")
+      .run(T, T, db === local ? rules("deny") : rules("ask"))
+  }
+  incoming.close()
+  local.prepare("ATTACH DATABASE ? AS incoming").run(incomingPath)
+  const conflicts = () => Migration.sessionConflicts(Migration.sessionInfos(local), Migration.sessionInfos(local, "incoming"))
+  try {
+    expect(conflicts()).toEqual([])
+    local.prepare("UPDATE incoming.session SET permission = ?, time_updated = ?").run(rules("deny"), T + 1)
+    expect(conflicts()).toMatchObject([{ id: "root", incomingUpdatedAt: T + 1 }])
+    expect(Migration.merge(local, { overwrite: [] }).skipped).toBe(1)
+    expect(local.prepare("SELECT permission FROM main.session").get()).toEqual({ permission: rules("ask") })
+    expect(Migration.merge(local, { overwrite: ["root"] }).overwritten).toBe(1)
+    expect(local.prepare("SELECT permission FROM main.session").get()).toEqual({ permission: rules("deny") })
+    expect(local.prepare("SELECT data FROM main.permission").get()).toEqual({ data: rules("deny") })
+    expect(conflicts()).toEqual([])
+    local.exec("UPDATE incoming.session SET permission = NULL")
+    expect(conflicts().map((c) => c.id)).toEqual(["root"])
+    local.exec("ALTER TABLE incoming.session DROP COLUMN permission")
+    expect(conflicts().map((c) => c.id)).toEqual(["root"])
+  } finally {
+    local.close()
+  }
+})
+
 test("merge: imports new sessions with descendants, overwrites only chosen ones, keeps the rest, rewrites paths", () => {
   const { local, incoming, incomingPath } = setup()
   project(local, "p1", "/new/ws/app", "Local name")
