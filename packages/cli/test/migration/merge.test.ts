@@ -498,7 +498,13 @@ test("schema drift (older incoming missing nullable column) and folderPaths", ()
   strict.local.close()
 })
 
-test.each(["done", "finalize", "repair", "clean"])("desktop import repairs missing text with a %s destination index", (phase) => {
+test.each([
+  ["absent", "done"],
+  ["partial", "done"],
+  ["partial", "finalize"],
+  ["partial", "repair"],
+  ["partial", "clean"],
+])("desktop import repairs missing text with a %s source index and destination in %s", (source, phase) => {
   const { local, incoming, incomingPath } = setup({ local: 200, incoming: 100 })
   for (const db of [local, incoming]) project(db, "p1", "/tmp/example", "Example")
   session(local, "kept")
@@ -513,14 +519,14 @@ test.each(["done", "finalize", "repair", "clean"])("desktop import repairs missi
       VALUES ('prt_msg_root_0', 'root', 'msg_root_0', 'p1', 'user_text', 'copied', 'copied', 1);
     INSERT INTO history_index_migration VALUES (8, 'repair', 1, 1, 2);
   `)
-  if (phase === "done") incoming.exec("DROP TABLE history_fts; DROP TABLE history_index_migration")
+  if (source === "absent") incoming.exec("DROP TABLE history_fts; DROP TABLE history_index_migration")
   incoming.close()
   local.prepare("ATTACH DATABASE ? AS incoming").run(incomingPath)
   try {
     Migration.merge(local, { overwrite: [] })
     const state = () => local.prepare("SELECT phase, cursor, part_end FROM history_index_migration WHERE version = 8").get()
     if (phase === "clean") expect(state()).toEqual({ phase, cursor: 10, part_end: 10 })
-    if (phase === "done") expect(state()).toEqual({ phase: "repair", cursor: 1, part_end: 3 })
+    if (source === "absent") expect(state()).toEqual({ phase: "repair", cursor: 1, part_end: 3 })
     const db = drizzle({ client: local })
     for (let i = 0; i < 10 && migrateIndexBatch(db); i++) {}
     expect(count(local, "SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH 'missingneedle'")).toBe(1)

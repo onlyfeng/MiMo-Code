@@ -204,9 +204,12 @@ function upgradeImportedParts(db: SqlHandle, sessions: readonly string[]) {
       WHERE p.session_id IN (SELECT id FROM mig_ids)
         AND NOT EXISTS (SELECT 1 FROM main.history_fts h WHERE h.part_id = p.id)
         AND json_extract(p.data, '$.type') NOT IN ('snapshot', 'checkpoint', 'step-start', 'step-finish', 'elicitation')
-    `).get() as { first: number | null; last: number | null }
-    first = Math.min(first, missing.first ?? Infinity)
-    last = Math.max(last, missing.last ?? 0)
+    `).get()
+    if (!missing || typeof missing !== "object" || !("first" in missing) || !("last" in missing)) {
+      throw new Error("could not read imported history repair bounds")
+    }
+    first = Math.min(first, Number(missing.first ?? Infinity))
+    last = Math.max(last, Number(missing.last ?? 0))
   }
   if (!last) return
   // Let the v8 history writer re-extract corrected or missing bodies on reopen. A
