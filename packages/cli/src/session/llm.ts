@@ -214,6 +214,36 @@ Don't ask the user about something memory may already record.`,
   return sections.join("\n\n")
 }
 
+export interface StreamTiming {
+  /** Epoch ms immediately before `doStream()` is invoked for the attempt. */
+  requestStartedAt: number
+  /** Epoch ms of the first non-empty token delta in the provider stream, if observed. */
+  firstTokenAt?: number
+  /** Epoch ms when the provider stream emits its `finish` chunk (before local tool execution). */
+  streamFinishedAt: number
+}
+
+function isFirstTokenChunk(
+  part: {
+    type: string
+    delta?: string
+    toolName?: string
+  },
+): boolean {
+  switch (part.type) {
+    case "text-delta":
+    case "reasoning-delta":
+    case "tool-input-delta":
+      return typeof part.delta === "string" && part.delta.length > 0
+    case "tool-input-start":
+      return typeof part.toolName === "string" && part.toolName.length > 0
+    case "tool-call":
+      return true
+    default:
+      return false
+  }
+}
+
 export type StreamInput = {
   user: MessageV2.User
   sessionID: string
@@ -259,6 +289,8 @@ export type StreamInput = {
     kind: SessionRetry.RetryKind
     hostCode?: string
   }) => Effect.Effect<void>
+  /** Authoritative per-attempt stream timing (captured directly around `doStream`, before local tool execution). */
+  onTiming?: (timing: StreamTiming) => void
 }
 
 export type StreamRequest = StreamInput & {
@@ -894,14 +926,21 @@ const live: Layer.Layer<
                 params.includeRawChunks = true
                 const draw = input.astraDraw ?? input.astraHosted?.draw(false)
                 const hosted = draw?.attempt(native.route?.replay === "native")
+                let requestStartedAt = 0
+                let firstTokenAt: number | undefined
+                let timingReported = false
+                const send = () => {
+                  requestStartedAt = Date.now()
+                  return doStream()
+                }
                 const result = await Promise.resolve().then(() =>
                   persistent === "local" || persistent === "hosted"
-                    ? Astra.dispatch(input.model.api.id, doStream, hosted?.request, () => {
+                    ? Astra.dispatch(input.model.api.id, send, hosted?.request, () => {
                         const cutoff = draw?.cutoff ?? input.astraExpiresAt
                         if (cutoff != null && Date.now() >= cutoff)
                           throw new MessageV2.ModelError({ message: hosted ? AstraHosted.expired : AstraClock.expired })
                       })
-                    : doStream(),
+                    : send(),
                 ).catch((error: unknown) => {
                   bindHostError(error, { providerID: input.model.providerID })
                   throw error
@@ -955,6 +994,10 @@ const live: Layer.Layer<
                           controller.enqueue({ ...next.value, error })
                           return
                         }
+                        if (firstTokenAt === undefined && isFirstTokenChunk(next.value)) {
+                          firstTokenAt = Date.now()
+                        }
+                        const streamFinishedAt = next.value.type === "finish" ? Date.now() : undefined
                         if (hosted && next.value.type === "finish") {
                           if (!hosted.complete()) throw new MessageV2.ModelError({
                             message: "Astra hosted Persistent did not receive a complete Responses stream.",
@@ -978,6 +1021,18 @@ const live: Layer.Layer<
                         } else if (hosted && (held.length || next.value.type === "tool-call" || next.value.type === "tool-input-start")) {
                           held.push(next.value)
                           continue
+                        }
+                        if (streamFinishedAt !== undefined && !timingReported) {
+                          timingReported = true
+                          try {
+                            input.onTiming?.({
+                              requestStartedAt,
+                              firstTokenAt,
+                              streamFinishedAt,
+                            })
+                          } catch {
+                            // Telemetry callback must never fail the model stream.
+                          }
                         }
                         controller.enqueue(next.value)
                         return

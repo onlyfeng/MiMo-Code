@@ -64,6 +64,8 @@ import { Team } from "../../src/team"
 import { SessionCheckpoint } from "../../src/session/checkpoint"
 import { TaskRegistry } from "../../src/task/registry"
 import { defaultLayer as SchedulerDefaultLayer } from "../../src/cron/scheduler"
+import { getSessionCronTasks, removeSessionCronTasks } from "../../src/cron/cron-task"
+import { clearAllLoopStates } from "../../src/cron/loop-state"
 import { Auth } from "../../src/auth"
 import { Log, Token } from "../../src/util"
 import { Global } from "../../src/global"
@@ -85,6 +87,8 @@ function usersWithoutWindowReminders(messages: MessageV2.WithParts[]) {
     }))
 }
 import { Inbox } from "../../src/inbox"
+import { workflowRef } from "../../src/workflow/runtime-ref"
+import { bindScopedRef } from "../../src/effect/scoped-ref"
 import { inboxServiceRef } from "../../src/inbox/inbox-ref"
 import { Metrics } from "../../src/metrics"
 import { SessionPrefixSnapshotTable, SessionTable } from "../../src/session/session.sql"
@@ -653,6 +657,20 @@ function makeHttp(
     Layer.provideMerge(deps),
   )
   const trunc = Truncate.layer.pipe(Layer.provideMerge(deps))
+  // Other test files can leave AppRuntime's module refs populated. Scope
+  // the reset around fixture construction so the optional actor can bind
+  // its own refs and teardown restores the previous runtime.
+  const isolateGlobals = Layer.effectDiscard(
+    Effect.gen(function* () {
+      yield* Effect.sync(() => {
+        clearAllLoopStates()
+        removeSessionCronTasks(getSessionCronTasks().map((t) => t.id))
+      })
+      yield* bindScopedRef(inboxControllerRef, undefined)
+      yield* bindScopedRef(spawnRef, undefined)
+      yield* bindScopedRef(workflowRef, undefined)
+    }),
+  )
   const prompt = SessionPrompt.layer.pipe(
     Layer.provide(CronBridgeDefaultLayer),
     Layer.provide(Goal.defaultLayer),
@@ -680,8 +698,10 @@ function makeHttp(
     Layer.provide(TaskRegistry.defaultLayer),
     Layer.provideMerge(Inbox.defaultLayer),
   )
-  if (input?.actor) return Layer.mergeAll(TestLLMServer.layer, prompt, actor).pipe(Layer.provide(summary))
-  return Layer.mergeAll(TestLLMServer.layer, prompt).pipe(Layer.provide(summary))
+  const services = input?.actor
+    ? Layer.mergeAll(TestLLMServer.layer, prompt, actor)
+    : Layer.mergeAll(TestLLMServer.layer, prompt)
+  return services.pipe(Layer.provide(summary), Layer.provide(isolateGlobals))
 }
 
 const it = testEffect(Layer.provideMerge(makeHttp(), EffectLogger.layer))
