@@ -10,11 +10,10 @@ registry/history commit does not advance either behavior reference below.
 
 ## Current review record
 
-- Last reviewed on 2026-12-17. Audited `0f3c9de4f3ce355ebd19115b317f4a29b45acc39..768055cd64b941c6ee24f792c2bf07d3cdb93f73`, upstream pull request #2904.
-- Scope covers C01–C05 (N=5). [Synchronization record](upstream-sync-2026-12-17-768055cd.md).
-- Starting main was `ad1940659b9fba44ed5d277e54b5b023abe75513`. Starting compat was `ffd034f064a7c0eb111e2358bc66ab4fbd78191f`. The tested source snapshots are `b77c571cdc25d3691c9dfa431ef4dc5234941266` on main and `64a5da63915ef4a2037a72af3bc9e77021071e01` on compat.
-- Compat inherits the standalone worker, instance and database lifecycle, legacy part conversion and index recovery. DC-SESSION-001 keeps process ownership and wake signals on the local device. DC-BUILD-001 and the prefix cache extensions retain their existing behavior.
-- The [synchronization record](upstream-sync-2026-12-17-768055cd.md) separates local validation from hosted CI.
+- Last reviewed on 2026-12-19. Audited `768055cd64b941c6ee24f792c2bf07d3cdb93f73..58f9aa678a1eb78ddefb1da941b1ecd03adf7b95`, upstream pull requests #2923, #2924 and #2922.
+- Scope covers C01-C05 (N=5). [Synchronization record](upstream-sync-2026-12-19-58f9aa67.md).
+- Starting main was `a513e1a632d9564e69a128700ee88de2811e1257`. Starting compat was `e85f2840f90229b2c1e80bbebe9f604134c778d5`. The tested source snapshots are `e47c39f3549d7326b53c522d8124897b354d93f8` on main and `2c4ff86693355f1b442460dc6a85c04bad2bcf2b` on compat.
+- Compat keeps per-agent MaxMode (DC-MODEL-001), image-aware preflight and checkpoint coverage (DC-CONTEXT-001), native search fallback (DC-WEBSEARCH-001) and ownership-gated cron delivery (DC-SESSION-001). Its SDK regeneration preserves the overlay.
 
 Earlier review records and dated propagation notes (75 sections, dated 2026-09-09 to 2026-11-06) moved verbatim to [the compat history](dev-compat-registry-history.md#2026-11-07-registry-normalization). They record past decisions; the DC entries below and the current review record above are the live contract.
 
