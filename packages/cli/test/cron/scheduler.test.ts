@@ -1,4 +1,4 @@
-import { test, expect, beforeEach } from "bun:test"
+import { test, expect, beforeEach, afterEach } from "bun:test"
 import { Effect } from "effect"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs"
 import { tmpdir } from "os"
@@ -39,6 +39,11 @@ const baseStartOpts = (dir: string, overrides: Partial<StartOpts> = {}): StartOp
 beforeEach(() => {
   clearAllLoopStates()
   // Drain any session tasks left from prior tests
+  removeSessionCronTasks(getSessionCronTasks().map((t) => t.id))
+})
+
+afterEach(() => {
+  clearAllLoopStates()
   removeSessionCronTasks(getSessionCronTasks().map((t) => t.id))
 })
 
@@ -455,11 +460,13 @@ test("keepalive armLoop after fire retains owner via LoopState", async () => {
 // trying for it, so durable tasks fire after that process's scheduler stops.
 const lockPath = (dir: string) => join(dir, ".mimocode", ".cron-lock")
 
-// pid 1 is always alive; on Linux the lock must also carry its real start time.
+// Use the live parent on Windows, where PID 1 does not exist. Linux
+// also checks that the PID's actual start time matches the lock.
 const plantForeignLock = (dir: string) => {
   mkdirSync(join(dir, ".mimocode"), { recursive: true })
-  const startedAt = process.platform === "linux" ? Math.floor(pidStartMs(1)) : Date.now()
-  writeFileSync(lockPath(dir), JSON.stringify({ pid: 1, startedAt }))
+  const pid = process.platform === "win32" ? process.ppid : 1
+  const startedAt = process.platform === "linux" ? Math.floor(pidStartMs(pid)) : Date.now()
+  writeFileSync(lockPath(dir), JSON.stringify({ pid, startedAt }))
 }
 
 const pidStartMs = (pid: number): number => {
