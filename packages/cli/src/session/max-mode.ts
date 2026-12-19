@@ -49,6 +49,7 @@ export type Candidate = {
   rawFinishReason?: string
   usage?: any
   providerMetadata?: Record<string, any>
+  timing?: LLM.StreamTiming
 }
 
 /**
@@ -175,6 +176,9 @@ export const runCandidate = (input: MaxStepInput, index: number): Effect.Effect<
       agentID: input.agentID,
       quietRetryDiagnostics: true,
       retryScope: "max-candidate",
+      onTiming: (timing) => {
+        candidate.timing = timing
+      },
     })
 
     yield* Stream.runForEach(stream, (event: LLM.Event) => {
@@ -471,6 +475,7 @@ export const runMaxStep = (input: MaxStepInput): Effect.Effect<SessionProcessor.
       messages: input.messages,
       selection: { winner: pick, total: survivors.length },
       thinkingMs: Date.now() - ensembleStartedAt,
+      timing: winner.timing,
       overhead,
     })
   })

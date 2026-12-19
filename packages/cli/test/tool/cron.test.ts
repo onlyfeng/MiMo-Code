@@ -1,4 +1,4 @@
-import { describe, test, expect } from "bun:test"
+import { afterEach, describe, test, expect } from "bun:test"
 import { Effect, Layer, ManagedRuntime } from "effect"
 import { mkdtempSync, rmSync } from "fs"
 import { tmpdir } from "os"
@@ -8,6 +8,8 @@ import { Truncate } from "../../src/tool"
 import { CronTool } from "../../src/tool/cron"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { defaultLayer as SchedulerDefaultLayer } from "../../src/cron/scheduler"
+import { getSessionCronTasks, removeSessionCronTasks } from "../../src/cron/cron-task"
+import { clearAllLoopStates } from "../../src/cron/loop-state"
 import { SessionID, MessageID } from "../../src/session/schema"
 import { provideInstance, provideTmpdirInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
@@ -16,6 +18,11 @@ import type { JSONSchema7, JSONSchema7Definition } from "@ai-sdk/provider"
 import { schema as transformSchema } from "../../src/provider/transform"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { ProviderTest } from "../fake/provider"
+
+afterEach(() => {
+  clearAllLoopStates()
+  removeSessionCronTasks(getSessionCronTasks().map((t) => t.id))
+})
 
 const runtime = ManagedRuntime.make(
   Layer.mergeAll(Truncate.defaultLayer, Agent.defaultLayer, SchedulerDefaultLayer),
