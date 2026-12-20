@@ -326,6 +326,9 @@ export const dict = {
   "tui.command.never_ask.toast_on":
     "Sin preguntas ACTIVADO — no te preguntaré; elegiré la mejor opción yo mismo hasta que lo desactives (/never-ask). Las solicitudes de permiso siguen requiriendo tu aprobación.",
   "tui.command.never_ask.toast_off": "Sin preguntas DESACTIVADO — volveré a preguntarte en los puntos de decisión.",
+  "tui.command.never_ask.unknown": "Se desconoce el estado de Sin preguntas",
+  "tui.command.never_ask.failed": "No se pudo confirmar el ajuste Sin preguntas en este espacio de trabajo.",
+  "tui.command.never_ask.pending": "Configurando Sin preguntas. Tu mensaje sigue en el editor.",
   "tui.command.skip_permissions.title_on": "Omitir permisos: ACTIVADO (auto-aprobar solicitudes) — clic para desactivar",
   "tui.command.skip_permissions.title_off": "Omitir permisos: DESACTIVADO — clic para activar (auto-aprobar solicitudes)",
   "tui.command.skip_permissions.toast_on":

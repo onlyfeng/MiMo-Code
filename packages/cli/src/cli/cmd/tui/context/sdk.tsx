@@ -3,7 +3,7 @@ import type { GlobalEvent } from "@mimo-ai/sdk/v2"
 import { createSimpleContext } from "./helper"
 import { createGlobalEmitter } from "@solid-primitives/event-bus"
 import { Flag } from "@/flag/flag"
-import { batch, onCleanup, onMount } from "solid-js"
+import { batch, createSignal, onCleanup, onMount } from "solid-js"
 
 export type EventSource = {
   subscribe: (handler: (event: GlobalEvent) => void) => Promise<() => void>
@@ -21,7 +21,7 @@ export const { use: useSDK, provider: SDKProvider } = createSimpleContext({
     const abort = new AbortController()
     let sse: AbortController | undefined
 
-    let currentDirectory = props.directory
+    const [directory, setDirectory] = createSignal(props.directory)
 
     const authenticatedFetch: typeof fetch = Object.assign(
       (input: RequestInfo | URL, init?: RequestInit) => {
@@ -44,7 +44,7 @@ export const { use: useSDK, provider: SDKProvider } = createSimpleContext({
       })
     }
 
-    let sdk = createSDK(currentDirectory)
+    let sdk = createSDK(props.directory)
 
     const emitter = createGlobalEmitter<{
       event: GlobalEvent
@@ -147,11 +147,11 @@ export const { use: useSDK, provider: SDKProvider } = createSimpleContext({
         return sdk
       },
       get directory() {
-        return currentDirectory
+        return directory()
       },
-      switchDirectory(next: string) {
-        currentDirectory = next
+      switchDirectory(next?: string) {
         sdk = createSDK(next)
+        setDirectory(next)
       },
       event: emitter,
       fetch: authenticatedFetch,

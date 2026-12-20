@@ -67,7 +67,7 @@ export function DialogWorktree() {
       (e) => e,
     )
     if (failure) {
-      if (previous) sdk.switchDirectory(previous)
+      sdk.switchDirectory(previous)
       await sync.bootstrap({ fatal: false }).catch(() => {})
       setBusy(undefined)
       dialog.clear()

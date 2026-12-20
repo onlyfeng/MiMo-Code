@@ -261,6 +261,9 @@ export const dict = {
   "tui.command.never_ask.toast_on":
     "質問しないをオンにしました — あなたに質問せず、オフにする（/never-ask）まで自分で最適な選択肢を選びます。権限リクエストは引き続きあなたの承認が必要です。",
   "tui.command.never_ask.toast_off": "質問しないをオフにしました — 判断ポイントで再びあなたに質問します。",
+  "tui.command.never_ask.unknown": "「質問しない」の状態は未確認です",
+  "tui.command.never_ask.failed": "このワークスペースの「質問しない」設定を確認できませんでした。",
+  "tui.command.never_ask.pending": "「質問しない」を設定中です。メッセージは入力欄に残っています。",
   "tui.command.skip_permissions.title_on": "権限確認スキップ：オン（権限リクエストを自動許可） — クリックでオフに",
   "tui.command.skip_permissions.title_off": "権限確認スキップ：オフ — クリックでオンに（権限リクエストを自動許可）",
   "tui.command.skip_permissions.toast_on":

@@ -183,7 +183,7 @@ export function tui(input: {
                 <ToastProvider>
                   <RouteProvider
                     initialRoute={
-                      input.args.continue
+                      input.args.continue || input.args.fork
                         ? {
                             type: "session",
                             sessionID: "dummy",
@@ -366,6 +366,15 @@ export function App(props: { onSnapshot?: () => Promise<string[]> }) {
   })
 
   const args = useArgs()
+  function openLaunchSession(sessionID: string) {
+    local.neverAsk.launch(sessionID)
+    route.navigate({
+      type: "session",
+      sessionID,
+      prompt: args.prompt ? { input: args.prompt, parts: [] } : undefined,
+    })
+  }
+
   onMount(() => {
     batch(() => {
       if (args.agent) local.agent.set(args.agent)
@@ -380,10 +389,7 @@ export function App(props: { onSnapshot?: () => Promise<string[]> }) {
         local.model.set({ providerID, modelID }, { recent: true })
       }
       if (args.sessionID && !args.fork) {
-        route.navigate({
-          type: "session",
-          sessionID: args.sessionID,
-        })
+        openLaunchSession(args.sessionID)
       }
     })
   })
@@ -407,25 +413,28 @@ export function App(props: { onSnapshot?: () => Promise<string[]> }) {
   let continued = false
   createEffect(() => {
     // When using -c, session list is loaded in blocking phase, so we can navigate at "partial"
-    if (continued || sync.status === "loading" || !args.continue) return
+    if (continued || sync.status === "loading" || !args.continue || args.sessionID) return
+    if (route.data.type !== "session" || route.data.sessionID !== "dummy") return
     const match = sync.data.session
       .toSorted((a, b) => b.time.updated - a.time.updated)
       .find((x) => x.parentID === undefined && !isSystemSession(x))?.id
-    if (match) {
-      continued = true
-      if (args.fork) {
-        void sdk.client.session.fork({ sessionID: match }).then((result) => {
-          if (result.data?.id) {
-            route.navigate({ type: "session", sessionID: result.data.id })
-          } else {
-            toast.show({ message: "Failed to fork session", variant: "error" })
-          }
-        })
-      } else {
-        route.navigate({ type: "session", sessionID: match })
-      }
+    continued = true
+    if (!match) {
+      route.navigate({ type: "home" })
+      return
     }
+    if (args.fork) void forkLaunchSession(match)
+    else openLaunchSession(match)
   })
+
+  async function forkLaunchSession(sessionID: string) {
+    const directory = sdk.directory
+    const result = await sdk.client.session.fork({ sessionID }).catch(() => undefined)
+    if (route.data.type !== "session" || route.data.sessionID !== "dummy") return
+    if (directory === sdk.directory && result?.data?.id) return openLaunchSession(result.data.id)
+    route.navigate({ type: "home" })
+    toast.show({ message: "Failed to fork session", variant: "error" })
+  }
 
   // Handle --session with --fork: wait for sync to be fully complete before forking
   // (session list loads in non-blocking phase for --session, so we must wait for "complete"
@@ -433,26 +442,12 @@ export function App(props: { onSnapshot?: () => Promise<string[]> }) {
   let forked = false
   createEffect(() => {
     if (forked || sync.status !== "complete" || !args.sessionID || !args.fork) return
+    if (route.data.type !== "session" || route.data.sessionID !== "dummy") return
     forked = true
-    void sdk.client.session.fork({ sessionID: args.sessionID }).then((result) => {
-      if (result.data?.id) {
-        route.navigate({ type: "session", sessionID: result.data.id })
-      } else {
-        toast.show({ message: "Failed to fork session", variant: "error" })
-      }
-    })
+    void forkLaunchSession(args.sessionID)
   })
 
   const connected = useConnected()
-
-  // Seed never-ask from the launch flag once connected (the server starts with
-  // it off; this mirrors --never-ask to the question service).
-  let seededNeverAsk = false
-  createEffect(() => {
-    if (seededNeverAsk || !args.neverAsk || !connected()) return
-    seededNeverAsk = true
-    local.neverAsk.set(true)
-  })
 
   command.register(() => [
     {
@@ -598,22 +593,18 @@ export function App(props: { onSnapshot?: () => Promise<string[]> }) {
       },
     },
     {
-      title: local.neverAsk.current()
-        ? t("tui.command.never_ask.title_on")
-        : t("tui.command.never_ask.title_off"),
+      title: local.neverAsk.current() === undefined
+        ? t("tui.command.never_ask.unknown")
+        : local.neverAsk.current()
+          ? t("tui.command.never_ask.title_on")
+          : t("tui.command.never_ask.title_off"),
       value: "question.never_ask.toggle",
       category: "agent",
       slash: {
         name: "never-ask",
       },
       onSelect: () => {
-        const next = !local.neverAsk.current()
-        local.neverAsk.set(next)
-        toast.show({
-          variant: next ? "warning" : "info",
-          message: next ? t("tui.command.never_ask.toast_on") : t("tui.command.never_ask.toast_off"),
-          duration: 4000,
-        })
+        void local.neverAsk.toggle()
       },
     },
     {

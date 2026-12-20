@@ -73,7 +73,9 @@ export function Home() {
     const r = ref()
     if (sent) return
     if (!r) return
-    if (!sync.ready || !local.model.ready) return
+    // Never submit a restore's prompt to a new session on a fallback home page.
+    if (args.continue || args.sessionID || args.fork) return
+    if (!sync.ready || !local.model.ready || local.neverAsk.starting()) return
     if (!args.prompt) return
     if (r.current.input !== args.prompt) return
     sent = true
