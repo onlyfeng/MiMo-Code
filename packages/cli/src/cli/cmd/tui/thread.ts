@@ -332,12 +332,17 @@ export const TuiThreadCommand = cmd({
           if (external) throw new Error(server.error)
           UI.error(`Failed to start model API: ${server.error}`)
         }
-        // --fork continues in a new session, which is claimed when it first runs.
-        if (args.session && !args.fork) {
-          client.call("claimSession", { sessionID: args.session }).catch((error) => {
+        // Claiming can wake queued input immediately. With --never-ask, wait
+        // for the checked session's setting before letting the worker do so.
+        let claimed = false
+        const claim = (sessionID: string) => {
+          if (claimed || stopped || args.fork || sessionID !== args.session) return
+          claimed = true
+          client.call("claimSession", { sessionID }).catch((error) => {
             Log.Default.warn("session claim failed", { error: errorMessage(error) })
           })
         }
+        if (args.session && !args["never-ask"]) claim(args.session)
         const transport =
           external && server.ok
             ? { url: server.url, headers: server.headers, fetch: undefined, events: undefined }
@@ -374,6 +379,7 @@ export const TuiThreadCommand = cmd({
             prompt,
             fork: args.fork,
             neverAsk: args["never-ask"],
+            onNeverAskSettled: args["never-ask"] && args.session && !args.fork ? claim : undefined,
           },
         })
       } finally {

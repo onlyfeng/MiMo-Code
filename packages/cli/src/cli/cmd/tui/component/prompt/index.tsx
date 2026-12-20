@@ -1229,6 +1229,10 @@ export function Prompt(props: PromptProps) {
       void exit()
       return true
     }
+    if (local.neverAsk.starting()) {
+      toast.show({ message: t("tui.command.never_ask.pending"), variant: "info" })
+      return false
+    }
     const selectedModel = local.model.current()
     if (!selectedModel) {
       void promptModelWarning()

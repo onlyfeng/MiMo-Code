@@ -1,9 +1,9 @@
 import { afterEach, test, expect } from "bun:test"
 import { getEventListeners } from "node:events"
-import { Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Effect, Exit, Fiber, Layer } from "effect"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { GlobalBus, type GlobalEvent } from "../../src/bus/global"
-import { provideTmpdirInstance } from "../fixture/fixture"
+import { provideInstance, provideTmpdirInstance, tmpdirScoped } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import { Question } from "../../src/question"
 import { Instance } from "../../src/project/instance"
@@ -12,6 +12,9 @@ import { tmpdir } from "../fixture/fixture"
 import { MessageID, SessionID } from "../../src/session/schema"
 import { Bus } from "../../src/bus"
 import { AppRuntime } from "../../src/effect/app-runtime"
+import { WorkspaceID } from "../../src/control-plane/schema"
+import { InstanceRef, WorkspaceRef } from "../../src/effect/instance-ref"
+import { InstanceState } from "../../src/effect"
 
 const ask = (input: { sessionID: SessionID; questions: ReadonlyArray<Question.Info>; tool?: Question.Tool }) =>
   AppRuntime.runPromise(Question.Service.use((svc) => svc.ask(input)))
@@ -530,6 +533,52 @@ for (const action of ["dispose", "reload"] as const) {
 }
 
 const it = testEffect(Layer.mergeAll(Question.defaultLayer, CrossSpawnSpawner.defaultLayer))
+
+it.live("never-ask survives reload, ignores stale clients and honors a later opt-out", () =>
+  Effect.gen(function* () {
+    const directory = yield* tmpdirScoped({ git: true })
+    const run = provideInstance(directory)
+    const question = yield* Question.Service
+    const previous = yield* run(InstanceState.context)
+    expect(yield* run(question.neverAsk())).toBe(false)
+    yield* run(question.setNeverAsk(true))
+    yield* Effect.promise(() => Instance.reload({ directory }))
+    expect(yield* run(question.neverAsk())).toBe(true)
+    const read = yield* question.neverAsk().pipe(Effect.provideService(InstanceRef, previous), Effect.exit)
+    expect(Exit.isFailure(read) && Cause.hasInterruptsOnly(read.cause)).toBe(true)
+    const stale = yield* question.setNeverAsk(false).pipe(Effect.provideService(InstanceRef, previous), Effect.exit)
+    expect(Exit.isFailure(stale) && Cause.hasInterruptsOnly(stale.cause)).toBe(true)
+    expect(yield* run(question.neverAsk())).toBe(true)
+    yield* run(question.setNeverAsk(false))
+    yield* Effect.promise(() => Instance.disposeDirectory(directory))
+    expect(yield* run(question.neverAsk())).toBe(false)
+  }),
+)
+
+it.live("never-ask isolates workspaces in one generation, directories and independent services", () =>
+  Effect.gen(function* () {
+    const directory = yield* tmpdirScoped({ git: true })
+    const other = yield* tmpdirScoped({ git: true })
+    const a = WorkspaceID.ascending()
+    const b = WorkspaceID.ascending()
+    const question = yield* Question.Service
+    const read = (workspace: WorkspaceID) => question.neverAsk().pipe(Effect.provideService(WorkspaceRef, workspace))
+    const run = provideInstance(directory)
+    yield* run(question.setNeverAsk(true).pipe(Effect.provideService(WorkspaceRef, a)))
+    expect(yield* run(read(b))).toBe(false)
+    expect(yield* run(question.neverAsk())).toBe(false)
+    expect(yield* provideInstance(other)(read(a))).toBe(false)
+    const fresh = Question.Service.use((svc) => svc.neverAsk()).pipe(
+      Effect.provide(Layer.fresh(Question.defaultLayer)),
+      Effect.provideService(WorkspaceRef, a),
+    )
+    expect(yield* run(fresh)).toBe(false)
+    yield* Effect.promise(() => Instance.disposeDirectory(directory))
+    expect(yield* run(read(a))).toBe(true)
+    expect(yield* run(read(b))).toBe(false)
+  }),
+)
+
 const cancellationInput = {
   sessionID: SessionID.make("ses_cancel"),
   questions: [{ question: "Continue?", header: "Continue", options: [] }],

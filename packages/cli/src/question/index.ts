@@ -165,10 +165,6 @@ interface PendingEntry {
 
 interface State {
   pending: Map<QuestionID, PendingEntry>
-  // When true the question tool stays visible but ask() is never reached:
-  // the tool returns a [Never-Ask] directive so the model re-picks the best
-  // option for headless execution itself. Toggleable at runtime.
-  neverAsk: boolean
   closed: boolean
   publish: Bus.Interface["publish"]
 }
@@ -213,7 +209,6 @@ export const layer = Layer.effect(
       Effect.fn("Question.state")(function* () {
         const state = {
           pending: new Map<QuestionID, PendingEntry>(),
-          neverAsk: false,
           closed: false,
           publish: yield* bus.capturePublisher(),
         }
@@ -338,14 +333,29 @@ export const layer = Layer.effect(
       return Array.from(pending.values(), (x) => x.info)
     })
 
+    // Choices live for this service's lifetime. Pending questions still belong to
+    // one generation, which can serve several workspaces in the same directory.
+    const enabledScopes = new Set<string>()
+    const withScope = <A>(use: (key: string) => A) =>
+      Effect.gen(function* () {
+        const instance = yield* InstanceState.context
+        const workspace = yield* InstanceState.workspaceID
+        const current = yield* InstanceState.get(state)
+        // A retired request must not change the successor's preference.
+        if (instance.disposing || state.disposed.has(instance) || current.closed) return yield* Effect.interrupt
+        return use(JSON.stringify([instance.directory, workspace]))
+      })
+
     const neverAsk = Effect.fn("Question.neverAsk")(function* () {
-      return (yield* InstanceState.get(state)).neverAsk
+      return yield* withScope((key) => enabledScopes.has(key))
     })
 
     const setNeverAsk = Effect.fn("Question.setNeverAsk")(function* (enabled: boolean) {
-      const s = yield* InstanceState.get(state)
-      s.neverAsk = enabled
-      log.info("never-ask", { enabled })
+      yield* withScope((key) => {
+        if (enabled) enabledScopes.add(key)
+        else enabledScopes.delete(key)
+        log.info("never-ask", { enabled })
+      })
     })
 
     return Service.of({ ask, askElicitation, reply, reject, list, neverAsk, setNeverAsk })

@@ -48,7 +48,10 @@ describe("tui thread", () => {
     mock.restore()
   })
 
-  async function call(project?: string, override?: { port?: number; "no-auth"?: boolean }) {
+  async function call(
+    project?: string,
+    override?: { port?: number; "no-auth"?: boolean; session?: string; "never-ask"?: boolean; fork?: boolean },
+  ) {
     const { TuiThreadCommand } = await import("../../../src/cli/cmd/tui/thread")
     const args: Parameters<NonNullable<typeof TuiThreadCommand.handler>>[0] = {
       _: [],
@@ -135,6 +138,9 @@ describe("tui thread", () => {
       inputFailure?: boolean
       rejectServer?: boolean
       tuiFailure?: boolean
+      session?: string
+      neverAsk?: boolean
+      fork?: boolean
     } = {},
   ) {
     setup()
@@ -181,6 +187,12 @@ describe("tui thread", () => {
     if (input.inputFailure) spyOn(Bun.stdin, "text").mockRejectedValue(new Error("input failed"))
     spyOn(App, "tui").mockImplementation(async (value) => {
       rendered.push(value)
+      if (input.session) {
+        calls.push({ method: "render", input: undefined })
+        value.args.onNeverAskSettled?.("ses_other")
+        value.args.onNeverAskSettled?.(input.session)
+        value.args.onNeverAskSettled?.(input.session)
+      }
       if (input.tuiFailure) throw stop
     })
     try {
@@ -188,6 +200,9 @@ describe("tui thread", () => {
       const result = await call(undefined, {
         ...(input.external ? { port: 43210 } : {}),
         "no-auth": input.noAuth ?? false,
+        session: input.session,
+        "never-ask": input.neverAsk ?? false,
+        fork: input.fork ?? false,
       }).then(
         () => undefined,
         (error: unknown) => error,
@@ -218,6 +233,17 @@ describe("tui thread", () => {
     expect(result.rendered[0].events).toBeDefined()
     expect(result.rendered[0].headers).toBeUndefined()
   })
+
+  test("never-ask defers the launch claim once, without claiming a fork's parent", async () => {
+    const session = "ses_launch"
+    const normal = await wiring({ session })
+    expect(normal.calls.map((call) => call.method)).toEqual(["server", "claimSession", "render", "shutdown"])
+    const deferred = await wiring({ session, neverAsk: true })
+    expect(deferred.calls.map((call) => call.method)).toEqual(["server", "render", "claimSession", "shutdown"])
+    expect(deferred.calls[2].input).toEqual({ sessionID: session })
+    const fork = await wiring({ session, neverAsk: true, fork: true })
+    expect(fork.calls.map((call) => call.method)).toEqual(["server", "render", "shutdown"])
+  }, 20000)
 
   test("explicit network transport requests credentials and passes only the returned headers to TUI", async () => {
     const result = await wiring({ external: true, noAuth: true })

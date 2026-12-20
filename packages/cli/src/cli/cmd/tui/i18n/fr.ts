@@ -314,6 +314,9 @@ export const dict = {
   "tui.command.never_ask.toast_on":
     "Sans questions ACTIVÉ — je ne te demanderai rien ; je choisirai moi-même la meilleure option jusqu'à ce que tu le désactives (/never-ask). Les demandes d'autorisation nécessitent toujours ton approbation.",
   "tui.command.never_ask.toast_off": "Sans questions DÉSACTIVÉ — je te redemanderai aux points de décision.",
+  "tui.command.never_ask.unknown": "État du mode Sans questions inconnu",
+  "tui.command.never_ask.failed": "Impossible de confirmer le mode Sans questions pour cet espace de travail.",
+  "tui.command.never_ask.pending": "Configuration du mode Sans questions en cours. Ton message reste dans l’éditeur.",
   "tui.command.skip_permissions.title_on": "Ignorer les autorisations : ACTIVÉ (auto-approuver les demandes) — cliquer pour désactiver",
   "tui.command.skip_permissions.title_off": "Ignorer les autorisations : DÉSACTIVÉ — cliquer pour activer (auto-approuver les demandes)",
   "tui.command.skip_permissions.toast_on":

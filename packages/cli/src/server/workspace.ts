@@ -101,6 +101,10 @@ export function WorkspaceRouterMiddleware(upgrade: UpgradeWebSocket): Middleware
     proxyURL.search = url.search
     proxyURL.hash = url.hash
     proxyURL.searchParams.delete("workspace")
+    // The SDK moves the caller's directory header into the query on GET.
+    // Use the remote workspace directory for both preference reads and writes,
+    // just like a forwarded session prompt (whose directory header is stripped).
+    if (url.pathname === "/question/never-ask") proxyURL.searchParams.delete("directory")
 
     log.info("workspace proxy forwarding", {
       workspaceID,
