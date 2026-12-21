@@ -1226,6 +1226,11 @@ export type UserMessage = {
   provenance?: Provenance
 }
 
+export type StepTiming = {
+  ttftMs?: number
+  decodeMs?: number
+}
+
 export type AssistantMessage = {
   id: string
   sessionID: string
@@ -1269,6 +1274,7 @@ export type AssistantMessage = {
       write: number
     }
   }
+  timing?: StepTiming
   structured?: unknown
   actorResult?: {
     finalText?: string
@@ -1502,6 +1508,7 @@ export type StepFinishPart = {
       write: number
     }
   }
+  timing?: StepTiming
 }
 
 export type SnapshotPart = {

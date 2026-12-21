@@ -17,14 +17,14 @@ This record covers both this registry and
 
 - Status: active
 - Canonical owner: fork `main`; inherited unchanged by `dev/compat`
-- Last reviewed: 2026-12-17
-- Upstream: `768055cd64b941c6ee24f792c2bf07d3cdb93f73`
-- Prior reviewed upstream: `0f3c9de4f3ce355ebd19115b317f4a29b45acc39` ([2026-12-15 record](upstream-sync-2026-12-15-0f3c9de4.md))
-- Review completion: C01–C05 cover the standalone desktop SQLite worker, instance admission, database suspension, legacy imports and device-local session state in [upstream #2904](https://github.com/XiaomiMiMo/MiMo-Code/pull/2904). [Synchronization record](upstream-sync-2026-12-17-768055cd.md).
-- Main behavior (runtime/tests): `b77c571cdc25d3691c9dfa431ef4dc5234941266`
-- Inherited compat behavior: `64a5da63915ef4a2037a72af3bc9e77021071e01`
+- Last reviewed: 2026-12-19
+- Upstream: `58f9aa678a1eb78ddefb1da941b1ecd03adf7b95`
+- Prior reviewed upstream: `768055cd64b941c6ee24f792c2bf07d3cdb93f73` ([2026-12-17 record](upstream-sync-2026-12-17-768055cd.md))
+- Review completion: C01-C05 cover scoped test refs, cron isolation, provider stream timing, TUI session speed and UTF-8 checkpoint budgeting. [Synchronization record](upstream-sync-2026-12-19-58f9aa67.md).
+- Main behavior (runtime/tests): `e47c39f3549d7326b53c522d8124897b354d93f8`
+- Inherited compat behavior: `2c4ff86693355f1b442460dc6a85c04bad2bcf2b`
 - Bundled guidance content: `771f8f56993e47a822b7498a002723231a9f4994` (Python, DOCX and PPTX skills).
-- Prior fork `main` tip is `ad1940659b9fba44ed5d277e54b5b023abe75513`. Prior fork `dev/compat` tip is `ffd034f064a7c0eb111e2358bc66ab4fbd78191f`.
+- Prior fork `main` tip is `a513e1a632d9564e69a128700ee88de2811e1257`. Prior fork `dev/compat` tip is `e85f2840f90229b2c1e80bbebe9f604134c778d5`.
 - Complete code-difference audit: [2026-09-15 implementation closure](fork-difference-closure-2026-09-15.md), with fixed Git trees, per-file ownership, completed F01–F11 decisions and retained boundaries.
 - Original audit baseline: [2026-09-15 findings](fork-difference-audit-2026-09-15.md); its 529 file pairs, source snapshots and pre-implementation findings remain historical.
 - History: [fork-registry-history.md](fork-registry-history.md)
