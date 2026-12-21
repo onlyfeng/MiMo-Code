@@ -10,6 +10,7 @@ import {
   Show,
   Switch,
   useContext,
+  untrack,
 } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import path from "path"
@@ -94,6 +95,7 @@ import { Toast, useToast } from "../../ui/toast"
 import { useKV } from "../../context/kv.tsx"
 import * as Editor from "../../util/editor"
 import stripAnsi from "strip-ansi"
+import { withTimeout } from "@/util/timeout"
 import { usePromptRef } from "../../context/prompt"
 import { useExit } from "../../context/exit"
 import { Filesystem } from "@/util"
@@ -288,7 +290,10 @@ export function Session() {
       checked = undefined
       local.neverAsk.verified(undefined)
     })
-    const result = await client.session.get({ sessionID }, { throwOnError: true }).catch(() => undefined)
+    // A hung lookup must not leave an unattended restore waiting forever.
+    const restoring = untrack(local.neverAsk.starting)
+    const lookup = <T,>(request: Promise<T>) => restoring ? withTimeout(request, 15_000) : request
+    const result = await lookup(client.session.get({ sessionID }, { throwOnError: true })).catch(() => undefined)
     if (!active || client !== sdk.client) return
     if (!result?.data || result.data.id !== sessionID) {
       toast.show({
@@ -317,8 +322,7 @@ export function Session() {
       // verified-absent.
       // SessionActorsResponses[200] is generated as `unknown`, so the shape is
       // asserted here exactly as sync.tsx does for the same endpoint.
-      client.session
-        .actors({ sessionID }, { throwOnError: true })
+      lookup(client.session.actors({ sessionID }, { throwOnError: true }))
         .then((res) => res.data as SessionActorInput[] | undefined),
     )
     if (!active || client !== sdk.client) return

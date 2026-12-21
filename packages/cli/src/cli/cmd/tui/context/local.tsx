@@ -9,8 +9,8 @@ import { Global } from "@/global"
 import { iife } from "@/util/iife"
 import { useToast } from "../ui/toast"
 import { useArgs } from "./args"
-import { useRoute } from "./route"
 import { useSDK } from "./sdk"
+import { useRoute } from "./route"
 import { useProject } from "./project"
 import { createNeverAsk } from "./never-ask"
 import { RGBA } from "@opentui/core"
@@ -521,8 +521,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           duration: 4000,
         })
       },
-      failed() {
-        toast.show({ variant: "error", message: t("tui.command.never_ask.failed") })
+      failed(reason) {
+        toast.show({ variant: "error", message: t(`tui.command.never_ask.${reason ?? "failed"}`) })
       },
     })
 

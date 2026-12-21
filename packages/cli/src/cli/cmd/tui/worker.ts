@@ -14,10 +14,8 @@ import { SessionCheckpoint } from "@/session/checkpoint"
 import { ensureProcessMetadata } from "@/util/mimo-process"
 import { serverAuthHeader } from "@/server/auth"
 import { createWorkerListener, type WorkerListenerInput } from "./worker-listener"
-import { Database } from "@/storage"
-import { ExecutionOwnership } from "@/session/execution-ownership"
+import { claimSession, type ClaimInput } from "./session-claim"
 import { Filesystem } from "@/util"
-import { SessionID } from "@/session/schema"
 
 import { ModelsDev } from "@/provider/models"
 import { watchModelsCatalogReload } from "@/provider/models-catalog-reload"
@@ -103,11 +101,11 @@ export const rpc = {
   // A window opened on a session runs it when no other live process does, so
   // input queued for that session starts without waiting for a keystroke. The
   // thread and worker share one directory (the thread chdirs before starting us).
-  async claimSession(input: { sessionID: string }) {
+  async claimSession(input: ClaimInput) {
     const directory = Filesystem.resolve(process.cwd())
-    const owner = Database.use((db) => ExecutionOwnership.claimOpened(db, SessionID.make(input.sessionID), { directory }))
+    const owner = await claimSession(input, directory, () => shutdown != null)
     if (owner.kind === "other") Log.Default.info("session is open in another process", { sessionID: input.sessionID, pid: owner.pid })
-    if (owner.kind === "foreign") Log.Default.info("session belongs to another directory; not claimed", { sessionID: input.sessionID, directory })
+    if (owner.kind === "foreign") Log.Default.info("session launch target or setting could not be confirmed", { sessionID: input.sessionID, directory })
     return owner
   },
   async reload() {

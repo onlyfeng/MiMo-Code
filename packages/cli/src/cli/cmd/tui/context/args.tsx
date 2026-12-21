@@ -1,5 +1,7 @@
 import { createSimpleContext } from "./helper"
 
+export type SessionTarget = { id: string; directory: string; workspaceID?: string }
+
 export interface Args {
   model?: string
   agent?: string
@@ -8,7 +10,7 @@ export interface Args {
   sessionID?: string
   fork?: boolean
   neverAsk?: boolean
-  onNeverAskSettled?: (sessionID: string) => void
+  onNeverAskConfirmed?: (target: SessionTarget, enabled: boolean) => void
 }
 
 export const { use: useArgs, provider: ArgsProvider } = createSimpleContext({

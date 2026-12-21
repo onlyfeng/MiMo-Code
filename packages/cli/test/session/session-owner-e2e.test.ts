@@ -30,7 +30,7 @@ const report = z.object({
 type Report = z.infer<typeof report>
 
 // A real `mimo` process over the shared database file; the test's own database is in memory.
-function peer(mode: "receiver" | "sender", directory: string, target?: string) {
+function peer(mode: "receiver" | "sender" | "contender", directory: string, target?: string) {
   const reports: Report[] = []
   const child = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "../fixture/session-owner-peer.ts"), mode, directory, ...(target ? [target] : [])], {
     env: { ...process.env, MIMOCODE_DB: path.join(directory, "shared.db") },
@@ -57,6 +57,33 @@ function peer(mode: "receiver" | "sender", directory: string, target?: string) {
 }
 
 describe("cross-process session delivery", () => {
+  it.live(
+    "confirmed Never Ask cannot steal a live owner's session and may adopt it after exit",
+    () =>
+      provideTmpdirServer(
+        Effect.fnUntraced(function* ({ dir }) {
+          const receiver = peer("receiver", dir)
+          yield* Effect.addFinalizer(() => receiver.stop)
+          const ready = yield* receiver.next("ready")
+          const live = peer("contender", dir, ready.sessionID)
+          yield* Effect.addFinalizer(() => live.stop)
+          expect((yield* live.next("done")).output).toEqual({
+            stale: { kind: "foreign" },
+            verified: { kind: "other", pid: ready.pid },
+          })
+          yield* receiver.stop
+          const after = peer("contender", dir, ready.sessionID)
+          yield* Effect.addFinalizer(() => after.stop)
+          expect((yield* after.next("done")).output).toEqual({
+            stale: { kind: "foreign" },
+            verified: { kind: "self" },
+          })
+        }),
+        { git: true, config: providerCfg },
+      ),
+    90_000,
+  )
+
   it.live(
     "a message to a session open in another process runs there, never in the sender",
     () =>

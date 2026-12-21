@@ -1,11 +1,12 @@
-import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
 import type { OpencodeClient } from "@mimo-ai/sdk/v2"
-import type { Args } from "./args"
+import type { Args, SessionTarget } from "./args"
 import type { Route } from "./route"
 import { withTimeout } from "@/util/timeout"
 
-type Destination = { id: string; workspaceID?: string; directory: string }
 type Source = { directory?: string; client: Pick<OpencodeClient, "question" | "path"> }
+const timeout = 15_000
+type Startup = "idle" | "pending" | "failed" | "confirmed"
 
 export function createNeverAsk(input: {
   args: Args
@@ -14,13 +15,13 @@ export function createNeverAsk(input: {
   ready: () => boolean
   workspace: () => string | undefined
   changed: (enabled: boolean) => void
-  failed: () => void
+  failed: (reason?: "retry" | "stalled") => void
 }) {
   const [enabled, setEnabled] = createSignal<boolean>()
-  const [session, setSession] = createSignal<Destination & { client: Source["client"] }>()
+  const [session, setSession] = createSignal<SessionTarget & { client: Source["client"] }>()
   const ready = createMemo(input.ready)
   const restoring = !!(input.args.sessionID || input.args.continue || input.args.fork)
-  const [starting, setStarting] = createSignal(!!input.args.neverAsk && !restoring)
+  const [startup, setStartup] = createSignal<Startup>(input.args.neverAsk && !restoring ? "pending" : "idle")
   const pending = new Map<string, Promise<void>>()
   let toggle: (() => Promise<void>) | undefined
 
@@ -36,23 +37,25 @@ export function createNeverAsk(input: {
   let destination = restoring ? undefined : first
   let selected: string | undefined
   let written = false
+  let expires = 0
+  let requested = true
 
-  function finish() {
+  function finish(result: "idle" | "confirmed" = "idle") {
     launch = false
-    setStarting(false)
+    setStartup(result)
   }
 
   createEffect(() => {
     const id = page()
     const directory = input.sdk.directory
     const route = input.route()
-    if (launch && id !== (destination ?? first)) finish()
+    if (id !== (destination ?? first)) finish()
     toggle = undefined
     setEnabled(undefined)
     // A rejected worktree switch restores the old client without navigation.
     // Pause the session launch until that decision, never seed the trial client.
-    if (launch && directory !== origin) {
-      if (route.type === "session") return
+    if (directory !== origin) {
+      if (launch && route.type === "session") return
       finish()
     }
     if (route.type === "plugin" || !ready()) return
@@ -63,15 +66,16 @@ export function createNeverAsk(input: {
     const workspace = verified ? verified.workspaceID : input.workspace()
     const key = JSON.stringify(workspace ? [workspace] : [null, directory])
     const api = client.question
-    if (launch && selected && selected !== key) finish()
+    // Writes use the workspace router. A launch also belongs to the exact
+    // checked directory, even if a workspace keeps its ID while moving.
+    const targetKey = JSON.stringify([id, verified?.directory ?? directory, workspace])
+    if (selected && selected !== targetKey) finish()
     const initial = launch && id === destination
-    if (initial) {
-      selected = key
-      setStarting(true)
-    }
+    if (initial) selected = targetKey
 
     let active = true
     let confirmed: boolean | undefined
+    let retry: Promise<void> | undefined
     onCleanup(() => {
       active = false
       toggle = undefined
@@ -79,74 +83,107 @@ export function createNeverAsk(input: {
 
     // Keep user changes in order, including a return to the same workspace
     // before its previous write finishes. Other workspaces can proceed.
-    function enqueue(action: "read" | "seed" | "toggle") {
-      const next = (pending.get(key) ?? Promise.resolve()).then(async () => {
-        const obsolete = () => !active && action !== "toggle"
+    function enqueue(action: "read" | "seed" | "toggle" | "retry") {
+      // A lost reply may conceal a successful write. Retry the user's last
+      // choice, including an explicit opt-out, without inverting server state.
+      const preparing = initial && launch
+      if (preparing && action === "toggle") requested = !requested
+      const target = preparing ? requested : undefined
+      // Rechecking a request through a replacement SDK must not restart its
+      // timer or let a late write become a successful startup read.
+      if (preparing && action !== "read") expires = performance.now() + timeout
+      if (preparing) setStartup("pending")
+      let expired = false
+      function latest() {
+        return active && (!preparing || (!expired && pending.get(key) === next))
+      }
+      function fail(reason: "retry" | "stalled") {
+        if (!latest()) return
+        expired = preparing && reason === "stalled"
+        setEnabled(undefined)
+        if (preparing) setStartup("failed")
+        if (preparing || action !== "read") input.failed(preparing ? reason : undefined)
+      }
+      const next: Promise<void> = (pending.get(key) ?? Promise.resolve()).then(async () => {
+        const obsolete = () => (!active || expired) && (action === "seed" || action === "read")
         if (obsolete()) return
-        let checked = false
         try {
           // Session lookup alone does not prove ownership. A session without
           // a workspace must belong to this server-resolved directory.
           if (verified && !workspace && verified.directory !== directory) {
-            const path = await withTimeout(client.path.get(), 15000)
+            const path = await withTimeout(client.path.get(), timeout)
             if (!path.data?.directory || path.data.directory !== verified.directory) throw new Error("Foreign session")
             if (obsolete()) return
           }
-          checked = true
-          if (action === "read" || (action === "toggle" && confirmed === undefined)) {
-            const reply = await withTimeout(api.neverAsk({ workspace }), 15000)
-            if (reply.error !== undefined || typeof reply.data !== "boolean") throw new Error("Invalid never-ask state")
+          if (action === "read" || (action === "toggle" && !preparing && confirmed == null)) {
+            const reply = await withTimeout(api.neverAsk({ workspace }), timeout)
+            if (reply.error != null || typeof reply.data !== "boolean") throw new Error("Invalid never-ask state")
             confirmed = reply.data
           }
           if (action !== "read") {
-            const value = action === "seed" || !confirmed
-            if (action === "seed") written = true
-            // Worker RPC cannot cancel a POST. Warn if it stalls but keep the
-            // actual write in the queue so it cannot land after a later opt-out.
-            const timer = setTimeout(() => {
-              if (!active) return
-              setEnabled(undefined)
-              setStarting(false)
-              input.failed()
-            }, 15000)
+            const value = target ?? !confirmed
+            if (preparing) written = true
+            const timer = preparing ? undefined : setTimeout(() => fail("stalled"), timeout)
             const reply = await api.setNeverAsk({ workspace, enabled: value }).finally(() => clearTimeout(timer))
-            if (reply.error !== undefined || reply.data !== value) throw new Error("Unconfirmed never-ask update")
+            if (reply.error != null || reply.data !== value) throw new Error("Unconfirmed never-ask update")
             confirmed = value
           }
-          if (!active) return
-          setEnabled(confirmed)
-          if (action === "toggle" && confirmed !== undefined) input.changed(confirmed)
+          if (preparing && confirmed !== target) throw new Error("Unexpected never-ask state")
         } catch {
           confirmed = undefined
-          if (!active) return
-          setEnabled(undefined)
-          if (initial || action !== "read") input.failed()
-        } finally {
-          if (initial && active && launch && pending.get(key) === next) {
-            finish()
-            if (checked && verified) input.args.onNeverAskSettled?.(verified.id)
+          return fail("retry")
+        }
+        if (!latest()) return
+        if (preparing && performance.now() >= expires) return fail("retry")
+        setEnabled(confirmed)
+        if ((action === "toggle" || action === "retry") && confirmed != null) input.changed(confirmed)
+        if (preparing && launch && latest()) {
+          finish("confirmed")
+          if (verified && confirmed != null) {
+            const { id, directory, workspaceID } = verified
+            input.args.onNeverAskConfirmed?.({ id, directory, workspaceID }, confirmed)
           }
         }
       })
       pending.set(key, next)
-      return next.finally(() => {
-        if (pending.get(key) === next) pending.delete(key)
+      const done = next.finally(() => {
+        if (pending.get(key) !== next) return
+        pending.delete(key)
+        if (active && expired) input.failed("retry")
       })
+      if (!preparing) return done
+      // The worker cannot cancel a POST. Bound the UI wait, including time
+      // behind an earlier write, but keep the real request in the queue.
+      return withTimeout(done, Math.max(0, expires - performance.now())).catch(() => fail("stalled"))
     }
 
-    toggle = () => enqueue("toggle")
+    toggle = () => {
+      if (retry) return retry
+      if (!initial || startup() !== "failed") return enqueue("toggle")
+      if (pending.has(key)) {
+        input.failed("stalled")
+        return Promise.resolve()
+      }
+      retry = enqueue("retry").finally(() => {
+        retry = undefined
+      })
+      return retry
+    }
+    if (initial && untrack(startup) === "failed") return
     void enqueue(initial && !written ? "seed" : "read")
   })
 
   return {
     current: enabled,
-    starting,
+    starting: () => startup() === "pending",
+    failed: () => startup() === "failed",
+    canAutoSubmit: () => !input.args.neverAsk || (startup() === "confirmed" && enabled() != null),
     launch(sessionID: string) {
       if (!launch) return
       destination = sessionID
-      setStarting(true)
+      setStartup("pending")
     },
-    verified(value?: Destination, client?: Source["client"]) {
+    verified(value?: SessionTarget, client?: Source["client"]) {
       setSession(value && client ? { ...value, client } : undefined)
     },
     toggle() {

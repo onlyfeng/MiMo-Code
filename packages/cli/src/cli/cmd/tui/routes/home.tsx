@@ -19,8 +19,6 @@ import { Global } from "@/global"
 import { isPlainTerminal } from "../util/terminal"
 import { useVisualMode } from "../context/visual"
 
-let once = false
-
 export function Home() {
   const sync = useSync()
   const project = useProject()
@@ -52,33 +50,31 @@ export function Home() {
     },
     shell: ["ls -la", "git status", "pwd"],
   }
-  let sent = false
+  let launchPrompt: PromptRef | undefined
 
   const bind = (r: PromptRef | undefined) => {
-    setRef(r)
     promptRef.set(r)
-    if (once || !r) return
-    if (route.prompt) {
-      r.set(route.prompt)
-      once = true
-      return
+    if (r && (route.prompt || args.prompt) && promptRef.takeLaunchPrompt()) {
+      if (route.prompt) r.set(route.prompt)
+      else if (args.prompt) {
+        r.set({ input: args.prompt, parts: [] })
+        launchPrompt = r
+      }
     }
-    if (!args.prompt) return
-    r.set({ input: args.prompt, parts: [] })
-    once = true
+    setRef(r)
   }
 
-  // Wait for sync and model store to be ready before auto-submitting --prompt
+  // Only the original, untouched home draft belongs to this invocation.
+  // Restoring a session may land on home if verification or forking fails.
   createEffect(() => {
     const r = ref()
-    if (sent) return
-    if (!r) return
-    // Never submit a restore's prompt to a new session on a fallback home page.
-    if (args.continue || args.sessionID || args.fork) return
-    if (!sync.ready || !local.model.ready || local.neverAsk.starting()) return
-    if (!args.prompt) return
-    if (r.current.input !== args.prompt) return
-    sent = true
+    if (!launchPrompt || args.continue || args.sessionID || args.fork) return
+    if (!r || r !== launchPrompt || r.current.input !== args.prompt || r.current.parts.length || r.mode === "shell") {
+      launchPrompt = undefined
+      return
+    }
+    if (!sync.ready || !local.model.ready || !local.neverAsk.canAutoSubmit()) return
+    launchPrompt = undefined
     r.submit()
   })
 

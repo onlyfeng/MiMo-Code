@@ -281,6 +281,8 @@ export const dict = {
   "tui.command.never_ask.toast_off": "已关闭跳过提问 — 遇到决策点我会重新向你提问。",
   "tui.command.never_ask.unknown": "跳过提问的状态尚未确认",
   "tui.command.never_ask.failed": "无法确认当前工作区的跳过提问设置。",
+  "tui.command.never_ask.retry": "已暂停自动执行。用 /never-ask 重试上次的设置。",
+  "tui.command.never_ask.stalled": "跳过提问的请求仍未完成。待请求结束后用 /never-ask 重试，或重新打开终端界面。",
   "tui.command.never_ask.pending": "正在设置跳过提问。消息已保留在输入框中。",
   "tui.command.skip_permissions.title_on": "跳过权限确认：已开启（自动放行权限请求） - 点击关闭",
   "tui.command.skip_permissions.title_off": "跳过权限确认：已关闭 - 点击开启（自动放行权限请求）",

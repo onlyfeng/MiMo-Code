@@ -593,7 +593,7 @@ export function App(props: { onSnapshot?: () => Promise<string[]> }) {
       },
     },
     {
-      title: local.neverAsk.current() === undefined
+      title: local.neverAsk.current() == null
         ? t("tui.command.never_ask.unknown")
         : local.neverAsk.current()
           ? t("tui.command.never_ask.title_on")

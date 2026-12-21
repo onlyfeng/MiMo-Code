@@ -140,6 +140,7 @@ describe("tui thread", () => {
       tuiFailure?: boolean
       session?: string
       neverAsk?: boolean
+      unconfirmed?: boolean
       fork?: boolean
     } = {},
   ) {
@@ -189,9 +190,12 @@ describe("tui thread", () => {
       rendered.push(value)
       if (input.session) {
         calls.push({ method: "render", input: undefined })
-        value.args.onNeverAskSettled?.("ses_other")
-        value.args.onNeverAskSettled?.(input.session)
-        value.args.onNeverAskSettled?.(input.session)
+        const target = { id: input.session, directory: "/tmp/example", workspaceID: "wrk_test" }
+        value.args.onNeverAskConfirmed?.({ ...target, id: "ses_other" }, true)
+        if (!input.unconfirmed) {
+          value.args.onNeverAskConfirmed?.(target, false)
+          value.args.onNeverAskConfirmed?.(target, true)
+        }
       }
       if (input.tuiFailure) throw stop
     })
@@ -240,7 +244,14 @@ describe("tui thread", () => {
     expect(normal.calls.map((call) => call.method)).toEqual(["server", "claimSession", "render", "shutdown"])
     const deferred = await wiring({ session, neverAsk: true })
     expect(deferred.calls.map((call) => call.method)).toEqual(["server", "render", "claimSession", "shutdown"])
-    expect(deferred.calls[2].input).toEqual({ sessionID: session })
+    expect(deferred.calls[2].input).toEqual({
+      sessionID: session,
+      confirmed: { directory: "/tmp/example", workspaceID: "wrk_test", enabled: false },
+    })
+    const failed = await wiring({ session, neverAsk: true, unconfirmed: true })
+    expect(failed.calls.map((call) => call.method)).toEqual(["server", "render", "shutdown"])
+    failed.rendered[0].args.onNeverAskConfirmed?.({ id: session, directory: "/tmp/example" }, true)
+    expect(failed.calls.some((call) => call.method === "claimSession")).toBe(false)
     const fork = await wiring({ session, neverAsk: true, fork: true })
     expect(fork.calls.map((call) => call.method)).toEqual(["server", "render", "shutdown"])
   }, 20000)

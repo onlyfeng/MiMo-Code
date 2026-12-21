@@ -275,6 +275,8 @@ export const dict: Record<string, string> = {
   "tui.command.never_ask.toast_off": "Never-ask OFF — I'll ask you at decision points again.",
   "tui.command.never_ask.unknown": "Never-ask status unknown",
   "tui.command.never_ask.failed": "Could not confirm never-ask for this workspace.",
+  "tui.command.never_ask.retry": "Startup paused. Use /never-ask to retry your last setting.",
+  "tui.command.never_ask.stalled": "A never-ask request is still pending. Retry with /never-ask after it finishes or reopen the TUI.",
   "tui.command.never_ask.pending": "Setting up never-ask. Your message is still in the editor.",
   "tui.command.skip_permissions.title_on": "Skip-permissions: ON (auto-allow permission asks) — click to turn off",
   "tui.command.skip_permissions.title_off": "Skip-permissions: OFF — click to turn on (auto-allow permission asks)",

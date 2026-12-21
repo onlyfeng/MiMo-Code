@@ -1222,7 +1222,13 @@ coordination database defers adoption until a later attempt.
   - A TUI started with `-s <id>` without `--fork` claims that session through
     the worker `claimSession` RPC (`ExecutionOwnership.claimOpened`), so queued
     input starts without a keystroke, but only when the window's directory and
-    workspace own the session; a session from another project is not claimed.
+    workspace own the session. With --never-ask, FC-058 first confirms the
+    requested value, including explicit off. The thread sends a single claim
+    for the original explicit session. The worker checks the actual service
+    setting and local workspace target against its trusted directory, then
+    rechecks the session and workspace rows in the claim transaction. Rejected
+    restores, pending writes, stale targets and forks cannot claim the parent.
+    See the TUI thread and session-claim tests.
   - `sweepAbandonedZombies` skips actors whose instance is alive; the registry
     layer takes the liveness lock before it writes rows naming the process.
   - Write contention: with several processes on one WAL database, a deferred

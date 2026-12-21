@@ -74,6 +74,7 @@ export type PromptRef = {
   focused: boolean
   current: PromptInfo
   readonly persistent?: boolean
+  readonly mode?: PromptInfo["mode"]
   set(prompt: PromptInfo): void
   reset(): void
   blur(): void
@@ -997,6 +998,9 @@ export function Prompt(props: PromptProps) {
     get current() {
       return store.prompt
     },
+    get mode() {
+      return store.mode
+    },
     focus() {
       input.focus()
     },
@@ -1227,6 +1231,12 @@ export function Prompt(props: PromptProps) {
     const trimmed = store.prompt.input.trim()
     if (trimmed === "exit" || trimmed === "quit" || trimmed === ":q") {
       void exit()
+      return true
+    }
+    // A pasted retry bypasses autocomplete. Handle it before session creation.
+    if (store.mode !== "shell" && trimmed === "/never-ask" && local.neverAsk.failed()) {
+      command.trigger("question.never_ask.toggle")
+      ref.reset()
       return true
     }
     if (local.neverAsk.starting()) {
@@ -1938,6 +1948,9 @@ export function Prompt(props: PromptProps) {
                   <text flexShrink={0}>
                     <span style={{ fg: theme.error, bold: true }}>«never-ask»</span>
                   </text>
+                </Show>
+                <Show when={local.neverAsk.failed()}>
+                  <text flexShrink={0} fg={theme.error}>«↻ /never-ask»</text>
                 </Show>
               </box>
               <box flexDirection="row" gap={1} alignItems="center" flexShrink={0}>

@@ -21,7 +21,7 @@ export const { use: useSDK, provider: SDKProvider } = createSimpleContext({
     const abort = new AbortController()
     let sse: AbortController | undefined
 
-    const [directory, setDirectory] = createSignal(props.directory)
+    const [directory, setDirectory] = createSignal(props.directory, { equals: false })
 
     const authenticatedFetch: typeof fetch = Object.assign(
       (input: RequestInfo | URL, init?: RequestInit) => {
