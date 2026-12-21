@@ -1,3 +1,5 @@
+import fs from "node:fs"
+import { AttachmentBlob } from "./attachment-blob"
 import type { ModelMessage } from "ai"
 import { imageDimensions } from "@/provider/image"
 import { sniffAttachmentMime } from "@/util/media"
@@ -10,6 +12,23 @@ const JPEG_HEADER_BYTES = 128 * 1024
 function imageHeader(data: unknown, limit: number): Buffer | undefined {
   if (data instanceof URL) data = data.href
   if (typeof data === "string") {
+    const sha = AttachmentBlob.referenceOf(data)
+    if (sha) {
+      // Stored tool results participate in preflight before model hydration.
+      // Read only the header needed for dimensions, never the whole image.
+      try {
+        const fd = fs.openSync(AttachmentBlob.blobPath(sha), "r")
+        try {
+          const bytes = Buffer.alloc(limit)
+          const size = fs.readSync(fd, bytes, 0, limit, 0)
+          return bytes.subarray(0, size)
+        } finally {
+          fs.closeSync(fd)
+        }
+      } catch {
+        return
+      }
+    }
     // Slice before decoding. A JPEG frame may follow EXIF segments, while the
     // other supported formats store dimensions in the first 30 bytes.
     let start = 0

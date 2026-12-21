@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { crc32 } from "node:zlib"
 import { PNG } from "pngjs"
+import { AttachmentBlob } from "../../src/session/attachment-blob"
 import {
   classifyRequestOverflow,
   contextWindow,
@@ -730,13 +731,21 @@ describe("request preflight image estimates", () => {
       },
     }
     // Production passes stored message parts, including tool attachments, then rendered turn context.
-    for (const part of [read, attachment]) {
+    for (const part of [read, AttachmentBlob.externalizePart(read), attachment]) {
       const result = classifyRequestOverflow({ ...input, measured: { inputTokens: 44_000, added: [[[part]], []] } })
       expect(result.type).toBe("ok")
       if (result.type !== "ok") return
       expect(result.measured?.measuredTokens).toBeGreaterThan(46_600)
       expect(result.measured?.measuredTokens).toBeLessThan(47_000)
     }
+  })
+
+  test("stored images use the same bounded header estimate as inline bytes", () => {
+    const jpeg = Buffer.from("ffd8ffe00002ffc00008080001000101", "hex")
+    const stored = AttachmentBlob.put(jpeg)
+    const cost = (url: string) => estimateRequestTokens({ messages: [file(url, "image/jpeg")] })
+    expect(cost(stored)).toBe(cost(jpeg.toString("base64")))
+    expect(cost(`mimo-blob://${"0".repeat(64)}`)).toBe(8_231)
   })
 
   test("uses the fixed image allowance for an unreadable header of any file size", () => {
