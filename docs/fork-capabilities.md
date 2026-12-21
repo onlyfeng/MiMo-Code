@@ -2014,7 +2014,13 @@ own source list remains the complete watch surface.
   settle as an assistant API error. The exact HTTP 429 limitation response
   with `quota exhausted` remains terminal. Explicit account limits in either
   `error.code` or `error.type` also end retries across HTTP, stream and restored
-  errors, with host decisions taking precedence. A provider's `resets_at`
+  errors, with host decisions taking precedence. Responses `response.failed`
+  frames preserve the primary nested error both before and after output.
+  The adapter may recover an exact message from the immediately preceding
+  raw error frame. Other events and echoed input supply no error fields.
+  A quota signal wins over competing transient and context hints. Explicit
+  context limits reach the compaction path. See `provider/error.test.ts`
+  and `session/llm.test.ts`. A provider's `resets_at`
   timestamp is displayed without scheduling a retry. Ordinary 429
   keeps the bounded request budget and the persistent live-step rate-limit
   budget. `InvalidOutputError` is retryable unknown: `SessionRetry.policy` owns a

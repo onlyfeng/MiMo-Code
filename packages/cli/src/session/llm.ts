@@ -857,7 +857,7 @@ const live: Layer.Layer<
                 })
                 const reader = result.stream.getReader()
                 let cancelled = false
-                let pendingRaw: { frame: object; message: string } | undefined
+                let pendingRaw: ReturnType<typeof ProviderError.rawStreamError>
                 const stream: typeof result.stream = new ReadableStream({
                   async pull(controller) {
                     try {
@@ -872,10 +872,7 @@ const live: Layer.Layer<
                         }
                         if (next.value.type === "raw") {
                           const value = next.value.rawValue
-                          pendingRaw = value !== null && typeof value === "object" && !Array.isArray(value) &&
-                            "error" in value && value.error !== null && typeof value.error === "object" &&
-                            "message" in value.error && typeof value.error.message === "string"
-                            ? { frame: value, message: value.error.message } : undefined
+                          pendingRaw = ProviderError.rawStreamError(value)
                           if (!forwardRaw) continue
                           controller.enqueue(next.value)
                           return
@@ -885,7 +882,7 @@ const live: Layer.Layer<
                         if (next.value.type === "error") {
                           // Some adapters emit only the message after an adjacent raw error frame.
                           const error = typeof next.value.error === "string" && raw?.message === next.value.error
-                            ? bindHostError({ ...raw.frame, type: "error", message: next.value.error }, { providerID: input.model.providerID }, { responseBody: JSON.stringify(raw.frame) })
+                            ? bindHostError({ ...raw.frame, type: raw.frame.type ?? "error", message: next.value.error }, { providerID: input.model.providerID }, { responseBody: JSON.stringify(raw.frame) })
                             : bindHostError(next.value.error, { providerID: input.model.providerID })
                           controller.enqueue({ ...next.value, error })
                           return

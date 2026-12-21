@@ -328,15 +328,36 @@ const QUOTA_MESSAGES = new Map([
   ["organization_usage_limit_exceeded", "Organization usage limit exceeded."],
 ])
 
+// Only a failed Responses event owns a nested error. Other event payloads
+// can contain echoed input with arbitrary error-shaped data.
+export function errorFields(body: Record<string, unknown> | undefined) {
+  const response = body?.type === "response.failed" && isRecord(body.response) ? body.response : undefined
+  const detail = body?.type === "response.failed" ? response?.error : body?.error
+  return { response, error: isRecord(detail) ? detail : undefined }
+}
+
+export function rawStreamError(value: unknown) {
+  if (!isRecord(value) || (value.type != null && value.type !== "error" && value.type !== "response.failed")) return
+  const { error } = errorFields(value)
+  if (typeof error?.message !== "string" || !error.message) return
+  return { frame: value, message: error.message }
+}
+
+function contextExceeded(error?: Record<string, unknown>) {
+  return [error?.code, error?.type].some((value) =>
+    value === "context_length_exceeded" || value === "context_window_exceeded",
+  )
+}
+
 // Providers can put an account limit in either field, alongside a generic 429.
 export function quotaMessage(body: unknown) {
   if (!isRecord(body)) return
-  const error = isRecord(body.error) ? body.error : body
-  for (const value of [error.code, error.type, body.code, body.type]) {
+  const { response, error = body } = errorFields(body)
+  for (const value of [error.code, error.type, response?.code, response?.type, body.code, body.type]) {
     const fallback = typeof value === "string" && QUOTA_MESSAGES.get(value)
     if (!fallback) continue
     const message = (typeof error.message === "string" && error.message.trim()) || fallback
-    const seconds = error.resets_at ?? body.resets_at
+    const seconds = error.resets_at ?? response?.resets_at ?? body.resets_at
     if (typeof seconds !== "number" || seconds <= 0) return message
     const reset = new Date(seconds * 1000)
     return Number.isFinite(reset.getTime()) ? `${message} Resets at ${reset.toISOString()}.` : message
@@ -358,38 +379,37 @@ export type ParsedStreamError =
 
 export function parseStreamError(input: unknown): ParsedStreamError | undefined {
   const raw = json(input)
-  const body = raw?.type === "error" ? raw : json(raw?.data)
-  if (!body) return
-
+  if (typeof raw?.type === "string" && raw.type.startsWith("response.") && raw.type !== "response.failed") return
+  const direct = raw?.type === "error" ? isRecord(raw.error) : raw?.type === "response.failed" && isRecord(raw.response)
+  const body = direct ? raw : json(raw?.data)
+  if (!isRecord(body) || (body.type !== "error" && body.type !== "response.failed")) return
+  const { error } = errorFields(body)
+  if (!error) return
   const responseBody = JSON.stringify(body)
-  if (body.type !== "error") return
+  const quota = quotaMessage(body)
+  if (quota) return { type: "api_error", message: quota, isRetryable: false, responseBody }
 
-  if ([body.error?.code, body.error?.type].some((value) =>
-    value === "context_length_exceeded" || value === "context_window_exceeded",
-  )) return {
+  if (contextExceeded(error)) return {
     type: "context_overflow",
     message: "Input exceeds context window of this model",
     responseBody,
   }
 
-  const quota = quotaMessage(body)
-  if (quota) return { type: "api_error", message: quota, isRetryable: false, responseBody }
-
-  switch (body?.error?.code || body?.error?.type) {
+  switch (error.code || error.type) {
     case "overloaded_error":
     case "server_is_overloaded":
     case "server_error":
     case "stream_read_error":
       return {
         type: "api_error",
-        message: typeof body?.error?.message === "string" ? body.error.message : "OpenAI server error",
+        message: typeof error.message === "string" ? error.message : "OpenAI server error",
         isRetryable: true,
         responseBody,
       }
     case "invalid_prompt":
       return {
         type: "api_error",
-        message: typeof body?.error?.message === "string" ? body?.error?.message : "Invalid prompt.",
+        message: typeof error.message === "string" ? error.message : "Invalid prompt.",
         isRetryable: false,
         responseBody,
       }
@@ -415,15 +435,14 @@ export type ParsedAPICallError =
 export function parseAPICallError(input: { providerID: ProviderID; error: APICallError; allow404Retry?: boolean }): ParsedAPICallError {
   const m = message(input.providerID, input.error)
   const body = json(input.error.responseBody)
-  if (
-    isOverflow(m) ||
-    (typeof body?.error?.message === "string" && isOverflow(body.error.message)) ||
+  const { error } = errorFields(body)
+  const quota = quotaMessage(body)
+  if (!quota && (
     input.error.statusCode === 413 ||
-    body?.error?.code === "context_length_exceeded" ||
-    body?.error?.code === "context_window_exceeded" ||
-    body?.error?.type === "context_length_exceeded" ||
-    body?.error?.type === "context_window_exceeded"
-  ) {
+    contextExceeded(error) ||
+    (typeof error?.message === "string" && isOverflow(error.message)) ||
+    (body?.type !== "response.failed" && isOverflow(m))
+  )) {
     return {
       type: "context_overflow",
       message: m,
@@ -431,7 +450,6 @@ export function parseAPICallError(input: { providerID: ProviderID; error: APICal
     }
   }
 
-  const quota = quotaMessage(body)
   const metadata = {
     providerID: input.providerID,
     allow404Retry: input.allow404Retry ? "true" : "false",
