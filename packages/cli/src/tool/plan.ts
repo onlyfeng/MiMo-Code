@@ -121,9 +121,11 @@ export const PlanExitTool = Tool.define(
                 text: `The plan at ${plan} has been approved, you can now edit files. Execute the plan`,
                 synthetic: true,
               } satisfies MessageV2.TextPart],
-            }).pipe(Effect.catch((error) =>
-              ToolSettlement.record(ctx.callID, Effect.fail(error.data.message)).pipe(Effect.andThen(Effect.interrupt)),
-            ))
+            }).pipe(
+              Effect.tapError((error) => ToolSettlement.record(ctx.callID, Effect.fail(error.data.message))),
+              // The exec bridge exposes Error.message. Keep the structured storage failure as its cause.
+              Effect.mapError((error) => new Error(error.data.message, { cause: error })),
+            )
             if (committed && ctx.planExitCommitted) yield* ctx.planExitCommitted(msg.id)
             if (committed && !ctx.planExitCommitted && ctx.callID) {
               yield* ctx.metadata({ metadata: {

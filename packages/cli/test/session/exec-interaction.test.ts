@@ -9,6 +9,7 @@ import { ActorRegistry } from "../../src/actor/registry"
 import { Bus } from "../../src/bus"
 import { Question } from "../../src/question"
 import { Session } from "../../src/session"
+import { Database, sql } from "../../src/storage"
 import { SessionPrompt } from "../../src/session/prompt"
 import { ProviderID, ModelID } from "../../src/provider/schema"
 import type { Config } from "../../src/config"
@@ -111,6 +112,49 @@ finally { await files.writeText(${JSON.stringify(marker)}, "finally"); }`,
     30000,
   )
 }
+
+it.live("nested plan approval reports a failed write without entering build", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const question = yield* Question.Service
+    const { id: sessionID } = yield* sessions.create({ title: "Failed plan approval" })
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const seen: Question.Request[] = []
+    const off = yield* (yield* Bus.Service).subscribeCallback(Question.Event.Asked, ({ properties }) => {
+      seen.push(properties)
+      return Effect.runPromise(question.reply({ requestID: properties.id, answers: [["Yes"]] }))
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(off))
+    yield* llm.tool("exec", { code: "return await tools.plan_exit({})" })
+    yield* llm.text("Plan is still active")
+    yield* Effect.acquireUseRelease(
+      Effect.sync(() => Database.use((db) => db.run(sql`CREATE TEMP TRIGGER reject_build_hook BEFORE INSERT ON part
+        WHEN json_extract(NEW.data, '$.synthetic') = 1 AND json_extract(NEW.data, '$.text') LIKE '%has been approved%'
+        BEGIN SELECT RAISE(ABORT, 'write unavailable'); END`))),
+      () => prompt.prompt({
+        sessionID, agent: "plan", model, harness: "codex",
+        parts: [{ type: "text", text: "Ask to approve the plan" }],
+      }).pipe(Effect.timeout("20 seconds")),
+      () => Effect.sync(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_build_hook`))),
+    )
+    expect(seen.map((request) => request.questions[0].key)).toEqual(["plan_exit"])
+    expect(yield* question.list()).toEqual([])
+    const messages = yield* sessions.messages({ sessionID })
+    expect(messages.flatMap(({ info }) => info.role === "user" ? [info.agent] : [])).toEqual(["plan"])
+    const execution = messages.flatMap((message) => message.parts).find((part) => part.type === "tool" && part.tool === "exec")
+    // Exec completes with the nested tool's terminal state in its metadata.
+    expect(execution?.type === "tool" && execution.state.status).toBe("completed")
+    if (execution?.type === "tool" && execution.state.status === "completed") {
+      expect(execution.state.metadata.plan_exit).toBeUndefined()
+      expect(execution.state.metadata.sub_parts).toMatchObject([{
+        tool: "plan_exit",
+        state: { status: "error", error: expect.stringContaining("Could not save the continuation") },
+      }])
+      expect(execution.state.output).toContain("Could not save the continuation")
+    }
+    expect(yield* llm.misses).toEqual([])
+  }), { git: true, config }), 30000)
 
 for (const mode of ["background", "system", "peer", "unknown"] as const) {
   it.live(

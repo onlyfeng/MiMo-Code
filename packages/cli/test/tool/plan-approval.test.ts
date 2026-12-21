@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { Effect, Fiber, Layer } from "effect"
+import { Cause, Effect, Exit, Fiber, Layer } from "effect"
 import { AppLayer } from "../../src/effect/app-runtime"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { Question } from "../../src/question"
@@ -8,6 +8,8 @@ import { Session } from "../../src/session"
 import * as Clock from "../../src/session/astra-clock"
 import { MessageV2 } from "../../src/session/message-v2"
 import { MessageID } from "../../src/session/schema"
+import { Database, sql } from "../../src/storage"
+import * as ToolSettlement from "../../src/tool/settlement"
 import { PlanExitTool } from "../../src/tool/plan"
 import type * as Tool from "../../src/tool/tool"
 import { provideTmpdirInstance } from "../fixture/fixture"
@@ -88,6 +90,33 @@ it.live("plan exit hands the original Persistent deadline to the approved build 
     expect((yield* Fiber.join(fiber)).metadata.switched).toBe(true)
     expect(yield* savedBudget(f.session.id)).toMatchObject({ user_id: f.receipts[0], expires_at: budget.expiresAt })
   })), 10000)
+
+it.live("plan exit reports a rolled-back continuation without switching to build", () =>
+  provideTmpdirInstance((dir) => Effect.gen(function* () {
+    const f = yield* setup(dir)
+    const record: { callID: string; result?: Effect.Effect<unknown, unknown> } = { callID: f.context.callID! }
+    const outcome = yield* Effect.acquireUseRelease(
+      Effect.sync(() => Database.use((db) => db.run(sql`CREATE TEMP TRIGGER reject_approval BEFORE INSERT ON part
+        WHEN json_extract(NEW.data, '$.synthetic') = 1 BEGIN SELECT RAISE(ABORT, 'write unavailable'); END`))),
+      () => Effect.gen(function* () {
+        const fiber = yield* f.tool.execute({}, f.context).pipe(
+          Effect.provideService(ToolSettlement.ResultRef, record),
+          Effect.forkScoped,
+        )
+        const item = yield* pending(f.question)
+        yield* f.question.reply({ requestID: item.id, answers: [["Yes"]] })
+        return yield* Fiber.await(fiber)
+      }),
+      () => Effect.sync(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_approval`))),
+    )
+    expect(Exit.isFailure(outcome)).toBe(true)
+    if (Exit.isFailure(outcome)) expect(Cause.hasInterruptsOnly(outcome.cause)).toBe(false)
+    expect(f.receipts).toEqual([])
+    const messages = yield* f.sessions.messages({ sessionID: f.session.id })
+    expect(messages.filter((entry) => entry.info.role === "user").map((entry) => entry.info.id)).toEqual([f.user.id])
+    expect(record.result).toBeDefined()
+    expect(yield* Effect.flip(record.result!)).toContain("Could not save the continuation")
+  })), 20000)
 
 it.live("plan exit cannot replace a newer user turn while approval is pending", () =>
   provideTmpdirInstance((dir) => Effect.gen(function* () {

@@ -653,6 +653,14 @@ export const layer: Layer.Layer<
         })
       }
 
+      const saveFailed = Effect.fnUntraced(function* (error: InstanceType<typeof MessageV2.ModelError>) {
+        processor.message.error = error.toObject()
+        processor.message.finish = "error"
+        yield* session.updateMessage(processor.message)
+        yield* bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: processor.message.error })
+        return false
+      })
+
       const rollback = Effect.fn("SessionCompaction.rollback")(function* (message: string) {
         if (!processor.message.error) {
           processor.message.error = new MessageV2.InvalidOutputError({ message }).toObject()
@@ -845,7 +853,7 @@ export const layer: Layer.Layer<
               })
             : 0,
         })
-        yield* session.updatePart({
+        const saved = yield* session.updatePart({
           ...compactionPart,
           projection: {
             version: 1,
@@ -857,7 +865,13 @@ export const layer: Layer.Layer<
             tail_end_id: arrived.at(-1)?.info.id,
             compacted_tool_calls: compactedToolCalls(tail),
           },
-        })
+        }).pipe(
+          Effect.as(true),
+          Effect.catchDefect((cause) => saveFailed(new MessageV2.ModelError({
+            message: "Could not save the compaction summary. Check local storage before retrying.",
+          }, { cause }))),
+        )
+        if (!saved) return yield* rollback("Could not save the compaction summary")
         progress.projected = true
       }
 
@@ -917,13 +931,6 @@ export const layer: Layer.Layer<
 
       const arrival = outcome === "continue" && input.auto ? yield* arrivedRequests() : undefined
       if (arrival && !arrival.driving) {
-        const continuationFailed = Effect.fnUntraced(function* (error: InstanceType<typeof MessageV2.ModelError>) {
-          processor.message.error = error.toObject()
-          processor.message.finish = "error"
-          yield* session.updateMessage(processor.message)
-          yield* bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: processor.message.error })
-          return false
-        })
         const info = yield* provider.getProvider(userMessage.model.providerID)
         if (
           (yield* plugin.trigger(
@@ -989,7 +996,7 @@ export const layer: Layer.Layer<
                 },
               } satisfies MessageV2.TextPart,
             ],
-          }).pipe(Effect.catch(continuationFailed))
+          }).pipe(Effect.catch(saveFailed))
           if (created) {
             input.onUserCommitted?.(continueMsg)
             // Close the check/insert race after any in-flight admission settles.
@@ -997,7 +1004,7 @@ export const layer: Layer.Layer<
             if ((yield* arrivedRequests()).driving) {
               if (persistent) {
                 yield* Session.discardContinuation(input.sessionID, continueMsg.id, requestUser.info.id).pipe(
-                  Effect.catch(continuationFailed),
+                  Effect.catch(saveFailed),
                 )
               } else yield* session.removeMessage({ sessionID: input.sessionID, messageID: continueMsg.id })
             }
