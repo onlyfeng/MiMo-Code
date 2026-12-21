@@ -1989,6 +1989,10 @@ own source list remains the complete watch surface.
   silent-retry limit of three remain enforced.
 - Status: active
 - Canonical owner: fork `main` session run loop
+- Judge input: the candidate renderer preserves ordinary JSON and shared
+  non-cyclic objects, handles BigInt and cycles, and replaces a throwing input
+  without losing the candidate. See `session/max-mode.test.ts` and
+  `util/safe-stringify.test.ts`. Size limits remain a downstream policy.
 - Observable contract: MaxMode orchestration may run before the configured
   final step, but the final step uses the ordinary processor so
   `toolChoice: "none"` forces a text-only response and terminates the loop.

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { toSchemaOnlyTools, parseJudgeIndex } from "../../src/session/max-mode"
+import { toSchemaOnlyTools, parseJudgeIndex, renderCandidate } from "../../src/session/max-mode"
 
 describe("max-mode toSchemaOnlyTools", () => {
   test("strips execute closures but keeps schema fields", () => {
@@ -50,5 +50,36 @@ describe("max-mode parseJudgeIndex", () => {
 
   test("accepts last valid index", () => {
     expect(parseJudgeIndex("4", 5)).toBe(4)
+  })
+})
+
+describe("judge tool inputs", () => {
+  const render = (input: Record<string, unknown>) => renderCandidate({
+    index: 0,
+    reasoning: "",
+    text: "normal candidate",
+    toolCalls: [{ toolName: "read", toolCallId: "call-1", input }],
+    finishReason: "tool-calls",
+  }, 0)
+
+  test("renders cyclic inputs without dropping the candidate", () => {
+    const input: Record<string, unknown> = { ok: true }
+    input.self = input
+    expect(render(input)).toContain('read({"ok":true,"self":"[circular]"})')
+  })
+
+  test("preserves big integers as decimal strings", () => {
+    expect(render({ n: 9007199254740993n })).toContain('read({"n":"9007199254740993"})')
+  })
+
+  test("preserves the rest of the candidate when a getter throws", () => {
+    const output = render({ get value() { throw new Error("getter") } })
+    expect(output).toContain("read([unserializable tool input])")
+    expect(output).toContain("normal candidate")
+  })
+
+  test("legitimate repeated objects are serialized in both positions", () => {
+    const value = { label: "test" }
+    expect(render({ first: value, second: value })).toContain('read({"first":{"label":"test"},"second":{"label":"test"}})')
   })
 })

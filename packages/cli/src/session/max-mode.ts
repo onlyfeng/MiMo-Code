@@ -12,6 +12,7 @@ import * as SessionRetry from "./retry"
 import { createTextNgramMonitor, isTextNgramRepeat, textNgramRepeat } from "./prompt/text-ngram-detection"
 import type { Permission } from "@/permission"
 import { Log } from "@/util"
+import { safeStringifyNoThrow } from "@/util/safe-stringify"
 
 const log = Log.create({ service: "session.max-mode" })
 
@@ -237,11 +238,11 @@ export const runCandidate = (input: MaxStepInput, index: number): Effect.Effect<
 }
 
 /** Render a candidate compactly for the judge. `label` is its judge-facing index. */
-function renderCandidate(c: Candidate, label: number): string {
+export function renderCandidate(c: Candidate, label: number): string {
   const tools =
     c.toolCalls.length === 0
       ? "(no tool calls — final answer / text only)"
-      : c.toolCalls.map((t) => `  - ${t.toolName}(${JSON.stringify(t.input)})`).join("\n")
+      : c.toolCalls.map((t) => `  - ${t.toolName}(${safeStringifyNoThrow(t.input, "[unserializable tool input]")})`).join("\n")
   const reasoning = c.reasoning.trim() ? c.reasoning.trim() : "(no reasoning emitted)"
   const text = c.text.trim() ? c.text.trim() : "(no text emitted)"
   return [
