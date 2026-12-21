@@ -4,6 +4,10 @@ import { Deferred, Effect, Layer, Context, Stream } from "effect"
 import * as HttpServer from "effect/unstable/http/HttpServer"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 
+// A wildcard listener can share its port with a more specific IPv4 listener
+// on macOS. Bind the exact address that the client will use.
+const host = "127.0.0.1"
+
 export type Usage = { input: number; output: number }
 
 type Line = Record<string, unknown>
@@ -725,7 +729,7 @@ export class TestLLMServer extends Context.Service<TestLLMServer, TestLLMServer.
       return TestLLMServer.of({
         url:
           server.address._tag === "TcpAddress"
-            ? `http://127.0.0.1:${server.address.port}/v1`
+            ? `http://${host}:${server.address.port}/v1`
             : `unix://${server.address.path}/v1`,
         push: Effect.fn("TestLLMServer.push")(function* (...input: (Item | Reply)[]) {
           queue(...input)
@@ -796,5 +800,5 @@ export class TestLLMServer extends Context.Service<TestLLMServer, TestLLMServer.
         misses: Effect.sync(() => [...misses]),
       })
     }),
-  ).pipe(Layer.provide(HttpRouter.layer), Layer.provide(NodeHttpServer.layer(() => Http.createServer(), { port: 0 })))
+  ).pipe(Layer.provide(HttpRouter.layer), Layer.provide(NodeHttpServer.layer(() => Http.createServer(), { host, port: 0 })))
 }
