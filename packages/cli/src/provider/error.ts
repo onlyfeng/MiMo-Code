@@ -396,6 +396,7 @@ export function parseStreamError(input: unknown): ParsedStreamError | undefined 
   }
 
   switch (error.code || error.type) {
+    case "gateway_concurrency_limit":
     case "overloaded_error":
     case "server_is_overloaded":
     case "server_error":

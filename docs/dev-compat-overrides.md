@@ -35,10 +35,26 @@ The dated notes that entries still carried through 2026-11-26 (155 notes) and th
 | DC-WEBSEARCH-001 | `websearch` config, `LLM.stream` tool injection/retry/replay, preflight `LLM.wireTools`, Anthropic tool-call reorder, websearch tool chain, registry exposure | Compat-only extension; main has no native search and no `websearch` config | Preserve opt-in native search, search-specific in-turn fallback, text replay downgrade, and the fallback chain order |
 | DC-WEBFETCH-001 | `webfetch` config, WebFetch route chain, destination classification, hosted fetch models | Compat-only extension; main has no hosted fetch and no `webfetch` config | Preserve direct-first default, private targets direct-only, result-block proof, digest labelling and chained failure reasons |
 | DC-SESSION-001 | `ExecutionOwnership`, `SessionRunState` entries, `preparePrompt`, inbox `maybeKick`/wake poller/`reconcileOnBoot`, `actor send`, `sweepAbandonedZombies`, TUI `claimSession` | Compat-only extension; main assumes one process per database | Keep one live driver per session; never adopt across sessions; gate any new lane start, run entry or boot-time recovery of other processes' state |
+| DC-PROVIDER-003 | Third-party gateway concurrency limits in Responses streams | Compatibility policy over FC-013 | Keep quota, host decisions, transport budgets and hard terminal errors distinct |
 | DC-BUILD-001 | Local version in the CLI, user agent and persisted session | Compat extends FC-052's embedded build time | Keep the same timestamp for the lifetime of a local binary |
 | DC-RESOURCE-001 | `ripgrep` config, Grep and Glob search scope, rg arguments and run timeout in `ripgrep.ts`, TUI `fps` and `rendererConfig` | Compat-only opt-in limits; unset keeps the inherited behavior | Preserve unset-means-inherited; retire for an equivalent upstream setting |
 
 Retired identifier: DC-PROVIDER-001 moved to shared FC-053 on 2026-11-07 and is not reused; its last compat entry is kept verbatim in [the compat history](dev-compat-registry-history.md#2026-11-07-inherit-fc-053-and-the-fc-008-ci-alignment).
+
+## DC-PROVIDER-003 — gateway concurrency limits
+
+- Status: active
+- Canonical owner: `dev/compat`. Shared FC-013 unwraps Responses errors.
+- Contract: an exact `gateway_concurrency_limit` code uses the existing
+  rate-limit budget for that phase. A leading code in text is eligible only
+  in the absence of a conflicting code. Quota, explicit host decisions and
+  cancellation keep priority. Quoted input and approximate matches are
+  insufficient. This rule introduces no extra retry budget.
+- Surfaces: `provider/error.ts`, `session/retry.ts` and the TUI session
+  error classification. See `test/provider/error.test.ts` and
+  `test/session/retry.test.ts` for both phases and negative cases.
+- Retire when provider adapters preserve the same classification without
+  a gateway-specific fallback.
 
 ## DC-BUILD-001 — local build version
 
