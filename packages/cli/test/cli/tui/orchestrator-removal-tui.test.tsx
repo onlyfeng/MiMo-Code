@@ -402,6 +402,7 @@ describe("orchestrator removal TUI receipt (production paths)", () => {
         return h.promptRef.current != null
       }, 8000)
       const prompt = h.promptRef.current!
+      h.local.model.variant.resume({ providerID: "test", modelID: "test-model", variant: "" }, "ses_existing_root")
       prompt.set({ input: SUBMIT, parts: [] })
       prompt.submit()
       await wait(() => http.posts.some((p) => p.method === "POST" && p.path.includes("prompt_async")), 3000)
@@ -410,6 +411,7 @@ describe("orchestrator removal TUI receipt (production paths)", () => {
       // Target is the RESTORED session, chosen by production Prompt — not a
       // sessionID we passed into the SDK call.
       expect(submitPosts[0]!.path).toContain("ses_existing_root")
+      expect(submitPosts[0]!.body).toMatchObject({ variant: "" })
       expect(JSON.stringify(submitPosts[0]!.body)).toContain(SUBMIT)
       // Real SDK directory + request directory stay on the launch dir.
       // POST directory is the x-mimocode-directory header — no `?? DIR` fallback.

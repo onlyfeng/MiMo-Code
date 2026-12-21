@@ -273,6 +273,26 @@ describe("resuming a session's variant (FC-030)", () => {
     await fs.rm(MODEL_FILE, { force: true })
   })
 
+  test("an explicit Default stays on this session and model without replacing the saved choice", async () => {
+    const saved = { "test/other-model": "high", "test/test-model": "low" }
+    await saveChoice(saved)
+    const h = await mountAfterLoad([{ model: { ...RESUMED, variant: "" } }])
+    try {
+      await wait(() => resumed(h))
+      expect(h.local.model.variant.selected()).toBe("default")
+      expect(h.local.model.variant.forRequest()).toBe("")
+      h.local.model.set(FALLBACK)
+      expect(h.local.model.variant.forRequest()).toBe("low")
+      h.local.model.set(RESUMED)
+      expect(h.local.model.variant.forRequest()).toBe("")
+      h.route.navigate({ type: "home" })
+      expect(h.local.model.variant.forRequest()).toBe("high")
+      await unchanged(saved)
+    } finally {
+      h.destroy()
+    }
+  }, 20000)
+
   test("a last message without a variant keeps the saved choice", async () => {
     await saveChoice({ "test/other-model": "high" })
     // The last user message is the kind a delivery leaves: no variant, after a
@@ -299,6 +319,7 @@ describe("resuming a session's variant (FC-030)", () => {
       h.local.model.variant.set(undefined)
       expect(h.local.model.variant.current()).toBeUndefined()
       expect(h.local.model.variant.selected()).toBe("default")
+      expect(h.local.model.variant.forRequest()).toBe("")
       await wait(async () => (await savedChoice())["test/other-model"] === "default")
     } finally {
       h.destroy()

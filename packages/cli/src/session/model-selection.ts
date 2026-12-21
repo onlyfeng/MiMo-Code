@@ -28,6 +28,7 @@ export const resolve = Effect.fn("SessionModelSelection.resolve")(function* (
   const sameAgentModel = agentModel?.providerID === providerID && agentModel.modelID === modelID
   const continued = !inputModel && !agentModel ? model.variant : undefined
   const candidate = sameAgentModel ? input.agent.variant : continued
+  if (candidate === "") return { providerID, modelID, variant: "" }
   const full = candidate
     ? yield* provider.getModel(providerID, modelID).pipe(Effect.catchDefect(() => Effect.void))
     : undefined
