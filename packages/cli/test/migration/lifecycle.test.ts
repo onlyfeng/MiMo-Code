@@ -4,6 +4,7 @@ import { Instance, InstanceBusyError } from "../../src/project/instance"
 import { registerDisposer } from "../../src/effect/instance-registry"
 import { startIndexMigration, stopIndexMigration } from "../../src/history/migration"
 import { startMemoryIndexMigration, stopMemoryIndexMigration } from "../../src/memory/migration"
+import { startAttachmentBlobMigration } from "../../src/session/attachment-blob-migration"
 import { tmpdir } from "../fixture/fixture"
 
 afterEach(() => {
@@ -103,6 +104,30 @@ describe("migration engine quiesce and DB suspend", () => {
       Database.close()
     }
   })
+
+  test("a failed checkpoint keeps the attachment migration scheduled", async () => {
+    Database.close()
+    const db = Database.Client()
+    db.$client.exec("INSERT OR REPLACE INTO attachment_blob_migration (version, cursor) VALUES (1, 0)")
+    startAttachmentBlobMigration(db)
+    const pending = db.$client.prepare("SELECT cursor FROM attachment_blob_migration WHERE version = 1")
+    try {
+      db.$client.exec("BEGIN IMMEDIATE")
+      try {
+        expect(() => Database.suspend()).toThrow(/locked|busy/i)
+      } finally {
+        db.$client.exec("ROLLBACK")
+      }
+      expect(Database.Client()).toBe(db)
+      expect(pending.get()).toEqual({ cursor: 0 })
+      const deadline = Date.now() + 8_000
+      while (pending.get() && Date.now() < deadline) await Bun.sleep(50)
+      expect(pending.get()).toBeNull()
+    } finally {
+      pending.finalize()
+      Database.close()
+    }
+  }, 10_000)
 
   test("Database.close on unloaded client is a no-op", () => {
     Database.close()

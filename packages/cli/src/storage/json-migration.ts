@@ -10,6 +10,7 @@ import { existsSync } from "fs"
 import { Filesystem } from "../util"
 import { Glob } from "@mimo-ai/shared/util/glob"
 import { importedPart } from "../migration/imported-part"
+import { AttachmentBlob } from "../session/attachment-blob"
 
 const log = Log.create({ service: "json-migration" })
 
@@ -272,6 +273,7 @@ export async function run(db: SQLiteBunDatabase<any, any> | NodeSQLiteDatabase<a
   }
   log.info("migrated messages", { count: stats.messages })
 
+  let deferredMedia = false
   // Migrate parts using pre-scanned file map
   for (let i = 0; i < partFiles.length; i += batchSize) {
     const end = Math.min(i + batchSize, partFiles.length)
@@ -299,18 +301,30 @@ export async function run(db: SQLiteBunDatabase<any, any> | NodeSQLiteDatabase<a
       delete rest.id
       delete rest.messageID
       delete rest.sessionID
+      // First startup may have already created the SQLite marker. Preserve
+      // the imported row and let the background scan retry after a write error.
+      let stored = rest
+      try {
+        stored = AttachmentBlob.externalizePart(rest)
+      } catch (error) {
+        errs.push(`tool media kept inline for ${id}: ${String(error)}`)
+        deferredMedia = true
+      }
       values[count++] = {
         id,
         message_id: messageID,
         session_id: sessionID,
         time_created: data.time?.created ?? now,
         time_updated: data.time?.updated ?? now,
-        data: rest,
+        data: stored,
       }
     }
     values.length = count
     stats.parts += insert(values, PartTable, "part")
     step("parts", end - i)
+  }
+  if (deferredMedia && db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attachment_blob_migration'")) {
+    db.run("INSERT INTO attachment_blob_migration (version, cursor) VALUES (1, 0) ON CONFLICT(version) DO UPDATE SET cursor = 0")
   }
   log.info("migrated parts", { count: stats.parts })
 

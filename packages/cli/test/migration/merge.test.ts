@@ -6,6 +6,8 @@ import os from "node:os"
 import path from "node:path"
 import { buildSearchIndexText, extract } from "../../src/history/extract"
 import { migrateIndexBatch } from "../../src/history/migration-batch"
+import { migrateBatch } from "../../src/session/attachment-blob-migration"
+import { AttachmentBlob } from "../../src/session/attachment-blob"
 import { MessageV2 } from "../../src/session/message-v2"
 import { Database } from "../../src/storage"
 import { Migration } from "../../src/migration-node"
@@ -663,6 +665,42 @@ test("desktop import keeps a complete index done when only step markers have no 
     local.close()
   }
 })
+
+for (const cursor of [undefined, 0, 99]) {
+  test(`desktop import requeues only written inline tool media with prior cursor ${cursor}`, () => {
+    const { local, incoming, incomingPath } = setup()
+    for (const db of [local, incoming]) project(db, "p1", "/tmp/example", "Example")
+    session(local, "kept")
+    session(incoming, "imported")
+    session(incoming, "unchanged")
+    session(local, "unchanged")
+    const file = { type: "file", mime: "image/png", url: "data:image/png;base64,YWJj" }
+    const tool = { type: "tool", tool: "read", state: { status: "error", error: "failed", attachments: [file] } }
+    incoming.prepare("UPDATE part SET data = ?").run(JSON.stringify(tool))
+    incoming.exec("INSERT INTO attachment_blob_migration VALUES (1, 123)")
+    if (cursor != null) local.prepare("INSERT INTO attachment_blob_migration VALUES (1, ?)").run(cursor)
+    incoming.close()
+    local.prepare("ATTACH DATABASE ? AS incoming").run(incomingPath)
+    try {
+      Migration.merge(local, { overwrite: [] })
+      const pending = () => local.prepare("SELECT cursor FROM attachment_blob_migration WHERE version = 1").get()
+      expect(pending()).toEqual({ cursor: cursor === 0 ? 0 : 2 })
+      const before = Migration.sessionInfos(local)
+      const db = drizzle({ client: local })
+      for (let i = 0; i < 5 && migrateBatch(db, { budgetMs: 1000 }); i++) {}
+      expect(pending()).toBeNull()
+      const query = local.query<{ data: string }, [string]>("SELECT data FROM part WHERE session_id = ?")
+      const read = (id: string) => JSON.parse(query.get(id)!.data)
+      expect(read("kept")).toEqual(read("unchanged"))
+      const stored = read("imported")
+      expect(AttachmentBlob.isBlobUrl(stored.state.attachments[0].url)).toBe(true)
+      expect(AttachmentBlob.mapFiles(stored, AttachmentBlob.hydrate)).toEqual(tool)
+      expect(Migration.sessionConflicts(before, Migration.sessionInfos(local))).toEqual([])
+    } finally {
+      local.close()
+    }
+  })
+}
 
 test("desktop import upgrades legacy parts only in written sessions and repairs the search index", () => {
   const { local, incoming, incomingPath } = setup({ local: 200, incoming: 100 })
