@@ -326,7 +326,7 @@ it.live("undo reverts the files the turn's write tools wrote and keeps the rest"
       // The write tool creates mine.txt; then bash, which names no files,
       // creates other.txt the way another process sharing the worktree would.
       yield* llm.tool("write", { file_path: mine, content: "mine\n" })
-      yield* llm.tool("bash", { command: `echo other > ${other}`, description: "create the other file" })
+      yield* llm.tool("bash", { command: "echo other > other.txt", description: "create the other file" })
       yield* llm.text("done")
 
       const user = yield* prompt.prompt({
@@ -350,7 +350,7 @@ it.live("undo reverts the files the turn's write tools wrote and keeps the rest"
         { files: ["other.txt"], written: [] },
       ])
 
-      const read = (file: string) => Effect.promise(() => fs.readFile(file, "utf-8"))
+      const read = (file: string) => Effect.promise(() => fs.readFile(file))
       const exists = (file: string) =>
         Effect.promise(() =>
           fs
@@ -359,15 +359,19 @@ it.live("undo reverts the files the turn's write tools wrote and keeps the rest"
             .catch(() => false),
         )
 
+      // Windows PowerShell redirects to UTF-16LE. Undo must preserve the exact bytes the shell wrote.
+      const original = yield* read(other)
+      const encoding = original[0] === 0xff && original[1] === 0xfe ? "utf16le" : "utf8"
+      expect(original.toString(encoding).trim()).toBe("other")
       yield* revert.revert({ sessionID: session.id, messageID: user.info.id })
       expect(yield* exists(mine)).toBe(false)
-      expect((yield* read(other)).trim()).toBe("other")
+      expect(yield* read(other)).toEqual(original)
 
       // The other writer carries on while the turn is undone; redo leaves its file alone.
       yield* Effect.promise(() => fs.writeFile(other, "other, later"))
       yield* revert.unrevert({ sessionID: session.id })
-      expect(yield* read(mine)).toBe("mine\n")
-      expect(yield* read(other)).toBe("other, later")
+      expect(yield* read(mine)).toEqual(Buffer.from("mine\n"))
+      expect(yield* read(other)).toEqual(Buffer.from("other, later"))
     }),
     { git: true, config: providerCfg },
   ),
