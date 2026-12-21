@@ -75,7 +75,7 @@ const kicked = (sessionID: SessionID) => kick.mock.calls.filter(([lane]) => lane
 // What a lane run does with its waiting input: claim it, then settle it.
 const consume = (tq: InboxController.Interface) => (lane: Lane) => Effect.gen(function* () {
   const runId = Date.now()
-  const claim = yield* tq.claimNext(lane, runId)
+  const claim = yield* tq.claimNext(lane, runId).pipe(Effect.orDie)
   if (!claim) return
   yield* tq.ack(lane, claim.claimFrontier, claim.receipts.map((receipt) => ({ receiptId: receipt.id, outcome: "success" as const })), runId)
 })
