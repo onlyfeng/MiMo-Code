@@ -2233,6 +2233,12 @@ own source list remains the complete watch surface.
   upstream's ID-order exception for such requests is not adopted. Snapshot
   tails use message identity and the actual chronological endpoint, not an
   array length shared across views.
+  Storage failures stop automatic recovery. A changed latest user may win
+  the transaction without an error. A failed boundary write keeps an unsent
+  request available for retry, and a failed projection rolls back the boundary.
+  Once the summary is saved, a failed continuation retains that projection
+  and reports the error on the affected answer. Exercise these cases with
+  `session/compaction-commit.test.ts` on a regular model.
 - Upstream relationship: adopts upstream's max-context controls and ratio-only
   trigger. The retained fork adaptations concern bounded projection, frozen
   request identity, and no-tool summaries, not extra trigger headroom. Upstream
@@ -3622,7 +3628,9 @@ own source list remains the complete watch surface.
   the model supports calls and the active tools include it. Respect custom
   prompts and permission filters. Keep the wording conditional because
   compaction reuses the frozen prefix with calls disabled (FD-011).
-  `plan_exit` still owns plan approval.
+  `plan_exit` still owns plan approval. Only a committed continuation may
+  announce a switch to build. A failed write settles the tool with an error
+  and leaves the current turn in place (`tool/plan-approval.test.ts`).
 - Evidence: `session/question-guidance.test.ts` exercises both harnesses,
   toggle changes and frozen summaries. `question/question.test.ts`, `server/never-ask.test.ts` and
   `cli/tui/orchestrator-removal-tui.test.tsx` cover service generations,

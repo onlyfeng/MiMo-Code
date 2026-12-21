@@ -3132,7 +3132,12 @@ End your turn by requesting a necessary clarification or by submitting the finis
             synthetic: true,
           } satisfies MessageV2.TextPart,
         ],
-      })
+      }).pipe(Effect.catch((error) => Effect.gen(function* () {
+        assistantMessage.error = error.toObject()
+        yield* sessions.updateMessage(assistantMessage)
+        yield* bus.publish(Session.Event.Error, { sessionID, error: assistantMessage.error })
+        return false
+      })))
     })
 
     const shellImpl = Effect.fn("SessionPrompt.shellImpl")(function* (input: ShellInput) {
@@ -5204,8 +5209,20 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 recovery.currentUserID = user.id
               }
             : undefined
-        const commitContinuation = (input: Parameters<typeof sessions.commitUserMessageIfLatest>[0]) =>
-          sessions.commitUserMessageIfLatest({ ...input, hideUnconsumedQueue: Boolean(recovery) }).pipe(
+        const commitContinuation = (input: Parameters<typeof sessions.commitUserMessageIfLatest>[0], assistant?: MessageV2.Assistant) =>
+          sessions.commitUserMessageIfLatest({
+            ...input,
+            hideUnconsumedQueue: Boolean(recovery),
+          }).pipe(
+            // Only a lost latest-user race (false) should re-enter the loop.
+            // Persist a failed write on the answer that needed the continuation.
+            Effect.catch((error) => Effect.gen(function* () {
+              const owner = assistant ?? (yield* lastAssistant(sessionID, resolvedAgentID)).info
+              if (owner.role === "assistant" && owner.parentID === input.expectedUserID)
+                yield* writeModelError({ assistant: owner, reason: error.data.message })
+              else yield* bus.publish(Session.Event.Error, { sessionID, error: error.toObject() })
+              return null
+            })),
             Effect.map((created) => {
               if (created) recoveryCommitted(input.expectedUserID)?.(input.message)
               return created
@@ -5297,7 +5314,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 ].join("\n"),
               } satisfies MessageV2.TextPart,
             ],
-          })
+          }, input.assistant)
           if (!created) return false
           outputLengthContinuations++
           yield* slog.info("auto-continuing output length", { attempt: outputLengthContinuations })
@@ -5312,8 +5329,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
         // (return true). This is the main-loop analogue of actor.preStop ReAct
         // re-entry, which only fires for spawned actors. fail-open on any judge
         // error so a flaky judge can never trap the user.
-        const goalGate = Effect.fn("SessionPrompt.goalGate")(function* (lastUser: MessageV2.User) {
-          if ((agentID ?? "main") !== "main") return false
+        const goalGate = Effect.fn("SessionPrompt.goalGate")(function* (lastUser: MessageV2.User, assistant: MessageV2.Assistant) {
+          if ((agentID ?? "main") !== "main" || assistant.error) return false
           const active = yield* goal.get(sessionID)
           if (!active) return false
 
@@ -5415,7 +5432,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 ].join("\n"),
               } satisfies MessageV2.TextPart,
             ],
-          })
+          }, assistant)
+          if (created == null) return false
           if (!created) return true
           yield* goal.bumpReact(sessionID)
           yield* slog.info("goal not satisfied; re-entering", { sessionID, attempt: count })
@@ -5493,7 +5511,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 text: ["<system-reminder>", ...reminder, "</system-reminder>"].join("\n"),
               } satisfies MessageV2.TextPart,
             ],
-          })
+          }, input.assistant)
           if (!created) return false
           invalidContinuations++
           yield* slog.info("auto-continuing invalid output", { attempt: invalidContinuations, reason: input.reason })
@@ -5565,7 +5583,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 ].join("\n"),
               } satisfies MessageV2.TextPart,
             ],
-          })
+          }, input.assistant)
           if (!created) return false
           textToolCallRetries++
           yield* slog.info("retrying text-form tool call", { attempt: textToolCallRetries })
@@ -5630,7 +5648,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 ].join("\n"),
               } satisfies MessageV2.TextPart,
             ],
-          })
+          }, input.assistant)
           if (!created) return false
           structuredRetries++
           yield* slog.info("retrying structured output", { attempt: structuredRetries })
@@ -5840,7 +5858,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 source: "hook",
                 time: { created: Date.now() },
               }
-              yield* commitContinuation({ expectedUserID: lastUser.id, message: msg, parts: [{
+              const created = yield* commitContinuation({ expectedUserID: lastUser.id, message: msg, parts: [{
                 id: PartID.ascending(),
                 messageID: msg.id,
                 sessionID,
@@ -5855,7 +5873,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
               } satisfies MessageV2.TextPart] })
               subagentWait = undefined
               yield* clearSubagentWaitStatus()
-              return true
+              return created != null
             }
             yield* status.set(sessionID, {
               type: "busy",
@@ -5935,6 +5953,20 @@ End your turn by requesting a necessary clarification or by submitting the finis
           const inputRevision = inboxControllerRef.current
             ? yield* inboxControllerRef.current.observeInput({ sessionID, agentID: resolvedAgentID }, -1)
             : 0
+          // Losing the latest-user race is recoverable. A storage failure must end this attempt.
+          const autoBoundary = (input: Parameters<typeof compaction.createIfLatest>[0], assistant?: MessageV2.Assistant) =>
+            compaction.createIfLatest(input).pipe(Effect.catch((failure) => Effect.gen(function* () {
+              // The compaction service already notified clients. Attach the error only to this turn.
+              const error = new MessageV2.ModelError({ message: failure.data.message })
+              if (assistant) {
+                assistant.error ??= error.toObject()
+                yield* sessions.updateMessage(assistant)
+              } else if (claimOwner.receipts.some((receipt) => !deliveredPrompts.has(receipt.inputMessageID))) {
+                claimOwner.retry = error
+                yield* blockClaim({ sessionID, agentID: resolvedAgentID }, inputRevision, error)
+              }
+              return null
+            })))
           // Per-iteration: a streak crop on this turn must suppress a duplicate
           // text-loop recovery user, but must not block a later re-crop if the
           // model loops again after recovery.
@@ -6309,7 +6341,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 subagentWaitUser = lastUser
                 continue
               }
-              if (yield* goalGate(lastUser)) continue
+              if (yield* goalGate(lastUser, lastAssistant)) continue
               if (classification.type === "final" && runFirstUserID)
                 yield* clearTurnRetryRecords(sessionID, resolvedAgentID, runFirstUserID)
               yield* slog.info("exiting loop", { classification: classification.type })
@@ -6491,7 +6523,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
             // main to this subagent path and skip the checkpoint rebuild
             // below. See checkpoint.ts:715 for the matching gate.
             if (lastUser.agentID && lastUser.agentID !== "main") {
-              const compacted = yield* compaction.createIfLatest({
+              const compacted = yield* autoBoundary({
                 sessionID,
                 agent: lastUser.agent,
                 model: { providerID: model.providerID, modelID: model.id },
@@ -6500,7 +6532,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 task_id: lastUser.task_id,
                 expectedUserID: lastUser.id,
                 onUserCommitted: recoveryCommitted(lastUser.id),
-                })
+              })
+              if (compacted == null) return MessageV2.get({ sessionID, messageID: lastUser.id })
               // After inserting the boundary, the actor's filterCompactedEffect
               // slice begins at the boundary marker — context is freed for the
               // next iteration's stream. Skip the next overflow check so the
@@ -6551,7 +6584,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
               // an LLM summary — everything before it is dropped unsummarized
               // (compaction.ts:499, message-v2.ts:1037), which is exactly why
               // we try to write a checkpoint first whenever we are allowed to.
-              const compacted = yield* compaction.createIfLatest({
+              const compacted = yield* autoBoundary({
                 sessionID,
                 agent: lastUser.agent,
                 model: { providerID: model.providerID, modelID: model.id },
@@ -6561,6 +6594,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 expectedUserID: lastUser.id,
                 onUserCommitted: recoveryCommitted(lastUser.id),
               })
+              if (compacted == null) return MessageV2.get({ sessionID, messageID: lastUser.id })
               // Was the switch the reason no checkpoint existed? Then say so —
               // this path is otherwise completely silent (no status message at
               // all mid-turn), which is how "compaction instead of rebuild"
@@ -7258,7 +7292,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   // Fork agents are always subagents (lastUser.agentID is set); use
                   // per-actor compaction on overflow (same as non-fork subagent path).
                   if (!isBoundedComputation && result === "overflow") {
-                    const compacted = yield* compaction.createIfLatest({
+                    const compacted = yield* autoBoundary({
                       sessionID,
                       agent: lastUser.agent,
                       model: { providerID: model.providerID, modelID: model.id },
@@ -7268,7 +7302,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
                       task_id: lastUser.task_id,
                       expectedUserID: lastUser.id,
                       onUserCommitted: recoveryCommitted(lastUser.id),
-                      })
+                    }, handle.message)
+                    if (compacted == null) return "break" as const
                     if (compacted) skipOverflowCheck = true
                   }
                   return "continue" as const
@@ -7594,7 +7629,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   // Gate must exclude "main" — see comment at the matching gate
                   // earlier in this file (~line 1716) and at checkpoint.ts:715.
                   if (lastUser.agentID && lastUser.agentID !== "main") {
-                    const compacted = yield* compaction.createIfLatest({
+                    const compacted = yield* autoBoundary({
                       sessionID,
                       agent: lastUser.agent,
                       model: { providerID: model.providerID, modelID: model.id },
@@ -7604,7 +7639,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
                       task_id: lastUser.task_id,
                       expectedUserID: lastUser.id,
                       onUserCommitted: recoveryCommitted(lastUser.id),
-                      })
+                    }, handle.message)
+                    if (compacted == null) return "break" as const
                     if (compacted) skipOverflowCheck = true
                     return "continue" as const
                   }
@@ -7640,7 +7676,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     attempt2 === "checkpoint-off"
                   ) {
                     // THE single compaction fallback (see the token-threshold site).
-                    const compacted = yield* compaction.createIfLatest({
+                    const compacted = yield* autoBoundary({
                       sessionID,
                       agent: lastUser.agent,
                       model: { providerID: model.providerID, modelID: model.id },
@@ -7650,7 +7686,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
                       task_id: lastUser.task_id,
                       expectedUserID: lastUser.id,
                       onUserCommitted: recoveryCommitted(lastUser.id),
-                    })
+                    }, handle.message)
+                    if (compacted == null) return "break" as const
                     // Same reason-split as the token-threshold site.
                     if (compacted && attempt2 === "memory-write-off")
                       yield* noticeMemoryWriteOffFallback(sessionID).pipe(Effect.ignore)
@@ -7754,7 +7791,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
                       text: recoveryText,
                     } satisfies MessageV2.TextPart,
                   ],
-                })
+                }, handle.message)
+                if (created == null) break
                 if (!created) continue
                 textLoopRecoveryAttempts++
                 textLoopBuffer.length = 0
@@ -7770,7 +7808,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
               structured = undefined
               continue
             }
-            if (yield* goalGate(lastUser)) continue
+            if (yield* goalGate(lastUser, handle.message)) continue
             if (structured !== undefined && !handle.message.error && runFirstUserID)
               yield* clearTurnRetryRecords(sessionID, resolvedAgentID, runFirstUserID)
             break
@@ -8082,7 +8120,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
             agentID: lastUser?.info.agentID ?? "main",
             task_id: lastUser?.info.role === "user" ? lastUser.info.task_id : undefined,
             expectedUserID: lastUser?.info.role === "user" ? lastUser.info.id : undefined,
-          })
+          }).pipe(Effect.orElseSucceed(() => false))
           if (!compacted) {
             if (!runnerOwnsIdle)
               yield* status.set(input.sessionID, { type: "idle" }).pipe(Effect.catch(() => Effect.void))

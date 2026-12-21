@@ -343,7 +343,7 @@ export interface Interface {
     onCreated?: (messageID: MessageID) => void
     /** Internal receipt; never inferred by scanning hook messages. */
     onUserCommitted?: (message: MessageV2.User) => void
-  }) => Effect.Effect<boolean>
+  }) => Effect.Effect<boolean, InstanceType<typeof FailedError>>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionCompaction") {}
@@ -632,6 +632,14 @@ export const layer: Layer.Layer<
         })
       }
 
+      const saveFailed = Effect.fnUntraced(function* (error: InstanceType<typeof MessageV2.ModelError>) {
+        processor.message.error = error.toObject()
+        processor.message.finish = "error"
+        yield* session.updateMessage(processor.message)
+        yield* bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: processor.message.error })
+        return false
+      })
+
       const rollback = Effect.fn("SessionCompaction.rollback")(function* (message: string) {
         if (!processor.message.error) {
           processor.message.error = new MessageV2.InvalidOutputError({ message }).toObject()
@@ -824,7 +832,7 @@ export const layer: Layer.Layer<
               })
             : 0,
         })
-        yield* session.updatePart({
+        const saved = yield* session.updatePart({
           ...compactionPart,
           projection: {
             version: 1,
@@ -836,7 +844,13 @@ export const layer: Layer.Layer<
             tail_end_id: arrived.at(-1)?.info.id,
             compacted_tool_calls: compactedToolCalls(tail),
           },
-        })
+        }).pipe(
+          Effect.as(true),
+          Effect.catchDefect((cause) => saveFailed(new MessageV2.ModelError({
+            message: "Could not save the compaction summary. Check local storage before retrying.",
+          }, { cause }))),
+        )
+        if (!saved) return yield* rollback("Could not save the compaction summary")
         progress.projected = true
       }
 
@@ -896,7 +910,6 @@ export const layer: Layer.Layer<
 
       const arrival = outcome === "continue" && input.auto ? yield* arrivedRequests() : undefined
       if (arrival && !arrival.driving) {
-        let continuationMessageID: MessageID | undefined
         const info = yield* provider.getProvider(userMessage.model.providerID)
         if (
           (yield* plugin.trigger(
@@ -956,17 +969,14 @@ export const layer: Layer.Layer<
                 },
               } satisfies MessageV2.TextPart,
             ],
-          })
+          }).pipe(Effect.catch(saveFailed))
           if (created) {
-            continuationMessageID = continueMsg.id
             input.onUserCommitted?.(continueMsg)
+            // Close the check/insert race after any in-flight admission settles.
+            // A request arriving later commits after this hook and naturally wins.
+            if ((yield* arrivedRequests()).driving)
+              yield* session.removeMessage({ sessionID: input.sessionID, messageID: continueMsg.id })
           }
-        }
-
-        // Close the check/insert race after any in-flight admission settles.
-        // A request arriving later commits after this hook and naturally wins.
-        if (continuationMessageID && (yield* arrivedRequests()).driving) {
-          yield* session.removeMessage({ sessionID: input.sessionID, messageID: continuationMessageID })
         }
       }
 
@@ -1071,11 +1081,18 @@ export const layer: Layer.Layer<
     ) {
       const next = boundary(input)
       const created = yield* session.commitUserMessageIfLatest({
-            hideUnconsumedQueue: input.onUserCommitted != null,
+        hideUnconsumedQueue: input.onUserCommitted != null,
         expectedUserID: input.expectedUserID,
         message: next.message,
         parts: [next.part],
-      })
+      }).pipe(
+        Effect.mapError(() => new FailedError({
+          sessionID: input.sessionID, message: "Could not save the compaction boundary. Check local storage before retrying.",
+        })),
+        Effect.tapError((error) => bus.publish(Session.Event.Error, {
+          sessionID: input.sessionID, error: new MessageV2.ModelError({ message: error.data.message }).toObject(),
+        })),
+      )
       if (!created) return false
       input.onCreated?.(next.message.id)
       input.onUserCommitted?.(next.message)
