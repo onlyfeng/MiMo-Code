@@ -10,7 +10,7 @@ import { inboxServiceRef } from "../../src/inbox/inbox-ref"
 import { SessionCompaction } from "../../src/session/compaction"
 import { MessageV2 } from "../../src/session/message-v2"
 import { MessageID, PartID, type SessionID } from "../../src/session/schema"
-import { Database, and, eq } from "../../src/storage"
+import { Database, and, eq, sql } from "../../src/storage"
 import { InboxController, inboxControllerRef, schedulerRef } from "../../src/inbox"
 import { InboxLaneStateTable, InboxTable } from "../../src/inbox/inbox.sql"
 import { provideTmpdirServer } from "../fixture/fixture"
@@ -151,6 +151,79 @@ function structuredTool(input: Record<string, unknown>) {
 }
 
 describe("InboxController admission and claim acceptance without child execution", () => {
+  for (const start of [false, true]) it.live(
+    `a rolled-back claim releases the caller and can be retried once (start=${start})`,
+    provideTmpdirServer(({ llm }) => Effect.gen(function* () {
+      const { session, prompt } = yield* setup("Initial claim rollback")
+      const sessionID = session.id
+      const errors = yield* observeSessionErrors(sessionID)
+      const messageID = MessageID.ascending()
+      const input = { sessionID, messageID, agent: "build", parts: [{ type: "text" as const, text: "Pending request" }] }
+      const result = yield* Effect.acquireUseRelease(
+        Effect.sync(() => Database.use((db) => db.run(sql`CREATE TEMP TRIGGER reject_claim BEFORE UPDATE OF state ON inbox
+          WHEN NEW.state = 'claimed' BEGIN SELECT RAISE(ABORT, 'claim unavailable'); END`))),
+        () => Effect.gen(function* () {
+          const run = start ? yield* prompt.startPrompt(input) : prompt.prompt(input)
+          return yield* run.pipe(Effect.timeout("20 seconds"))
+        }),
+        () => Effect.sync(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_claim`))),
+      )
+      expect(result.info).toMatchObject({ role: "user", id: messageID })
+      expect(errors).toEqual(["ModelError"])
+      expect(yield* llm.calls).toBe(0)
+      const pending = yield* receiptFor(sessionID, messageID)
+      expect(pending).toMatchObject({ state: "accepted", consumed: false })
+      yield* llm.text("Ready")
+      answer(yield* runAccepted(sessionID, pending.id).pipe(Effect.timeout("20 seconds")), "Ready", messageID)
+      yield* successful(pending.id)
+      expect(yield* llm.calls).toBe(1)
+    }), { config }),
+  )
+
+  it.live(
+    "a failed first extension leaves both unexecuted prompts pending for the next run",
+    provideTmpdirServer(({ llm }) => Effect.gen(function* () {
+      const { session, prompt } = yield* setup("First extension rollback")
+      const sessionID = session.id
+      const gate = yield* pauseFirstExtension(sessionID)
+      const errors = yield* observeSessionErrors(sessionID)
+      const firstID = MessageID.ascending()
+      const secondID = MessageID.ascending()
+      const first = yield* prompt.prompt({
+        sessionID, messageID: firstID, agent: "build", parts: [{ type: "text", text: "Original input" }],
+      }).pipe(Effect.forkChild)
+      yield* Deferred.await(gate.entered).pipe(Effect.timeout("20 seconds"))
+      yield* prompt.promptAsync({
+        sessionID, messageID: secondID, agent: "build", parts: [{ type: "text", text: "Additional input" }],
+      })
+      const original = yield* Effect.acquireUseRelease(
+        Effect.sync(() => Database.use((db) => db.run(sql`CREATE TEMP TRIGGER reject_first_extension BEFORE UPDATE OF state ON inbox
+          WHEN NEW.state = 'claimed' BEGIN SELECT RAISE(ABORT, 'claim unavailable'); END`))),
+        () => Effect.gen(function* () {
+          yield* Deferred.succeed(gate.release, undefined)
+          return yield* Fiber.join(first).pipe(Effect.timeout("20 seconds"))
+        }),
+        () => Effect.sync(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_first_extension`))),
+      )
+      expect(yield* llm.calls).toBe(0)
+      expect(errors).toEqual(["ModelError"])
+      const a = yield* receiptFor(sessionID, firstID)
+      const b = yield* receiptFor(sessionID, secondID)
+      expect(a).toMatchObject({ state: "accepted", consumed: false })
+      expect(b).toMatchObject({ state: "accepted", consumed: false })
+      expect(original.info.id).toBe(firstID)
+      expect(frontier(sessionID) == null).toBe(true)
+      yield* llm.text("Both processed")
+      answer(yield* runAccepted(sessionID, b.id).pipe(Effect.timeout("20 seconds")), "Both processed", secondID)
+      yield* successful(a.id)
+      yield* successful(b.id)
+      expect(yield* llm.calls).toBe(1)
+      const sent = JSON.stringify((yield* llm.inputs)[0]!.messages)
+      expect(sent).toContain("Original input")
+      expect(sent).toContain("Additional input")
+    }), { config }),
+  )
+
   it.live(
     "seedless main inbox stops scheduling and a later valid prompt consumes both receipts",
     provideTmpdirServer(({ llm }) => Effect.gen(function* () {

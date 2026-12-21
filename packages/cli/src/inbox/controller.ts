@@ -81,6 +81,8 @@ export interface KeyedOutcome {
 }
 
 type ClaimLane = Lane & { carryAstraBudget?: boolean }
+// "retry" releases an undelivered claim without recording a terminal outcome.
+type Settlement = { receiptId: string; outcome: ReceiptOutcome | "retry"; error?: string }
 export type ClaimError = InstanceType<typeof MessageV2.ModelError> & { inputRevision?: number; receiptIDs?: string[] }
 type Claim = Effect.Effect<
   { receipts: Receipt[]; claimFrontier: MessageID | undefined } | undefined,
@@ -102,7 +104,7 @@ export interface Interface {
   readonly ack: (
     lane: Lane,
     claimFrontier: MessageID | undefined,
-    settled: Array<{ receiptId: string; outcome: ReceiptOutcome; error?: string }>,
+    settled: Settlement[],
     expectedRunId?: number,
   ) => Effect.Effect<void>
   readonly extendClaim: (
@@ -591,17 +593,20 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
             eq(InboxLaneStateTable.agent_id, lane.agentID),
           )).get()
           inputRevision = laneState?.input_revision ?? 0
-          const eligible = db.select().from(InboxTable).where(and(
+          const available = and(
             eq(InboxTable.receiver_session_id, lane.sessionID),
             eq(InboxTable.receiver_actor_id, lane.agentID),
             eq(InboxTable.state, "accepted"),
             promptOnly,
             eq(InboxTable.epoch, epoch),
-          )).orderBy(InboxTable.id).limit(limit).all().map(toReceipt)
+          )
+          const eligible = db.select().from(InboxTable).where(available).orderBy(InboxTable.id).limit(limit).all().map(toReceipt)
           if (eligible.length === 0) return undefined
           const ids = eligible.map((r) => r.id)
           // A failed claim blocks the whole revision, including callers beyond the batch limit.
-          receiptIDs = eligible.length === limit ? acceptedInputs(lane) : ids
+          receiptIDs = eligible.length === limit
+            ? db.select({ id: InboxTable.id }).from(InboxTable).where(available).all().map((row) => row.id)
+            : ids
           let claimFrontier = laneState?.consumed_frontier ?? undefined
           for (const row of owned) {
             claimFrontier = laterMessage(db, claimFrontier, row.claim_frontier ?? undefined)
@@ -625,9 +630,8 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
           // A restart can resume the last claimed steer before the next model step.
           if (lane.agentID === "main" && pendingSteer.get(lane.sessionID) === eligible[0].id)
             Session.transferAstraBudget(db, lane.sessionID, undefined, eligible[eligible.length - 1].inputMessageID)
-          // Registered inside the transaction so no reconciliation can run between the
-          // commit and the registration; a rollback leaves an entry that settling removes.
-          liveClaimRuns.add(claimRunKey(lane.sessionID, lane.agentID, runId))
+          // Register synchronously on commit, ahead of notifications. A failed sync write must leave no live run.
+          Database.effect(() => { liveClaimRuns.add(claimRunKey(lane.sessionID, lane.agentID, runId)) })
           InboxSync.record({ sessionID: lane.sessionID, receipts: rows })
           return {
             receipts: rows.map(toReceipt).sort((a, b) => compareUtf8Bytes(a.id, b.id)),
@@ -639,7 +643,9 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
         const batch = yield* Effect.try({
           try: commit,
           catch: (cause) => Object.assign(new MessageV2.ModelError({
-            message: "Could not claim the pending input. Check local storage before retrying.",
+            message: cause instanceof ExecutionOwnership.OwnershipError
+              ? cause.message
+              : "Could not claim the pending input. Check local storage before retrying.",
           }, { cause }), { inputRevision, receiptIDs }),
         }).pipe(Effect.tapError((error) =>
           bus.publish(Session.Event.Error, { sessionID: lane.sessionID, error: error.toObject() }),
@@ -660,7 +666,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
     const ack = Effect.fn("Inbox.ack")(function* (
       lane: Lane,
       claimFrontier: MessageID | undefined,
-      settled: Array<{ receiptId: string; outcome: ReceiptOutcome; error?: string }>,
+      settled: Settlement[],
       expectedRunId?: number,
     ) {
       const identity = yield* ExecutionOwnership.captureIdentity
@@ -674,10 +680,17 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
             .where(eq(InboxSessionEpochTable.session_id, lane.sessionID))
             .get()?.epoch ?? 0
           const rows = settled.flatMap((s) => {
+            const retry = s.outcome === "retry"
+            if (retry && expectedRunId == null) return []
             const state: ReceiptState = s.outcome === "success" || s.outcome === "assistant_error" ? "settled" : "cancelled"
             return db
               .update(InboxTable)
-              .set({
+              .set(s.outcome === "retry" ? {
+                state: "accepted",
+                run_id: null,
+                claim_frontier: null,
+                time_updated: now,
+              } : {
                 state,
                 outcome: s.outcome,
                 error: s.error ?? null,
@@ -692,6 +705,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
                   eq(InboxTable.epoch, epoch),
                   eq(InboxTable.state, "claimed"),
                   expectedRunId == null ? undefined : eq(InboxTable.run_id, expectedRunId),
+                  retry ? eq(InboxTable.consumed, false) : undefined,
                 ),
               )
               .returning()

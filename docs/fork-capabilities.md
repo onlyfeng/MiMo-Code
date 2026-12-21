@@ -127,6 +127,12 @@ entry's own source list remains the complete watch surface.
   A queued lane caller waits for lane ownership; entering Runner is not evidence
   that it was accepted. First-delivery ordering and per-caller terminal results
   replace the old final-snapshot follower/retry workaround.
+  A rolled-back claim releases callers of that input revision and keeps
+  unconsumed receipts available for retry. A failed first extension releases
+  the original undelivered batch. A later failure preserves completed tool
+  results. Register a live claim only after the transaction commits. Verify
+  with `inbox/queue-controller.test.ts`, `inbox/queue-sync.test.ts` and
+  `session/turn-queue-admission.test.ts`.
   CLI permission correlation is owned inside that admitted runner work, never
   by a waiter that merely joins it. A live in-memory run scope follows its
   initial user, successfully committed atomic continuations, and current

@@ -501,6 +501,38 @@ describe("Inbox controller", () => {
   )
 
   it.live(
+    "a rolled-back claim reports only the failed revision and keeps the current owner",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionNs.Service
+        const tq = yield* InboxController.Service
+        const session = yield* sessions.create({ title: "Claim rollback" })
+        const lane = { sessionID: session.id, agentID: "main" }
+        const accept = (text: string) => tq.accept({ lane, ...userMessage(session.id, text), type: "prompt" })
+        const first = yield* accept("first")
+        yield* tq.claimNext(lane, 5)
+        const second = yield* accept("second")
+        const third = yield* accept("third")
+        const revision = yield* tq.observeInput(lane, -1)
+        const error = yield* Effect.acquireUseRelease(
+          Effect.sync(() => Database.use((db) => db.run(sql`CREATE TEMP TRIGGER reject_extension BEFORE UPDATE OF state ON inbox
+            WHEN NEW.state = 'claimed' BEGIN SELECT RAISE(ABORT, 'claim unavailable'); END`))),
+          () => tq.extendClaim(lane, 5, undefined, 1).pipe(Effect.flip),
+          () => Effect.sync(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_extension`))),
+        )
+        const fourth = yield* accept("fourth")
+        expect(error.name).toBe("ModelError")
+        expect(error.inputRevision).toBe(revision)
+        expect(error.receiptIDs?.toSorted()).toEqual([second.id, third.id].toSorted())
+        expect(yield* tq.getReceipt(first.id)).toMatchObject({ state: "claimed", runId: 5 })
+        expect(yield* tq.listAccepted(lane)).toHaveLength(3)
+        const retry = yield* tq.extendClaim(lane, 5)
+        expect(retry?.receipts.map((item) => item.id).toSorted()).toEqual([second.id, third.id, fourth.id].toSorted())
+      }),
+    ),
+  )
+
+  it.live(
     "extendClaim picks up records accepted after the original claim",
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
