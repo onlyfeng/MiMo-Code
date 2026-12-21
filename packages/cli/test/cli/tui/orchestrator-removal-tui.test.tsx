@@ -7,7 +7,7 @@ import { Agent } from "../../../src/agent/agent"
 import { Instance } from "../../../src/project/instance"
 import { App } from "../../../src/cli/cmd/tui/app"
 import { UserMessageView, sessionViewContext } from "../../../src/cli/cmd/tui/routes/session/index"
-import { ArgsProvider } from "../../../src/cli/cmd/tui/context/args"
+import { ArgsProvider, type Args } from "../../../src/cli/cmd/tui/context/args"
 import { ExitProvider } from "../../../src/cli/cmd/tui/context/exit"
 import { KVProvider } from "../../../src/cli/cmd/tui/context/kv"
 import { LanguageProvider } from "../../../src/cli/cmd/tui/context/language"
@@ -18,7 +18,7 @@ import { SDKProvider, useSDK } from "../../../src/cli/cmd/tui/context/sdk"
 import { SyncProvider, useSync } from "../../../src/cli/cmd/tui/context/sync"
 import { ThemeProvider } from "../../../src/cli/cmd/tui/context/theme"
 import { TuiConfigProvider } from "../../../src/cli/cmd/tui/context/tui-config"
-import { ToastProvider } from "../../../src/cli/cmd/tui/ui/toast"
+import { ToastProvider, useToast } from "../../../src/cli/cmd/tui/ui/toast"
 import { DialogProvider } from "../../../src/cli/cmd/tui/ui/dialog"
 import { CommandProvider } from "../../../src/cli/cmd/tui/component/dialog-command"
 import { FrecencyProvider } from "../../../src/cli/cmd/tui/component/prompt/frecency"
@@ -118,7 +118,11 @@ function requestDirectory(request: Request) {
   return decodeURIComponent(header)
 }
 
-function createFetch(input: { sessions?: Record<string, string[]>; includeOrchestrator?: boolean } = {}) {
+function createFetch(input: {
+  sessions?: Record<string, string[]>
+  includeOrchestrator?: boolean
+  respond?: (url: URL, req: Request) => Response | undefined | Promise<Response | undefined>
+} = {}) {
   const sessions = input.sessions ?? {}
   const posts: { method: string; path: string; body?: unknown; directory?: string }[] = []
   const gets: { path: string; search: string; directory?: string }[] = []
@@ -136,6 +140,8 @@ function createFetch(input: { sessions?: Record<string, string[]>; includeOrches
     }
     const ok = (body: unknown) =>
       new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
+    const response = await input.respond?.(url, request)
+    if (response) return response
     if (url.pathname === "/path")
       return ok({ home: "/home", state: "/state", config: "/config", worktree: "", directory: DIR })
     if (url.pathname === "/project/current") return ok({ id: "p" })
@@ -143,6 +149,8 @@ function createFetch(input: { sessions?: Record<string, string[]>; includeOrches
     if (url.pathname === "/provider") return ok({ all: PROVIDERS, default: {}, connected: [], authenticated: [] })
     if (url.pathname === "/vcs") return ok({ branch: "main" })
     if (url.pathname === "/agent") return ok(agents)
+    if (url.pathname === "/question/never-ask") return ok(false)
+    if (url.pathname === "/skill") return ok([])
     if (url.pathname === "/command") return ok([])
     if (url.pathname === "/experimental/workspace" || url.pathname === "/experimental/workspace/status") return ok([])
     if (url.pathname === "/session" && request.method === "POST") {
@@ -187,13 +195,13 @@ function createEvents() {
 const tuiConfig = { theme: "mimocode", keybind: {} } as never
 
 function Providers(props: {
-  args?: Record<string, unknown>
+  args?: Args
   http: ReturnType<typeof createFetch>
   children: JSX.Element
 }) {
-  // Match production tui(): RouteProvider gets a dummy session route ONLY for
-  // continue. -s must be navigated by App's onMount, never pre-routed here.
-  const initialRoute = props.args?.continue ? { type: "session" as const, sessionID: "dummy" } : undefined
+  // Continue and fork wait for a destination. Plain -s still uses App's onMount.
+  const initialRoute =
+    props.args?.continue || props.args?.fork ? { type: "session" as const, sessionID: "dummy" } : undefined
   return (
     <ArgsProvider {...(props.args ?? {})}>
       <ExitProvider onBeforeExit={async () => {}} onExit={async () => {}}>
@@ -236,6 +244,7 @@ function Providers(props: {
 }
 
 type AppCtx = {
+  toast: ReturnType<typeof useToast>
   route: ReturnType<typeof useRoute>
   sync: ReturnType<typeof useSync>
   local: ReturnType<typeof useLocal>
@@ -243,7 +252,7 @@ type AppCtx = {
   sdk: ReturnType<typeof useSDK>
 }
 
-async function mountApp(http: ReturnType<typeof createFetch>, args: { continue?: boolean; sessionID?: string; failMount?: boolean }) {
+async function mountApp(http: ReturnType<typeof createFetch>, args: Args & { failMount?: boolean }) {
   // App.ready() flips only after TuiPluginRuntime.init settles. Stub the heavy
   // plugin load but still run setupSlots — without it Slot stays `empty` and
   // drops children, so production Prompt (and PromptRef) never mounts.
@@ -261,13 +270,14 @@ async function mountApp(http: ReturnType<typeof createFetch>, args: { continue?:
     done = resolve
   })
   function Probe() {
+    const toast = useToast()
     const route = useRoute()
     const sync = useSync()
     const local = useLocal()
     const promptRef = usePromptRef()
     const sdk = useSDK()
     onMount(() => {
-      ctx = { route, sync, local, promptRef, sdk }
+      ctx = { route, sync, local, promptRef, sdk, toast }
       done()
     })
     return <App />
@@ -505,4 +515,590 @@ describe("orchestrator removal TUI receipt (production paths)", () => {
       plain.renderer.destroy()
     }
   })
+})
+
+describe("never-ask in the production TUI", () => {
+  async function requestedValue(req: Request) {
+    const body: unknown = await req.json()
+    if (!body || typeof body !== "object" || !("enabled" in body) || typeof body.enabled !== "boolean")
+      throw new Error("Expected a never-ask request")
+    return body.enabled
+  }
+
+  test.each([
+    { name: "home", args: {}, target: undefined },
+    { name: "-s", args: { sessionID: "ses_root" }, target: "ses_root" },
+    { name: "-c", args: { continue: true }, target: "ses_root" },
+    { name: "-s --fork", args: { sessionID: "ses_root", fork: true }, target: "ses_child" },
+    { name: "-c --fork", args: { continue: true, fork: true }, target: "ses_child" },
+  ])("never-ask initializes only the verified $name destination", async ({ args, target }) => {
+    const writes: (string | null)[] = []
+    const claims: string[] = []
+    const gate = Promise.withResolvers<void>()
+    const http = createFetch({
+      sessions: { [DIR]: ["ses_root"] },
+      async respond(url, req) {
+        if (url.pathname === "/experimental/workspace") return Response.json([{ id: "ws_target" }])
+        if (url.pathname === "/session/ses_root/fork") return Response.json({ id: "ses_child" })
+        // The root list has no workspace. The checked session does.
+        if (target && url.pathname === "/session/" + target) {
+          return Response.json({ ...sessionRow(target, DIR, 100), workspaceID: "ws_target" })
+        }
+        if (url.pathname !== "/question/never-ask" || req.method !== "POST") return undefined
+        writes.push(url.searchParams.get("workspace"))
+        await gate.promise
+        return Response.json(true)
+      },
+    })
+    const h = await mountApp(http, { ...args, neverAsk: true, onNeverAskConfirmed: ({ id }) => claims.push(id) })
+    try {
+      await wait(() => writes.length > 0)
+      expect(claims).toEqual([])
+      expect(h.local.neverAsk.current()).toBeUndefined()
+      expect(http.gets.some((r) => r.path === "/session/dummy")).toBe(false)
+      gate.resolve()
+      await wait(() => h.local.neverAsk.current() === true)
+      expect(writes).toEqual([target ? "ws_target" : null])
+      expect(claims).toEqual(target ? [target] : [])
+      expect(http.posts.filter((r) => r.path === "/question/never-ask")).toEqual([
+        { method: "POST", path: "/question/never-ask", body: { enabled: true }, directory: DIR },
+      ])
+    } finally {
+      gate.resolve()
+      h.app.renderer.destroy()
+      h.restore()
+    }
+  }, 20000)
+
+  test.each(["missing", "empty", "fork", "unverified", "foreign"])(
+    "never-ask does not transfer the initial target to a manually selected session (%s)",
+    async (reason) => {
+      const http = createFetch({
+        respond(url) {
+          if (url.pathname === "/session/ses_bad") {
+            if (reason === "missing") return Response.json({}, { status: 404 })
+            if (reason === "foreign") return Response.json(sessionRow("ses_bad", "/tmp/elsewhere", 100))
+            return Response.json({ ...sessionRow("ses_bad", DIR, 100), parentID: "ses_parent" })
+          }
+          if (url.pathname === "/session/ses_bad/actors" || url.pathname === "/session/ses_bad/fork")
+            return Response.json({}, { status: 503 })
+          return undefined
+        },
+      })
+      const args = reason === "empty" ? { continue: true } : { sessionID: "ses_bad", fork: reason === "fork" }
+      const h = await mountApp(http, { ...args, neverAsk: true })
+      try {
+        if (reason === "foreign") await wait(() => http.gets.some((r) => r.path === "/session/ses_bad/message"))
+        else await wait(() => h.route.data.type === "home" && h.local.neverAsk.current() === false)
+        h.route.navigate({ type: "session", sessionID: "ses_manual" })
+        await wait(
+          () => http.gets.some((r) => r.path === "/session/ses_manual") && h.local.neverAsk.current() === false,
+        )
+        expect(http.posts.filter((r) => r.path === "/question/never-ask")).toEqual([])
+      } finally {
+        h.app.renderer.destroy()
+        h.restore()
+      }
+    },
+    20000,
+  )
+
+  test("never-ask reads on navigation and serializes changes across a round trip", async () => {
+    const gate = Promise.withResolvers<void>()
+    const values = new Map<string, boolean>([[DIR, true]])
+    const writes: unknown[] = []
+    const http = createFetch({
+      async respond(url, req) {
+        if (url.pathname !== "/question/never-ask") return undefined
+        const key = requestDirectory(req)!
+        if (req.method === "GET") return Response.json(values.get(key) ?? false)
+        const enabled = await requestedValue(req)
+        writes.push([key, enabled])
+        if (writes.length === 1) await gate.promise
+        values.set(key, enabled)
+        return Response.json(enabled)
+      },
+    })
+    const h = await mountApp(http, {})
+    try {
+      const mode = h.local.neverAsk
+      await wait(() => mode.current() === true)
+      const first = mode.toggle()
+      const second = mode.toggle()
+      await wait(() => writes.length === 1)
+      h.sdk.switchDirectory("/tmp/other")
+      await wait(() => mode.current() === false)
+      expect(writes).toEqual([[DIR, false]])
+      gate.resolve()
+      await Promise.all([first, second])
+      expect(writes).toEqual([[DIR, false], [DIR, true]])
+      expect(mode.current()).toBe(false)
+      h.sdk.switchDirectory(DIR)
+      await wait(() => mode.current() === true)
+      expect(writes).toHaveLength(2)
+    } finally {
+      gate.resolve()
+      h.app.renderer.destroy()
+      h.restore()
+    }
+  }, 20000)
+
+  test("never-ask never re-seeds after an explicit opt-out or a workspace switch", async () => {
+    let enabled = false
+    const http = createFetch({
+      async respond(url, req) {
+        if (url.pathname === "/experimental/workspace") return Response.json([{ id: "ws_first" }])
+        if (url.pathname === "/session/ses_first")
+          return Response.json({ ...sessionRow("ses_first", DIR, 100), workspaceID: "ws_first" })
+        if (url.pathname !== "/question/never-ask") return undefined
+        if (url.searchParams.get("workspace") !== "ws_first") return Response.json(true)
+        if (req.method === "POST") enabled = await requestedValue(req)
+        return Response.json(enabled)
+      },
+    })
+    const h = await mountApp(http, { sessionID: "ses_first", neverAsk: true })
+    try {
+      const mode = h.local.neverAsk
+      await wait(() => enabled && mode.current() === true)
+      await mode.toggle()
+      expect(mode.current()).toBe(false)
+      h.route.navigate({ type: "session", sessionID: "ses_second" })
+      await wait(() => mode.current() === true)
+      h.route.navigate({ type: "session", sessionID: "ses_first" })
+      await wait(() => mode.current() === false)
+      expect(http.posts.filter((r) => r.path === "/question/never-ask").map((p) => p.body)).toEqual([
+        { enabled: true },
+        { enabled: false },
+      ])
+    } finally {
+      h.app.renderer.destroy()
+      h.restore()
+    }
+  }, 20000)
+
+  test("never-ask rechecks when a running session changes workspace without changing its id", async () => {
+    let workspaceID = "ws_a"
+    const http = createFetch({
+      respond(url, req) {
+        const row = { ...sessionRow("ses_same", DIR, 100), workspaceID }
+        if (url.pathname === "/experimental/workspace") return Response.json([{ id: "ws_a" }, { id: "ws_b" }])
+        if (url.pathname === "/session") return Response.json([row])
+        if (url.pathname === "/session/ses_same") return Response.json(row)
+        if (url.pathname === "/question/never-ask" && req.method === "GET")
+          return Response.json(url.searchParams.get("workspace") === "ws_a")
+        return undefined
+      },
+    })
+    const h = await mountApp(http, { sessionID: "ses_same" })
+    try {
+      await wait(() => h.local.neverAsk.current() === true)
+      workspaceID = "ws_b"
+      await h.sync.session.refresh()
+      await wait(() => h.local.neverAsk.current() === false)
+      expect(http.gets.some((r) => r.path === "/question/never-ask" && r.search.includes("workspace=ws_b"))).toBe(true)
+    } finally {
+      h.app.renderer.destroy()
+      h.restore()
+    }
+  }, 20000)
+
+  test.each(["lookup", "write", "lost"])("never-ask resumes once after a refused directory switch during %s", async (stage) => {
+    const gate = Promise.withResolvers<void>()
+    let lookups = 0
+    let attempts = 0
+    let settled = 0
+    let enabled = false
+    const http = createFetch({
+      async respond(url, req) {
+        if (url.pathname === "/session/ses_return" && ++lookups === 1 && stage === "lookup") await gate.promise
+        if (url.pathname !== "/question/never-ask") return undefined
+        if (req.method === "POST") {
+          attempts++
+          if (stage !== "lookup") await gate.promise
+          if (stage === "lost" && attempts === 1) return Response.json({}, { status: 503 })
+          enabled = await requestedValue(req)
+        }
+        return Response.json(enabled)
+      },
+    })
+    const h = await mountApp(http, { sessionID: "ses_return", neverAsk: true, onNeverAskConfirmed: () => settled++ })
+    try {
+      await wait(() => stage === "lookup" ? lookups > 0 : attempts > 0)
+      h.sdk.switchDirectory("/tmp/refused")
+      h.sdk.switchDirectory(DIR)
+      await wait(() => lookups > 1)
+      gate.resolve()
+      if (stage === "lost") {
+        // A read of false after re-verification is not an explicit opt-out.
+        await wait(() => h.toast.currentToast?.variant === "error")
+        expect(settled).toBe(0)
+        await h.local.neverAsk.toggle()
+      }
+      await wait(() => settled === 1 && h.local.neverAsk.current() === true)
+      const writes = http.posts.filter((r) => r.path === "/question/never-ask")
+      expect(writes.map((r) => r.directory)).toEqual(stage === "lost" ? [DIR, DIR] : [DIR])
+    } finally {
+      gate.resolve()
+      h.app.renderer.destroy()
+      h.restore()
+    }
+  }, 20000)
+
+  test.each([false, true])("never-ask waits for a confirmed opt-out before claiming (retry=%s)", async (retry) => {
+    const first = Promise.withResolvers<void>()
+    const second = Promise.withResolvers<void>()
+    let settled = 0
+    let attempts = 0
+    const http = createFetch({
+      async respond(url, req) {
+        if (url.pathname !== "/question/never-ask" || req.method !== "POST") return undefined
+        await (++attempts === 1 ? first : second).promise
+        if (retry && attempts === 2) return Response.json({}, { status: 503 })
+        return Response.json(await requestedValue(req))
+      },
+    })
+    const h = await mountApp(http, { sessionID: "ses_launch", neverAsk: true, onNeverAskConfirmed: () => settled++ })
+    try {
+      await wait(() => attempts === 1)
+      const toggle = h.local.neverAsk.toggle()
+      first.resolve()
+      await wait(() => attempts === 2)
+      expect(settled).toBe(0)
+      expect(h.local.neverAsk.starting()).toBe(true)
+      second.resolve()
+      await toggle
+      if (retry) {
+        expect(settled).toBe(0)
+        expect(h.local.neverAsk.failed()).toBe(true)
+        await h.local.neverAsk.toggle()
+        expect(attempts).toBe(3)
+      }
+      expect(h.local.neverAsk.current()).toBe(false)
+      expect(settled).toBe(1)
+    } finally {
+      first.resolve()
+      second.resolve()
+      h.app.renderer.destroy()
+      h.restore()
+    }
+  }, 20000)
+
+  test("never-ask never submits a fork prompt to home and prefers the explicit parent", async () => {
+    const gate = Promise.withResolvers<void>()
+    const http = createFetch({
+      sessions: { [DIR]: ["ses_explicit", "ses_latest"] },
+      async respond(url, req) {
+        if (url.pathname.endsWith("/fork")) {
+          await gate.promise
+          return Response.json({ id: "ses_child" })
+        }
+        if (url.pathname === "/question/never-ask" && req.method === "POST") return Response.json(true)
+        return undefined
+      },
+    })
+    const h = await mountApp(http, {
+      continue: true,
+      sessionID: "ses_explicit",
+      fork: true,
+      neverAsk: true,
+      prompt: SUBMIT,
+    })
+    try {
+      await wait(() => http.posts.some((r) => r.path.endsWith("/fork")) && h.sync.status === "complete")
+      await h.app.renderOnce()
+      expect(http.posts.map((r) => r.path)).toEqual(["/session/ses_explicit/fork"])
+      h.sdk.switchDirectory("/tmp/refused")
+      h.sdk.switchDirectory(DIR)
+      gate.resolve()
+      await wait(() => h.local.neverAsk.current() === true && h.promptRef.current?.current.input === SUBMIT)
+      expect(h.route.data).toMatchObject({ type: "session", sessionID: "ses_child" })
+      const changes = http.posts.filter((r) => r.path !== "/experimental/model-selection")
+      expect(changes.map((r) => r.path)).toEqual(["/session/ses_explicit/fork", "/question/never-ask"])
+    } finally {
+      gate.resolve()
+      h.promptRef.current?.reset()
+      h.app.renderer.destroy()
+      h.restore()
+    }
+  }, 20000)
+
+  test("never-ask honors an opt-out already checking a canonical path when navigating away", async () => {
+    const canonical = "/tmp/canonical"
+    const gate = Promise.withResolvers<void>()
+    let delayed = false
+    let waiting = false
+    const http = createFetch({
+      async respond(url, req) {
+        if (url.pathname === "/session/ses_here") return Response.json(sessionRow("ses_here", canonical, 100))
+        if (url.pathname === "/question/never-ask") return Response.json(req.method === "GET")
+        if (url.pathname !== "/path") return undefined
+        if (delayed) {
+          waiting = true
+          await gate.promise
+        }
+        return Response.json({ directory: canonical, worktree: canonical, state: "/state", config: "/config", home: "/" })
+      },
+    })
+    const h = await mountApp(http, { sessionID: "ses_here" })
+    try {
+      await wait(() => h.local.neverAsk.current() === true)
+      delayed = true
+      const change = h.local.neverAsk.toggle()
+      await wait(() => waiting)
+      h.sdk.switchDirectory("/tmp/other")
+      gate.resolve()
+      await change
+      expect(http.posts.filter((r) => r.path === "/question/never-ask")).toEqual([
+        { method: "POST", path: "/question/never-ask", body: { enabled: false }, directory: DIR },
+      ])
+      expect(h.local.neverAsk.current()).toBeUndefined()
+    } finally {
+      gate.resolve()
+      h.app.renderer.destroy()
+      h.restore()
+    }
+  }, 20000)
+
+  test.each(["transport", "status", "mismatch"])("never-ask waits for a confirmed retry after %s failure", async (kind) => {
+    let attempts = 0
+    let settled = 0
+    const http = createFetch({
+      async respond(url, req) {
+        if (url.pathname !== "/question/never-ask") return undefined
+        // The first POST might have landed even though its reply was lost.
+        if (req.method === "GET") return Response.json(true)
+        if (++attempts > 1) return Response.json(await requestedValue(req))
+        if (kind === "transport") throw new Error("offline")
+        if (kind === "status") return Response.json({ error: "unavailable" }, { status: 503 })
+        return Response.json(false)
+      },
+    })
+    const h = await mountApp(http, { sessionID: "ses_retry", neverAsk: true, onNeverAskConfirmed: () => settled++ })
+    try {
+      await wait(() => h.toast.currentToast?.variant === "error")
+      expect(settled).toBe(0)
+      expect(h.local.neverAsk.starting()).toBe(false)
+      expect(h.local.neverAsk.current()).toBeUndefined()
+      expect(h.toast.currentToast?.message).toContain("/never-ask")
+      await Promise.all([h.local.neverAsk.toggle(), h.local.neverAsk.toggle()])
+      expect(h.local.neverAsk.current()).toBe(true)
+      expect(attempts).toBe(2)
+      expect(settled).toBe(1)
+      await h.local.neverAsk.toggle()
+      expect(h.local.neverAsk.current()).toBe(false)
+      expect(settled).toBe(1)
+    } finally {
+      h.app.renderer.destroy()
+      h.restore()
+    }
+  }, 20000)
+
+  test("never-ask retries a pasted command on home without creating a session", async () => {
+    let attempts = 0
+    const http = createFetch({
+      respond(url, req) {
+        if (url.pathname === "/question/never-ask" && req.method === "POST") return Response.json(++attempts > 1)
+        return undefined
+      },
+    })
+    const h = await mountApp(http, { neverAsk: true })
+    try {
+      await wait(() => h.toast.currentToast?.variant === "error" && !!h.promptRef.current && !!h.local.agent.current())
+      const prompt = h.promptRef.current!
+      prompt.set({ input: "/never-ask ", parts: [] })
+      prompt.submit()
+      await wait(() => h.local.neverAsk.current() === true)
+      expect(attempts).toBe(2)
+      expect(prompt.current.input).toBe("")
+      expect(http.posts.some((p) => p.path === "/session")).toBe(false)
+    } finally {
+      h.promptRef.current?.reset()
+      h.app.renderer.destroy()
+      h.restore()
+    }
+  }, 20000)
+
+  test("never-ask keeps the launch prompt in the editor until a successful retry", async () => {
+    const first = Promise.withResolvers<void>()
+    let attempts = 0
+    const http = createFetch({
+      async respond(url, req) {
+        if (url.pathname !== "/question/never-ask" || req.method !== "POST") return undefined
+        if (++attempts > 1) return Response.json(await requestedValue(req))
+        await first.promise
+        return Response.json({}, { status: 503 })
+      },
+    })
+    const h = await mountApp(http, { neverAsk: true, prompt: SUBMIT })
+    try {
+      await wait(() => attempts === 1 && h.local.model.ready && h.promptRef.current?.current.input === SUBMIT)
+      expect(http.posts.some((p) => p.path === "/session")).toBe(false)
+      first.resolve()
+      await wait(() => h.toast.currentToast?.variant === "error")
+      await h.app.renderOnce()
+      expect(h.promptRef.current?.current.input).toBe(SUBMIT)
+      expect(http.posts.some((p) => p.path === "/session" || p.path.endsWith("/prompt_async"))).toBe(false)
+      await h.local.neverAsk.toggle()
+      await wait(() => http.posts.some((p) => p.path.endsWith("/prompt_async")))
+      expect(http.posts.filter((p) => p.path === "/session")).toHaveLength(1)
+      const sent = http.posts.filter((p) => p.path.endsWith("/prompt_async"))
+      expect(sent).toHaveLength(1)
+      expect(JSON.stringify(sent[0].body)).toContain(SUBMIT)
+    } finally {
+      first.resolve()
+      h.promptRef.current?.reset()
+      h.app.renderer.destroy()
+      h.restore()
+    }
+  }, 20000)
+
+  test.each(["modified", "restored", "attachment", "switch"])(
+    "never-ask preserves edits and never sends the original prompt to another directory (%s)",
+    async (change) => {
+      const gate = Promise.withResolvers<void>()
+      let writing = false
+      const http = createFetch({
+        async respond(url, req) {
+          if (url.pathname !== "/question/never-ask" || req.method !== "POST") return undefined
+          writing = true
+          await gate.promise
+          return Response.json(true)
+        },
+      })
+      const h = await mountApp(http, { neverAsk: true, prompt: SUBMIT })
+      try {
+        await wait(() => writing && h.local.model.ready && h.promptRef.current?.current.input === SUBMIT)
+        const editor = h.promptRef.current!
+        if (change === "switch") h.sdk.switchDirectory("/tmp/example")
+        else if (change === "attachment") {
+          editor.set({
+            input: SUBMIT,
+            parts: [{
+              type: "file",
+              mime: "text/plain",
+              url: "file:///tmp/example",
+              source: {
+                type: "file",
+                path: "/tmp/example",
+                text: { start: 0, end: SUBMIT.length, value: SUBMIT },
+              },
+            }],
+          })
+        } else {
+          editor.set({ input: "revised", parts: [] })
+          if (change === "restored") editor.set({ input: SUBMIT, parts: [] })
+        }
+        gate.resolve()
+        await wait(() => h.local.neverAsk.current() === (change !== "switch"))
+        await h.app.renderOnce()
+        expect(http.posts.some((p) => p.path === "/session" || p.path.endsWith("/prompt_async"))).toBe(false)
+        expect(editor.current.input).toBe(change === "modified" ? "revised" : SUBMIT)
+        expect(editor.current.parts.length).toBe(change === "attachment" ? 1 : 0)
+      } finally {
+        gate.resolve()
+        h.promptRef.current?.reset()
+        h.app.renderer.destroy()
+        h.restore()
+      }
+    },
+    20000,
+  )
+
+  test("a fresh app without the flag still submits its own launch prompt once", async () => {
+    const http = createFetch()
+    const h = await mountApp(http, { prompt: SUBMIT })
+    try {
+      await wait(() => http.posts.some((p) => p.path.endsWith("/prompt_async")))
+      expect(http.posts.filter((p) => p.path === "/question/never-ask")).toEqual([])
+      expect(http.posts.filter((p) => p.path === "/session")).toHaveLength(1)
+      expect(http.posts.filter((p) => p.path.endsWith("/prompt_async"))).toHaveLength(1)
+    } finally {
+      h.promptRef.current?.reset()
+      h.app.renderer.destroy()
+      h.restore()
+    }
+  }, 20000)
+
+  test.each([false, true])("never-ask ignores late success until an explicit retry (replace client=%s)", async (replace) => {
+    const first = Promise.withResolvers<void>()
+    let attempts = 0
+    const claims: string[] = []
+    const http = createFetch({
+      async respond(url, req) {
+        if (url.pathname !== "/question/never-ask" || req.method !== "POST") return undefined
+        if (++attempts === 1) await first.promise
+        return Response.json(await requestedValue(req))
+      },
+    })
+    const h = await mountApp(http, { sessionID: "ses_late", neverAsk: true, onNeverAskConfirmed: ({ id }) => claims.push(id) })
+    try {
+      const mode = h.local.neverAsk
+      await wait(() => attempts === 1)
+      if (replace) {
+        const previous = h.sdk.client
+        h.sdk.switchDirectory(DIR)
+        expect(h.sdk.client).not.toBe(previous)
+        await wait(() => http.gets.filter((r) => r.path === "/session/ses_late").length > 1)
+      }
+      await wait(() => h.toast.currentToast?.variant === "error", 20000)
+      const warning = h.toast.currentToast?.message
+      expect(warning).toContain("/never-ask")
+      expect(mode.starting()).toBe(false)
+      expect(mode.canAutoSubmit()).toBe(false)
+      expect(claims).toEqual([])
+      await mode.toggle()
+      expect(attempts).toBe(1)
+      first.resolve()
+      await wait(() => h.toast.currentToast?.variant === "error" && h.toast.currentToast.message !== warning)
+      expect(mode.current()).toBeUndefined()
+      expect(claims).toEqual([])
+      await mode.toggle()
+      expect(mode.current()).toBe(true)
+      expect(attempts).toBe(2)
+      expect(claims).toEqual(["ses_late"])
+    } finally {
+      first.resolve()
+      h.app.renderer.destroy()
+      h.restore()
+    }
+  }, 35000)
+
+  test.each(["workspace", "directory"])("never-ask ignores an old launch reply after the session changes %s", async (change) => {
+    let directory = DIR
+    const gate = Promise.withResolvers<void>()
+    let workspaceID = "ws_first"
+    const claims: string[] = []
+    const writes: (string | null)[] = []
+    const http = createFetch({
+      async respond(url, req) {
+        const row = { ...sessionRow("ses_moved", directory, 100), workspaceID }
+        if (url.pathname === "/experimental/workspace") return Response.json([{ id: "ws_first" }, { id: "ws_next" }])
+        if (url.pathname === "/session") return Response.json([row])
+        if (url.pathname === "/session/ses_moved") return Response.json(row)
+        if (url.pathname !== "/question/never-ask" || req.method !== "POST") return undefined
+        writes.push(url.searchParams.get("workspace"))
+        await gate.promise
+        return Response.json(true)
+      },
+    })
+    const h = await mountApp(http, { sessionID: "ses_moved", neverAsk: true, onNeverAskConfirmed: ({ id }) => claims.push(id) })
+    try {
+      await wait(() => writes.length === 1)
+      if (change === "workspace") workspaceID = "ws_next"
+      else directory = "/tmp/moved"
+      await h.sync.session.refresh()
+      if (change === "directory") gate.resolve()
+      await wait(() => h.local.neverAsk.current() === false)
+      gate.resolve()
+      await h.app.renderOnce()
+      expect(h.local.neverAsk.current()).toBe(false)
+      expect(h.local.neverAsk.canAutoSubmit()).toBe(false)
+      expect(writes).toEqual(["ws_first"])
+      expect(claims).toEqual([])
+    } finally {
+      gate.resolve()
+      h.app.renderer.destroy()
+      h.restore()
+    }
+  }, 20000)
 })

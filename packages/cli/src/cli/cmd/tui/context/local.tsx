@@ -10,6 +10,9 @@ import { iife } from "@/util/iife"
 import { useToast } from "../ui/toast"
 import { useArgs } from "./args"
 import { useSDK } from "./sdk"
+import { useRoute } from "./route"
+import { useProject } from "./project"
+import { createNeverAsk } from "./never-ask"
 import { RGBA } from "@opentui/core"
 import { Filesystem } from "@/util"
 import * as Model from "../util/model"
@@ -426,37 +429,29 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       },
     }
 
-    // never-ask: when on, the question tool returns a [Never-Ask] directive
-    // instead of blocking, and the model resolves decisions itself. The local
-    // signal drives the footer indicator; set() mirrors it to the server.
-    const neverAsk = iife(() => {
-      const [enabled, setEnabled] = createSignal(false)
-      return {
-        current: enabled,
-        set(value: boolean) {
-          const previous = enabled()
-          setEnabled(value)
-          // Roll back the local signal if the server rejects the change, so the
-          // footer never claims a state the question tool isn't actually in.
-          void sdk.client.question.setNeverAsk({ enabled: value }).catch(() => {
-            setEnabled(previous)
-            toast.show({
-              variant: "error",
-              message: `Failed to ${value ? "enable" : "disable"} never-ask`,
-              duration: 4000,
-            })
-          })
-        },
-        toggle() {
-          this.set(!enabled())
-          return enabled()
-        },
-      }
+    const route = useRoute()
+    const project = useProject()
+    const neverAsk = createNeverAsk({
+      args: useArgs(),
+      sdk,
+      route: () => route.data,
+      ready: () => sync.ready,
+      workspace: () => project.workspace.current(),
+      changed(enabled) {
+        toast.show({
+          variant: enabled ? "warning" : "info",
+          message: enabled ? t("tui.command.never_ask.toast_on") : t("tui.command.never_ask.toast_off"),
+          duration: 4000,
+        })
+      },
+      failed(reason) {
+        toast.show({ variant: "error", message: t(`tui.command.never_ask.${reason ?? "failed"}`) })
+      },
     })
 
     // skip-permissions: when on, permission asks auto-allow at runtime
     // (instance-wide — subagents inherit). Deny rules and forced-ask
-    // permissions still apply. Same optimistic-update pattern as neverAsk.
+    // permissions still apply.
     const skipPermissions = iife(() => {
       const [enabled, setEnabled] = createSignal(false)
       return {
