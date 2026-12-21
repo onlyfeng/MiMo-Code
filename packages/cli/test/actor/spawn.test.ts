@@ -2436,7 +2436,8 @@ describe("Actor.spawn return-format injection (F21)", () => {
         const tags = (subAgentUser?.parts ?? []).flatMap((part) => SessionReminder.tag(part) ?? [])
         expect(tags).toContainEqual({ key: "session-env", rev: Instance.directory })
         expect(tags.some((tag) => tag.key === "memory-paths")).toBe(false)
-        expect(JSON.stringify(yield* llm.inputs)).toContain(`- Session directory: ${Instance.directory}`)
+        const directoryLine = JSON.stringify(`- Session directory: ${Instance.directory}`).slice(1, -1)
+        expect(JSON.stringify(yield* llm.inputs)).toContain(directoryLine)
       }),
       { git: true, config: providerCfg },
     ),
@@ -2705,7 +2706,8 @@ describe("Actor resume", () => {
           const serialized = JSON.stringify(request)
           expect(serialized).toContain("frozen-resume-system")
           expect(serialized).toContain(JSON.stringify(parentEnvironment).slice(1, -1))
-          expect(serialized).toContain(`- Session directory: ${Instance.directory}`)
+          const directoryLine = JSON.stringify(`- Session directory: ${Instance.directory}`).slice(1, -1)
+          expect(serialized).toContain(directoryLine)
           expect(serialized.split("Session environment:")).toHaveLength(3)
         }
         expect((yield* (yield* ActorRegistry.Service).get(spawned.sessionID, spawned.actorID))?.lastOutcome).toBe(
