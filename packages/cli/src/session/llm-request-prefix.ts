@@ -110,19 +110,6 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
       }
     : (lastUserMsg.info as MessageV2.User)
 
-  // Build system using LLM.buildSystemArray (single source of truth shared with stream())
-  const system =
-    input.prebuiltSystem ??
-    (yield* llm.buildSystemArray({
-      agent: input.agent,
-      model: input.model,
-      system: input.additions,
-      user: lastUser,
-      sessionID: input.sessionID as string,
-      agentID: lastUser.agentID,
-      compactContext: input.compactContext,
-    }))
-
   // Resolve tools using parent agent's permission and toolAllowlist
   const toolDefs = yield* toolRegistry.registered({
     modelID: input.model.id,
@@ -176,22 +163,8 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
     mcpSearchEntries.filter((entry) => candidates[entry.name]).toSorted((a, b) => a.name.localeCompare(b.name)),
   )
   const deferredEarlier = hasMcpDeferralEvidence(input.msgs)
-  if (!shouldDeferMcpTools(mode, catalog.entries, input.model.limit.context, deferredEarlier)) {
-    const resolved = resolve()
-    return {
-      system,
-      tools: resolved,
-      activeTools: Object.keys(resolved).filter((id) =>
-        compact ? localToolNames.has(id) && GPT_TOP_LEVEL_TOOLS.has(id) : id !== MCP_TOOL_SEARCH_ID,
-      ),
-      inheritedMessages,
-      currentTurnMessages: converted.currentTurnMessages,
-      recoveryFloorMessages: converted.recoveryFloorMessages,
-      loadedMcpTools: [],
-    }
-  }
-
-  const searchActive = input.model.capabilities.toolcall && candidates[MCP_TOOL_SEARCH_ID] !== undefined
+  const deferred = shouldDeferMcpTools(mode, catalog.entries, input.model.limit.context, deferredEarlier)
+  const searchActive = deferred && input.model.capabilities.toolcall && candidates[MCP_TOOL_SEARCH_ID] !== undefined
   if (searchActive && !compact) {
     rawTools[MCP_TOOL_USE_ID] = tool({
       description: MCP_TOOL_USE_DESCRIPTION,
@@ -199,20 +172,35 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
     })
     localToolNames.add(MCP_TOOL_USE_ID)
   }
-  const tools = Object.fromEntries(
-    Object.entries(resolve(searchActive ? [MCP_TOOL_SEARCH_ID, ...(!compact ? [MCP_TOOL_USE_ID] : [])] : [])).filter(
-      ([id]) => id !== MCP_TOOL_SEARCH_ID || searchActive,
-    ),
-  )
+  const tools = deferred
+    ? Object.fromEntries(
+        Object.entries(resolve(searchActive ? [MCP_TOOL_SEARCH_ID, ...(!compact ? [MCP_TOOL_USE_ID] : [])] : [])).filter(
+          ([id]) => id !== MCP_TOOL_SEARCH_ID || searchActive,
+        ),
+      )
+    : resolve()
+  const activeTools = Object.keys(tools).filter((id) => {
+    if (compact) return localToolNames.has(id) && GPT_TOP_LEVEL_TOOLS.has(id)
+    return deferred ? localToolNames.has(id) : id !== MCP_TOOL_SEARCH_ID
+  })
+  // Freeze guidance with the same visible tools as the request, after permission and user filters.
+  const system =
+    input.prebuiltSystem ??
+    (yield* llm.buildSystemArray({
+      agent: input.agent,
+      model: input.model,
+      system: input.additions,
+      user: lastUser,
+      sessionID: input.sessionID,
+      agentID: lastUser.agentID,
+      compactContext: input.compactContext,
+      activeTools,
+    }))
 
   return {
     system,
     tools,
-    activeTools: Object.keys(tools).filter((id) =>
-      compact
-        ? localToolNames.has(id) && GPT_TOP_LEVEL_TOOLS.has(id)
-        : localToolNames.has(id),
-    ),
+    activeTools,
     inheritedMessages,
     currentTurnMessages: converted.currentTurnMessages,
     recoveryFloorMessages: converted.recoveryFloorMessages,

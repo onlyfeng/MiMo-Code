@@ -1897,7 +1897,7 @@ Keep planning proportional to task complexity: for simple combinations, two or t
           messageID: userMessage.info.id,
           sessionID: userMessage.info.sessionID,
           type: "text",
-          text: `<system-reminder>Plan mode is still active (read-only; only writable file: ${plan}). Do NOT implement. End your turn with Question tool or PlanExit.</system-reminder>`,
+          text: `<system-reminder>Plan mode is still active (read-only; only writable file: ${plan}). Do NOT implement. Clarify decisions only the user can resolve. Use \`plan_exit\` for plan approval.</system-reminder>`,
           synthetic: true,
         })
         userMessage.parts.push(part)
@@ -1935,7 +1935,7 @@ You should build your plan incrementally by writing to or editing this file. NOT
 ## Plan Workflow
 
 ### Phase 1: Initial Understanding
-Goal: Gain a comprehensive understanding of the user's request by reading through code and asking them questions. Critical: In this phase you should only use the explore subagent type.
+Goal: Understand the user's request by reading the code and the conversation. Critical: In this phase you should only use the explore subagent type.
 
 1. Focus on understanding the user's request and the code associated with their request
 
@@ -1945,7 +1945,7 @@ Goal: Gain a comprehensive understanding of the user's request by reading throug
  - Quality over quantity - 3 agents maximum, but you should try to use the minimum number of agents necessary (usually just 1)
  - If using multiple agents: Provide each agent with a specific search focus or area to explore. Example: One agent searches for existing implementations, another explores related components, a third investigates testing patterns
 
-3. After exploring the code, use the Question tool to clarify ambiguities in the user request up front.
+3. After exploring the code, identify any ambiguities that only the user can resolve.
 
 ### Phase 2: Design
 Goal: Design an implementation approach.
@@ -1978,7 +1978,7 @@ In the agent prompt:
 Goal: Review the plan(s) from Phase 2 and ensure alignment with the user's intentions.
 1. Read the critical files identified by agents to deepen your understanding
 2. Ensure that the plans align with the user's original request
-3. Use Question tool to clarify any remaining questions with the user
+3. Discuss the options with the user. Use \`question\` when available for decisions you cannot resolve from the codebase or context.
 
 ### Phase 4: Final Plan
 Goal: Write your final plan to the plan file (the only file you can edit).
@@ -1988,12 +1988,7 @@ Goal: Write your final plan to the plan file (the only file you can edit).
 - Include a verification section describing how to test the changes end-to-end (run the code, use MCP tools, run tests)
 
 ### Phase 5: Call PlanExit tool
-At the very end of your turn, once you have asked the user questions and are happy with your final plan file - you should always call PlanExit to indicate to the user that you are done planning.
-This is critical - your turn should only end with either asking the user a question or calling PlanExit. Do not stop unless it's for these 2 reasons.
-
-**Important:** Use Question tool to clarify requirements/approach, use PlanExit to request plan approval. Do NOT use Question tool to ask "Is this plan okay?" - that's what PlanExit does.
-
-NOTE: At any point in time through this workflow you should feel free to ask the user questions or clarifications. Don't make large assumptions about user intent. The goal is to present a well researched plan to the user, and tie any loose ends before implementation begins.
+End your turn by requesting a necessary clarification or by submitting the finished plan. Use \`plan_exit\` for plan approval. Never substitute a question for that approval.
 </system-reminder>`,
         synthetic: true,
       })

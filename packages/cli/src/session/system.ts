@@ -31,8 +31,21 @@ export function provider(_model: Provider.Model, harness?: HarnessMode, compact 
   return [compact ? PROMPT_COMPACT : PROMPT_DEFAULT]
 }
 
-export function agent(agent: Agent.Info, model: Provider.Model, harness?: HarnessMode, compact = false) {
-  return agent.prompt ? [agent.prompt] : provider(model, harness, compact)
+export function agent(
+  agent: Agent.Info,
+  model: Provider.Model,
+  harness?: HarnessMode,
+  compact = false,
+  activeTools?: readonly string[],
+) {
+  if (agent.prompt) return [agent.prompt]
+  const prompt = provider(model, harness, compact)
+  if (model.capabilities.toolcall && activeTools?.includes("question")) {
+    prompt.push(
+      "When tool calls are allowed, `question` is available, and a decision or clarification requires the user's input, use the `question` tool instead of asking in plain text, even at the end of a turn. First resolve what you can from the codebase or context.",
+    )
+  }
+  return prompt
 }
 
 export interface Interface {

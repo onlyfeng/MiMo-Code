@@ -166,6 +166,14 @@ describe("buildLLMRequestPrefix", () => {
         }
         const prefix = await AppRuntime.runPromise(buildLLMRequestPrefix(input))
 
+        const denied = await AppRuntime.runPromise(buildLLMRequestPrefix({
+          ...input,
+          permission: [{ permission: "question", action: "deny", pattern: "*" }],
+        }))
+        expect(denied.activeTools).not.toContain("question")
+        expect(denied.system.join("\n")).not.toContain("use the `question` tool")
+        expect(prefix.activeTools).toContain("question")
+        expect(prefix.system.join("\n")).toContain("use the `question` tool")
         expect(prefix.tools.skill).toBeUndefined()
         expect(prefix.tools.skill_search).toBeUndefined()
         expect(prefix.tools.mcp_visible?.description).toBe("captured visible MCP tool")
