@@ -5,8 +5,14 @@ export const { use: usePromptRef, provider: PromptRefProvider } = createSimpleCo
   name: "PromptRef",
   init: () => {
     let current: PromptRef | undefined
+    let initialized = false
 
     return {
+      takeLaunchPrompt() {
+        if (initialized) return false
+        initialized = true
+        return true
+      },
       get current() {
         return current
       },

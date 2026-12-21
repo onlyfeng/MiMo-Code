@@ -78,6 +78,7 @@ The dated notes that entries carried through 2026-11-26 (178 notes and one super
 | FC-055 | `@ai-sdk/google` 3.0.73 `thinkingLevel` patch and `GOOGLE_SDK_EFFORTS` in `provider/transform.ts` | Fork patch of the dependency upstream pins unpatched | Send a declared Gemini `xhigh` through the direct Google SDKs; gateways fronting Gemini keep four levels; retire when upstream pins `@ai-sdk/google` >= 3.0.146 and allows `xhigh` |
 | FC-056 | file-hook artifact import in `plugin/index.ts` (`importFromDisk`) | Fork fix for compiled Windows binaries; upstream imports the artifact directly | Keep hook artifacts next to their hook and import them from on-disk code until Bun's embedded resolver sees new files |
 | FC-057 | GPT-6.2 Responses developer prefix on OpenAI OAuth and Copilot | Fork adaptation of Responses request construction | Send the final prefix once in `input` for matching API model IDs |
+| FC-058 | Never Ask preference, workspace routing and TUI launch | Shared lifecycle and startup protection | Verify the exact target, wait for confirmation and preserve unsent edits |
 
 Grouped sections: [Actor and inbox](#actor-and-inbox) holds FC-001, FC-024, FC-031, FC-037, FC-038 and FC-043; [Checkpoint writer and ladder](#checkpoint-writer-and-ladder) holds FC-002, FC-021, FC-027, FC-028, FC-029, FC-036, FC-044, FC-045, FC-046 and FC-047. Every other entry keeps its own section in numeric order. Retired identifiers FC-003 (2026-09-15) and FC-018 (2026-09-24) are not reused; their entries moved verbatim to [the shared history](fork-registry-history.md#2026-11-07-registry-normalization). Retired identifier FC-050 (2026-12-10) is not reused; its entry moved verbatim to [the shared history](fork-registry-history.md#2026-12-10-legacy-session-records-migration).
 
@@ -3582,3 +3583,26 @@ own source list remains the complete watch surface.
 - Retirement condition: upstream or the pinned SDKs provide the same
   post-plugin prefix placement on both affected routes, with the alias,
   follow-up and unaffected-route request checks still passing.
+
+## FC-058 — Never Ask scope and launch confirmation
+
+- Status: active
+- Canonical owner: fork `main`, inherited by `dev/compat`.
+- Contract: the question service keeps each directory and workspace choice
+  through instance reloads. Pending questions expire with their instance.
+  A new service starts with the setting off. A forwarded read and write use
+  the same remote directory. Permissions and plan approval stay independent.
+- Launch: a verified session receives the option once. Continue and fork
+  resolve the destination before writing. Each scope serializes updates.
+  A failed, mismatched or stalled reply holds automatic submission and any
+  dependent callback. Retry repeats the requested value, including off.
+  Late completion does not release a timed-out launch. Only an untouched
+  home prompt may be sent automatically, once per app.
+- Watch surfaces: question service, workspace router, TUI SDK, session lookup,
+  prompt, home and `context/never-ask.ts`. Keep process ownership outside the
+  shared TUI.
+- Evidence: `question/question.test.ts`, `server/never-ask.test.ts` and
+  `cli/tui/orchestrator-removal-tui.test.tsx` cover service generations,
+  forwarding, stale destinations, retries, opt-out and edited prompts.
+- Retirement: upstream provides equivalent scope and confirmation behavior
+  with these lifecycle, editor and navigation tests passing.

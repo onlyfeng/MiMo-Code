@@ -10,6 +10,7 @@ import {
   Show,
   Switch,
   useContext,
+  untrack,
 } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import path from "path"
@@ -94,6 +95,7 @@ import { Toast, useToast } from "../../ui/toast"
 import { useKV } from "../../context/kv.tsx"
 import * as Editor from "../../util/editor"
 import stripAnsi from "strip-ansi"
+import { withTimeout } from "@/util/timeout"
 import { usePromptRef } from "../../context/prompt"
 import { useExit } from "../../context/exit"
 import { Filesystem } from "@/util"
@@ -167,6 +169,7 @@ export function Session() {
   const route = useRouteData("session")
   const fullRoute = useRoute()
   const navigate = fullRoute.navigate
+  const local = useLocal()
   const sync = useSync()
   const event = useEvent()
   const project = useProject()
@@ -260,13 +263,41 @@ export function Session() {
   const scrollAcceleration = createMemo(() => getScrollAcceleration(tuiConfig))
   const toast = useToast()
   const sdk = useSDK()
+  const openedIn = sdk.directory
+  const [revision, recheck] = createSignal(0)
+  let checked: { id: string; directory: string; workspaceID?: string } | undefined
+
+  // A restore can move the same session to a different workspace. The list
+  // signals a possible move, but only a fresh session lookup may select it.
+  createEffect(() => {
+    const row = session()
+    if (!row) return
+    const { id, directory, workspaceID } = row
+    if (checked?.id === id && (directory !== checked.directory || workspaceID !== checked.workspaceID)) {
+      recheck((value) => value + 1)
+    }
+  })
 
   createEffect(async () => {
-    const previousWorkspace = project.workspace.current()
-    const result = await sdk.client.session.get({ sessionID: route.sessionID }, { throwOnError: true })
-    if (!result.data) {
+    revision()
+    const sessionID = route.sessionID
+    // The continue route is a placeholder until the root list (and any fork) resolves.
+    if (sessionID === "dummy" || sdk.directory !== openedIn) return
+    const client = sdk.client
+    let active = true
+    onCleanup(() => {
+      active = false
+      checked = undefined
+      local.neverAsk.verified(undefined)
+    })
+    // A hung lookup must not leave an unattended restore waiting forever.
+    const restoring = untrack(local.neverAsk.starting)
+    const lookup = <T,>(request: Promise<T>) => restoring ? withTimeout(request, 15_000) : request
+    const result = await lookup(client.session.get({ sessionID }, { throwOnError: true })).catch(() => undefined)
+    if (!active || client !== sdk.client) return
+    if (!result?.data || result.data.id !== sessionID) {
       toast.show({
-        message: `Session not found: ${route.sessionID}`,
+        message: `Could not open session: ${sessionID}`,
         variant: "error",
       })
       navigate({ type: "home" })
@@ -291,10 +322,10 @@ export function Session() {
       // verified-absent.
       // SessionActorsResponses[200] is generated as `unknown`, so the shape is
       // asserted here exactly as sync.tsx does for the same endpoint.
-      sdk.client.session
-        .actors({ sessionID }, { throwOnError: true })
+      lookup(client.session.actors({ sessionID }, { throwOnError: true }))
         .then((res) => res.data as SessionActorInput[] | undefined),
     )
+    if (!active || client !== sdk.client) return
     if (!verdict.renderable) {
       toast.show({
         message: `Cannot open session: ${verdict.reason}`,
@@ -304,7 +335,12 @@ export function Session() {
       return
     }
 
-    if (result.data.workspaceID !== previousWorkspace) {
+    // Use the checked session even if the cached list is stale. Read the
+    // project selection after the await: bootstrap may clear a missing
+    // workspace, which must not retrigger this effect or seed the default.
+    checked = result.data
+    local.neverAsk.verified(checked, client)
+    if (checked.workspaceID !== project.workspace.current()) {
       project.workspace.set(result.data.workspaceID)
 
       // Sync all the data for this workspace. Note that this
@@ -315,7 +351,9 @@ export function Session() {
         await sync.bootstrap({ fatal: false })
       } catch (e) {}
     }
-    await sync.session.sync(route.sessionID)
+    if (!active || client !== sdk.client) return
+    await sync.session.sync(sessionID)
+    if (!active || client !== sdk.client) return
     if (scroll) scroll.scrollBy(100_000)
   })
 
@@ -449,8 +487,6 @@ export function Session() {
       scroll.scrollTo(scroll.scrollHeight)
     }, 50)
   }
-
-  const local = useLocal()
 
   function moveFirstChild() {
     const list = actors().filter((a) => a.mode === "subagent")

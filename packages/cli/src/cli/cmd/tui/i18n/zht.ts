@@ -279,6 +279,11 @@ export const dict = {
   "tui.command.never_ask.toast_on":
     "已開啟跳過提問 — 我不會再向你提問，會自行選擇最佳選項，直到你關閉（/never-ask）。權限請求仍需你確認。",
   "tui.command.never_ask.toast_off": "已關閉跳過提問 — 遇到決策點我會重新向你提問。",
+  "tui.command.never_ask.unknown": "略過提問的狀態尚未確認",
+  "tui.command.never_ask.failed": "無法確認目前工作區的略過提問設定。",
+  "tui.command.never_ask.retry": "已暫停自動執行。使用 /never-ask 重試上次的設定。",
+  "tui.command.never_ask.stalled": "略過提問的請求尚未完成。請在請求結束後使用 /never-ask 重試，或重新開啟終端機介面。",
+  "tui.command.never_ask.pending": "正在設定略過提問。訊息已保留在輸入框中。",
   "tui.command.skip_permissions.title_on": "跳過權限確認：已開啟（自動放行權限請求） - 點擊關閉",
   "tui.command.skip_permissions.title_off": "跳過權限確認：已關閉 - 點擊開啟（自動放行權限請求）",
   "tui.command.skip_permissions.toast_on":
