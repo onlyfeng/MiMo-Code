@@ -2776,10 +2776,11 @@ own source list remains the complete watch surface.
   variant in `packages/cli/src/session/prompt.ts` and the rebuild boundary in
   `packages/cli/src/session/checkpoint.ts`, which decide whether history
   carries a variant at all.
-- Known limit: history cannot tell an explicit Default from a message that lost
-  its variant, as both record none; both show the saved choice. The saved
-  choice is per model and shared across processes, so a later choice of the
-  same model in another session shows instead.
+- An explicit Default travels as `""` on requests and in history. The TUI maps
+  this to its saved-choice marker `"default"` only for display. The choice stays
+  local to a resumed session and model. Same-model continued messages and
+  checkpoint boundaries carry the empty value. An absent field can still
+  inherit settings. Older messages with no recorded choice remain ambiguous.
 - Tests/evidence: `packages/cli/test/cli/tui/variant-resume.test.tsx` mounts the
   production App with `-s` against a fake server and a seeded `model.json`,
   holding the history until the saved choice has loaded: "a last message

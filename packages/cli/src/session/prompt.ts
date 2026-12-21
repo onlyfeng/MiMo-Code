@@ -3336,7 +3336,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       modelID: ModelID
       variant?: string
     }) {
-      if (!model.variant) return undefined
+      if (model.variant == null || model.variant === "") return model.variant
       const full = yield* provider.getModel(model.providerID, model.modelID).pipe(Effect.catchDefect(() => Effect.void))
       return full?.variants?.[model.variant] ? model.variant : undefined
     })
