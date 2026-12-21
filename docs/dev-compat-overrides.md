@@ -776,7 +776,9 @@ behavior inherited from main.
   the server preview; subagent variants come from persisted messages. A
   successfully resolved or persisted absence of a named variant is rendered as
   `variant: none` instead of inventing a provider default. Metadata shrinks
-  before established footer controls on narrow terminals. The same prompt
+  before established footer controls on narrow terminals. Oversized labels
+  truncate in the middle so the model alias and variant remain visible when
+  both ends fit. The same prompt
   submits `language.intl()` as `titleLocale`; presentation metadata does not
   guess or alter that locale.
 - Source surfaces:
