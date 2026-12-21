@@ -194,6 +194,21 @@ function upgradeImportedParts(db: SqlHandle, sessions: readonly string[]) {
       }
     }
   }
+  // The standalone worker has no engine data root. Requeue inline tool media
+  // from written sessions for the destination engine to externalize on resume.
+  if (hasTable(db, "main", "attachment_blob_migration")) {
+    db.exec(`
+      INSERT INTO main.attachment_blob_migration (version, cursor)
+      SELECT 1, min(p.rowid) - 1 FROM main.part p
+      WHERE p.session_id IN (SELECT id FROM mig_ids)
+        AND instr(p.data, ';base64,') > 0
+        AND json_extract(p.data, '$.type') = 'tool'
+        AND json_extract(p.data, '$.state.status') IN ('completed', 'error')
+        AND json_type(p.data, '$.state.attachments') = 'array'
+      HAVING count(*) > 0
+      ON CONFLICT(version) DO UPDATE SET cursor = min(cursor, excluded.cursor)
+    `)
+  }
   if (!hasTable(db, "main", "history_index_migration")) return
   // Older sources may have no history index or only a partial backfill.
   // Match history/extract without loading the engine or sending part bodies

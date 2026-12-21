@@ -831,10 +831,11 @@ describe("session.prompt user image attachment envelope", () => {
   })
 
   test("image envelope derives the local path from a file url when source is absent", () => {
+    const filepath = path.resolve("/tmp/example/image folder/team.png")
     const text = userImageAttachmentEnvelope([
-      { filename: "team.png", mime: "image/png", url: "file:///tmp/example/team.png" },
+      { filename: "team.png", mime: "image/png", url: pathToFileURL(filepath).href },
     ])
-    expect(text).toContain("- team.png (image/png): /tmp/example/team.png")
+    expect(text).toContain(`- team.png (image/png): ${filepath}`)
     expect(text).not.toContain("no local file")
   })
 
@@ -846,15 +847,16 @@ describe("session.prompt user image attachment envelope", () => {
   })
 
   test("image envelope prefers an absolute source.path over the file url", () => {
+    const filepath = path.resolve("/tmp/example/team.png")
     const text = userImageAttachmentEnvelope([
       {
         filename: "team.png",
         mime: "image/png",
-        url: "file:///tmp/example/other.png",
-        source: { type: "file", path: "/tmp/example/team.png" },
+        url: pathToFileURL(path.resolve("/tmp/example/other.png")).href,
+        source: { type: "file", path: filepath },
       },
     ])
-    expect(text).toContain("- team.png (image/png): /tmp/example/team.png")
+    expect(text).toContain(`- team.png (image/png): ${filepath}`)
     expect(text).not.toContain("other.png")
     expect(text).not.toContain("no local file")
   })
@@ -1117,7 +1119,7 @@ describe("session.prompt user image attachment envelope", () => {
             expect(original.url.startsWith("data:image/png;base64,")).toBe(true)
 
             // A client may hand back a stored reference (e.g. a tool screenshot it re-attaches).
-            const reference = AttachmentBlob.put(Buffer.from(original.url.split(",")[1]!, "base64"))
+            const reference = AttachmentBlob.put(Buffer.from(original.url.split(",")[1], "base64"))
             const submit = () =>
               prompt.prompt({
                 sessionID: session.id,

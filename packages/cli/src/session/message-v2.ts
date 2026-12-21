@@ -1149,8 +1149,8 @@ export async function hydrateMedia(input: WithParts[], stripMedia?: boolean, age
   let next = 0
   const worker = async () => {
     while (next < pending.length) {
-      const item = pending[next++]!
-      item.parts[item.index] = await AttachmentBlob.hydrateFilesAsync(item.parts[item.index]!)
+      const item = pending[next++]
+      item.parts[item.index] = await AttachmentBlob.hydrateFilesAsync(item.parts[item.index])
     }
   }
   await Promise.all(Array.from({ length: Math.min(HYDRATE_CONCURRENCY, pending.length) }, worker))

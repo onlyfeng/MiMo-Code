@@ -22,7 +22,7 @@ export const ROOT = path.join(Global.Path.data, "attachments")
 
 export const SCHEME = "mimo-blob:"
 const REFERENCE = /^mimo-blob:\/\/([0-9a-f]{64})$/i
-const DATA_URL = /^data:([^;,]+);base64,/i
+const DATA_URL = /^data:([^;,]+);base64,/
 const BASE64 = /^[a-z0-9+/]+={0,2}$/i
 
 /** `<root>/blobs/<sha[0:2]>/<sha[2:4]>/<sha256>` */
@@ -70,7 +70,7 @@ function intact(sha: string, file: string, stat: fs.Stats) {
 /** Bytes of a stored blob, or undefined when they no longer match its hash. */
 function verifiedBytes(sha: string, bytes: Buffer, stat: fs.Stats, file: string) {
   if (verified.get(file) === stamp(stat)) return bytes
-  if (sha256Of(bytes) !== sha) return
+  if (sha256Of(bytes) !== sha) return undefined
   verified.set(file, stamp(stat))
   return bytes
 }
@@ -112,10 +112,10 @@ export function put(bytes: Uint8Array, root = ROOT) {
     fs.renameSync(temp, file)
   } catch (error) {
     fs.rmSync(temp, { force: true })
-    // Blobs are immutable and content-addressed: another writer that got there
-    // first (Windows reports EPERM/EEXIST while it holds the target) produced the
-    // same bytes, so its file is ours too.
-    if (fs.statSync(file, { throwIfNoEntry: false })?.size !== bytes.byteLength) throw error
+    // A concurrent writer may have won. A locked, corrupt target of the
+    // same length must never cause the caller to discard the inline bytes.
+    const winner = fs.statSync(file, { throwIfNoEntry: false })
+    if (winner?.size !== bytes.byteLength || !intact(sha, file, winner)) throw error
     return reference
   }
   try {
@@ -190,7 +190,7 @@ function isMedia(value: unknown): value is Media {
 function toolAttachments(part: object): unknown[] | undefined {
   const value: PartShape = part
   const state = value.state
-  if (value.type !== "tool" || !state || (state.status !== "completed" && state.status !== "error")) return
+  if (value.type !== "tool" || !state || (state.status !== "completed" && state.status !== "error")) return undefined
   return Array.isArray(state.attachments) ? state.attachments : undefined
 }
 

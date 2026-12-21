@@ -1,11 +1,14 @@
 import { HistoryIndexMigrationTable } from "../../src/history/fts.sql"
 import { describe, test, expect, beforeEach, afterEach } from "bun:test"
 import { Database } from "bun:sqlite"
-import { drizzle, SQLiteBunDatabase } from "drizzle-orm/bun-sqlite"
+import { drizzle } from "drizzle-orm/bun-sqlite"
 import { migrate } from "drizzle-orm/bun-sqlite/migrator"
 import path from "path"
 import fs from "fs/promises"
 import { readFileSync, readdirSync } from "fs"
+import { createHash } from "node:crypto"
+import { migrateBatch } from "../../src/session/attachment-blob-migration"
+import { AttachmentBlob } from "../../src/session/attachment-blob"
 import { JsonMigration } from "../../src/storage"
 import { Global } from "../../src/global"
 import { ProjectTable } from "../../src/project/project.sql"
@@ -99,7 +102,7 @@ function createTestDb() {
 describe("JSON to SQLite migration", () => {
   let storageDir: string
   let sqlite: Database
-  let db: SQLiteBunDatabase
+  let db: ReturnType<typeof createTestDb>[1]
 
   beforeEach(async () => {
     storageDir = await setupStorageDir()
@@ -282,6 +285,42 @@ describe("JSON to SQLite migration", () => {
       .all()
       .find((row) => row.id === id)?.data
   }
+
+  test("legacy JSON import externalizes tool attachments while retaining user file bytes", async () => {
+    const file = { type: "file", mime: "image/png", url: "data:image/png;base64,YWJj" }
+    const tool = { type: "tool", tool: "read", state: { status: "completed", output: "result", attachments: [file] } }
+    const stats = await importParts({ prt_tool: tool, prt_user: file })
+    expect(stats.errors).toEqual([])
+    expect(storedPart("prt_user")).toEqual(file)
+    const stored = storedPart("prt_tool")
+    expect(JSON.stringify(stored)).toContain("mimo-blob://")
+    if (!stored || typeof stored !== "object") throw new Error("missing tool part")
+    expect(AttachmentBlob.mapFiles(stored, AttachmentBlob.hydrate)).toEqual(tool)
+  })
+
+  test("a blocked attachment store leaves JSON media inline and schedules a retry", async () => {
+    const bytes = Buffer.from("example-legacy-media")
+    const sha = createHash("sha256").update(bytes).digest("hex")
+    const blocker = path.dirname(AttachmentBlob.blobPath(sha))
+    const file = { type: "file", mime: "image/png", url: `data:image/png;base64,${bytes.toString("base64")}` }
+    const tool = { type: "tool", tool: "read", state: { status: "completed", output: "result", attachments: [file] } }
+    await fs.mkdir(path.dirname(blocker), { recursive: true })
+    await fs.writeFile(blocker, "blocked", { flag: "wx" })
+    try {
+      const stats = await importParts({ prt_example: tool, prt_sibling: { type: "text", text: "example" } })
+      expect(stats.errors).toHaveLength(1)
+      expect(stats.errors[0]).toContain("kept inline")
+      expect(storedPart("prt_example")).toEqual(tool)
+      expect(storedPart("prt_sibling")).toEqual({ type: "text", text: "example" })
+      expect(sqlite.prepare("SELECT cursor FROM attachment_blob_migration WHERE version = 1").get()).toEqual({ cursor: 0 })
+      expect(() => migrateBatch(db, { budgetMs: 1000 })).toThrow()
+      expect(storedPart("prt_example")).toEqual(tool)
+    } finally {
+      await fs.unlink(blocker)
+    }
+    expect(migrateBatch(db, { budgetMs: 1000 })).toBe(false)
+    expect(JSON.stringify(storedPart("prt_example"))).toContain(`mimo-blob://${sha}`)
+  })
 
   test("a legacy retry is searchable without rolling back the other parts in its batch", async () => {
     const current = {

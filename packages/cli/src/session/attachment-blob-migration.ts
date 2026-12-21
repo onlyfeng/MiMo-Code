@@ -34,7 +34,7 @@ function externalizeRow(raw: string, root?: string) {
   try {
     data = JSON.parse(raw)
   } catch {
-    return
+    return undefined
   }
   const next = AttachmentBlob.externalizePart(data, root)
   return next === data ? undefined : next
@@ -50,14 +50,22 @@ export function migrateBatch(db: Client, input: { budgetMs: number; root?: strin
   const started = performance.now()
   const rowid = sql<number>`part.rowid`
   const max = db.select({ max: sql<number | null>`max(part.rowid)` }).from(PartTable).get()?.max ?? 0
+  // Another process can advance this scan or requeue older rows during import.
+  const unchanged = and(eq(State.version, VERSION), eq(State.cursor, state.cursor))
   let cursor = state.cursor
+  let exhausted = false
   try {
     // do/while: whatever the budget, each batch scans at least one window, so a
     // slow window scan (large rows, cold pages) can never stall the cursor.
     do {
       if (cursor >= max) {
-        db.delete(State).where(eq(State.version, VERSION)).run()
-        return false
+        const done = db
+          .delete(State)
+          .where(and(unchanged, sql`NOT EXISTS (SELECT 1 FROM ${PartTable} WHERE rowid > ${cursor})`))
+          .returning({ version: State.version })
+          .get()
+        exhausted = done != null
+        return !exhausted
       }
       const end = Math.min(cursor + SCAN_WINDOW, max)
       const hits = db
@@ -75,7 +83,7 @@ export function migrateBatch(db: Client, input: { budgetMs: number; root?: strin
         const next = row ? externalizeRow(row.raw, input.root) : undefined
         if (row && next)
           db.update(PartTable)
-            .set({ data: sql`${JSON.stringify(next)}` })
+            .set({ data: sql`${JSON.stringify(next)}`, time_updated: sql`${PartTable.time_updated}` })
             .where(and(eq(PartTable.id, row.id), sql`${PartTable.data} = ${row.raw}`))
             .run()
         cursor = hit.rowid
@@ -87,7 +95,7 @@ export function migrateBatch(db: Client, input: { budgetMs: number; root?: strin
     } while (performance.now() - started < input.budgetMs)
     return true
   } finally {
-    if (cursor !== state.cursor) db.update(State).set({ cursor }).where(eq(State.version, VERSION)).run()
+    if (!exhausted && cursor !== state.cursor) db.update(State).set({ cursor }).where(unchanged).run()
   }
 }
 

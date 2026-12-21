@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { Database as Sqlite } from "bun:sqlite"
+import { drizzle } from "drizzle-orm/bun-sqlite"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
@@ -9,7 +11,7 @@ import { GlobalBus, type GlobalEvent } from "../../src/bus/global"
 import { Flag } from "../../src/flag/flag"
 import z from "zod"
 import { Instance } from "../../src/project/instance"
-import type { Provider } from "../../src/provider"
+import { ProviderTest } from "../fake/provider"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { Session as SessionNs } from "../../src/session"
 import { MessageV2 } from "../../src/session/message-v2"
@@ -17,7 +19,7 @@ import { AttachmentBlob } from "../../src/session/attachment-blob"
 import { migrateBatch, SCAN_WINDOW } from "../../src/session/attachment-blob-migration"
 import { serializePart } from "../../src/session/trajectory"
 import { AttachmentBlobMigrationTable, PartTable } from "../../src/session/session.sql"
-import { MessageID, PartID } from "../../src/session/schema"
+import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { Database, eq } from "../../src/storage"
 import { captureExportData } from "../../src/cli/cmd/export"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
@@ -138,6 +140,10 @@ describe("AttachmentBlob store", () => {
     expect(AttachmentBlob.externalize(empty, root)).toBe(empty)
     const caseMismatch = { mime: "image/png", url: PNG_URL.replace("image/png", "image/PNG") }
     expect(AttachmentBlob.externalize(caseMismatch, root)).toBe(caseMismatch)
+    for (const url of [PNG_URL.replace("data:", "DATA:"), PNG_URL.replace("base64,", "BASE64,")]) {
+      const mixed = { mime: "image/png", url }
+      expect(AttachmentBlob.externalize(mixed, root)).toBe(mixed)
+    }
     // Non-zero unused bits: decodes, but would not re-encode to the same text.
     const nonCanonical = { mime: "image/png", url: "data:image/png;base64,YWJjZB==" }
     expect(AttachmentBlob.externalize(nonCanonical, root)).toBe(nonCanonical)
@@ -175,14 +181,42 @@ describe("AttachmentBlob store", () => {
   })
 })
 
+for (const budgetMs of [0, 1000]) {
+  test(`an in-flight migration preserves a requeued cursor (budget ${budgetMs})`, () => {
+    const sqlite = new Sqlite(":memory:")
+    try {
+      sqlite.exec(`
+        CREATE TABLE part (id TEXT PRIMARY KEY, data TEXT, time_updated INTEGER);
+        CREATE TABLE attachment_blob_migration (version INTEGER PRIMARY KEY, cursor INTEGER);
+        INSERT INTO attachment_blob_migration VALUES (1, 1);
+        CREATE TRIGGER requeue AFTER UPDATE ON part WHEN NEW.id = 'later' BEGIN
+          UPDATE attachment_blob_migration SET cursor = 0 WHERE version = 1;
+        END;
+      `)
+      const legacy = { type: "tool", state: { status: "completed", attachments: [{ mime: "image/png", url: PNG_URL }] } }
+      for (const id of ["earlier", "later"])
+        sqlite.prepare("INSERT INTO part VALUES (?, ?, 101)").run(id, JSON.stringify(legacy))
+      const db = drizzle({ client: sqlite })
+      const root = tmpRoot()
+      expect(migrateBatch(db, { budgetMs, root })).toBe(true)
+      expect(sqlite.prepare("SELECT cursor FROM attachment_blob_migration").get()).toEqual({ cursor: 0 })
+      expect(migrateBatch(db, { budgetMs: 1000, root })).toBe(false)
+      expect(sqlite.prepare("SELECT id FROM part WHERE instr(data, ';base64,') > 0 OR time_updated != 101").all()).toEqual([])
+      expect(sqlite.prepare("SELECT version FROM attachment_blob_migration").all()).toEqual([])
+    } finally {
+      sqlite.close()
+    }
+  })
+}
+
 describe("stored media stay off machine-specific surfaces", () => {
   test("trajectory summarizes a stored blob like the data URL it replaced", () => {
     const root = AttachmentBlob.ROOT
     const stored = AttachmentBlob.externalize({ mime: "image/png", url: PNG_URL }, root)
     const part = serializePart({
       id: PartID.ascending(),
-      sessionID: "ses_example" as never,
-      messageID: "msg_example" as never,
+      sessionID: SessionID.make("ses_example"),
+      messageID: MessageID.make("msg_example"),
       type: "file",
       mime: "image/png",
       filename: "a.png",
@@ -197,9 +231,9 @@ const it = testEffect(Layer.mergeAll(SessionNs.defaultLayer, CrossSpawnSpawner.d
 
 const ref = { providerID: ProviderID.make("test"), modelID: ModelID.make("test-model") }
 
-const model = {
-  id: "test-model",
-  providerID: "test",
+const model = ProviderTest.model({
+  id: ref.modelID,
+  providerID: ref.providerID,
   name: "Test",
   limit: { context: 100_000, output: 10_000 },
   cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
@@ -208,12 +242,13 @@ const model = {
     attachment: true,
     reasoning: false,
     temperature: true,
-    input: { text: true, image: true, audio: false, video: false },
-    output: { text: true, image: false, audio: false, video: false },
+    interleaved: false,
+    input: { text: true, image: true, audio: false, video: false, pdf: false },
+    output: { text: true, image: false, audio: false, video: false, pdf: false },
   },
-  api: { id: "test-model", npm: "@ai-sdk/anthropic" },
+  api: { id: ref.modelID, url: "https://example.com", npm: "@ai-sdk/anthropic" },
   options: {},
-} as Provider.Model
+})
 
 const seed = Effect.gen(function* () {
   const sessions = yield* SessionNs.Service
@@ -286,12 +321,12 @@ const seed = Effect.gen(function* () {
   return { info, userFile, tool }
 })
 
-function storedData(id: string) {
-  return Database.use((db) => db.select({ data: PartTable.data }).from(PartTable).where(eq(PartTable.id, id as PartID)).get())
+function storedData(id: PartID) {
+  return Database.use((db) => db.select({ data: PartTable.data }).from(PartTable).where(eq(PartTable.id, id)).get())
     ?.data
 }
 
-function storedFile(id: string) {
+function storedFile(id: PartID) {
   return z.object({ mime: z.string(), url: z.string() }).parse(storedData(id))
 }
 
@@ -327,13 +362,12 @@ describe("tool-result media leave part rows; user attachments stay inline", () =
         const { info, userFile, tool } = yield* seed
         const reference = `mimo-blob://${"0".repeat(64)}`
         // A user file can still carry a reference (handed back by a client); point both at a missing blob.
-        Database.use((db) =>
-          db.update(PartTable).set({ data: { ...storedFile(userFile.id), type: "file", filename: "pasted.png", url: reference } as never })
-            .where(eq(PartTable.id, userFile.id as PartID)).run(),
-        )
-        const toolData = JSON.parse(JSON.stringify(storedData(tool.id)))
-        toolData.state.attachments[0].url = reference
-        Database.use((db) => db.update(PartTable).set({ data: toolData }).where(eq(PartTable.id, tool.id as PartID)).run())
+        const data = { ...storedFile(userFile.id), type: "file" as const, filename: "pasted.png", url: reference }
+        const toolData = AttachmentBlob.mapFiles(storedData(tool.id)!, (file) => ({ ...file, url: reference }))
+        Database.use((db) => {
+          db.update(PartTable).set({ data }).where(eq(PartTable.id, userFile.id)).run()
+          db.update(PartTable).set({ data: toolData }).where(eq(PartTable.id, tool.id)).run()
+        })
         const messages = yield* sessions.messages({ sessionID: info.id })
         const rendered = yield* Effect.promise(() => MessageV2.toModelMessages(messages, model))
         const body = JSON.stringify(rendered)
@@ -359,6 +393,13 @@ describe("tool-result media leave part rows; user attachments stay inline", () =
           }),
         )
         expect(urls).toEqual([PNG_URL, PNG_URL])
+
+        const tool = messages.find((message) => message.parts.some((part) => part.type === "tool"))!
+        const turns = ["main", "child"].map((agentID) => ({ ...tool, info: { ...tool.info, agentID } }))
+        const own = yield* Effect.promise(() => MessageV2.hydrateMedia(turns, false, "child"))
+        expect(JSON.stringify(own[0].parts)).toContain("mimo-blob://")
+        expect(JSON.stringify(own[1].parts)).toContain(PNG_URL)
+        expect(JSON.stringify(turns[1].parts)).toContain("mimo-blob://")
       }),
     ),
   )
@@ -382,8 +423,8 @@ describe("tool-result media leave part rows; user attachments stay inline", () =
         Effect.gen(function* () {
           const seen: unknown[] = []
           const listener = (event: GlobalEvent) => {
-            const sync = event.payload.syncEvent as { type?: string; data?: unknown } | undefined
-            if (sync?.type === "message.part.updated.1") seen.push(sync.data)
+            const sync = z.object({ type: z.literal("message.part.updated.1"), data: z.unknown() }).safeParse(event.payload.syncEvent)
+            if (sync.success) seen.push(sync.data.data)
           }
           const original = Flag.MIMOCODE_EXPERIMENTAL_WORKSPACES
           Flag.MIMOCODE_EXPERIMENTAL_WORKSPACES = workspaces
@@ -426,11 +467,11 @@ describe("tool-result media leave part rows; user attachments stay inline", () =
       Effect.gen(function* () {
         const { userFile, tool } = yield* seed
         // Re-create the legacy shape: inline base64 written straight into the rows.
-        const legacy = (id: string) => {
+        const legacy = (id: PartID) => {
           const data = storedData(id)
           if (!data) throw new Error("row missing")
           const inline = AttachmentBlob.mapFiles(data, (file) => AttachmentBlob.hydrate(file))
-          Database.use((db) => db.update(PartTable).set({ data: inline }).where(eq(PartTable.id, id as PartID)).run())
+          Database.use((db) => db.update(PartTable).set({ data: inline, time_updated: 810 }).where(eq(PartTable.id, id)).run())
         }
         legacy(tool.id)
         expect(JSON.stringify(storedData(tool.id))).toContain(";base64,")
@@ -440,6 +481,8 @@ describe("tool-result media leave part rows; user attachments stay inline", () =
         while (migrateBatch(Database.Client(), { budgetMs: 1000 })) {}
         expect(JSON.stringify(storedData(userFile.id))).toContain(";base64,")
         expect(JSON.stringify(storedData(tool.id))).not.toContain(";base64,")
+        const row = Database.use((db) => db.select().from(PartTable).where(eq(PartTable.id, tool.id)).get())
+        expect(row?.time_updated).toBe(810)
         expect(AttachmentBlob.mapFiles(storedData(tool.id)!, (file) => AttachmentBlob.hydrate(file))).toEqual(
           AttachmentBlob.mapFiles(storedData(tool.id)!, (file) => ({ ...file, url: PNG_URL })),
         )

@@ -8,6 +8,7 @@ import { History } from "../../src/history"
 import { backfillAll } from "./fixtures/seed-index"
 import { projection } from "../../src/history/projection"
 import { attachmentListOmitted } from "../../src/history/media"
+import { AttachmentBlob } from "../../src/session/attachment-blob"
 import { PartTable } from "../../src/session/session.sql"
 import { HistoryTool } from "../../src/tool/history"
 import { Provider } from "../../src/provider"
@@ -198,6 +199,35 @@ it.live("get reads original parts without index; Unicode pages, errors, stable m
       ).toContain("no file was read")
       for (const args of [{ offset: -1 }, { offset: 1.5 }, { length: 0 }, { length: 8001 }, { length: 1.2 }])
         expect(tool.parameters.safeParse({ operation: "get", part_id: "prt_0000", ...args }).success).toBe(false)
+    }),
+  ),
+)
+
+it.live("SQL history projections hide blob references and get routes only available media", () =>
+  provideTmpdirInstance(() =>
+    Effect.gen(function* () {
+      const stored = AttachmentBlob.externalize({ mime: "image/png", url: "data:image/png;base64,YWJj" })
+      const missing = { ...stored, url: `MIMO-BLOB://${"0".repeat(64)}` }
+      seed([
+        { type: "file", ...missing },
+        { type: "tool", tool: "read", state: { status: "completed", attachments: [stored, missing] } },
+      ])
+      for (const preview of [true, false]) {
+        const rows = Database.use((db) => db.select(projection(preview)).from(PartTable).orderBy(PartTable.id).all())
+        expect(rows[0].data).toMatchObject({ url: null, mime: "image/png" })
+        expect(rows[1].data).toMatchObject({ state: { attachments: [{ url: null }, { url: null }] } })
+      }
+      const tool = yield* (yield* HistoryTool).init()
+      const args = { operation: "get" as const, part_id: "prt_0001" }
+      const extra = { ...ctx, extra: { model } }
+      const list = yield* tool.execute(args, extra)
+      expect(list.output).toContain("attachment=tool:0")
+      expect(list.output).not.toContain(stored.url)
+      const media = yield* tool.execute({ ...args, attachment: "tool:0" }, extra)
+      expect(media.attachments?.[0].url).toBe(stored.url)
+      const lost = yield* tool.execute({ ...args, attachment: "tool:1" }, extra)
+      expect(lost.output).toContain("no longer available")
+      expect(lost.attachments).toBeUndefined()
     }),
   ),
 )
