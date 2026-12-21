@@ -2,6 +2,7 @@
 // database file, each like a TUI window:
 // - receiver: opens a new session and runs whatever other processes deliver to it;
 // - sender: messages that session from its own session with `actor send`.
+// - contender: tries to claim an explicit restore after confirming its setting.
 import { Effect, Layer, ManagedRuntime } from "effect"
 import { Bus } from "../../src/bus"
 import { GlobalBus } from "../../src/bus/global"
@@ -19,9 +20,12 @@ import { ActorWaiter } from "../../src/actor/waiter"
 import { TaskRegistry } from "../../src/task/registry"
 import { Team } from "../../src/team"
 import { SessionCheckpoint } from "../../src/session/checkpoint"
+import { claimSession } from "../../src/cli/cmd/tui/session-claim"
+import { AppRuntime } from "../../src/effect/app-runtime"
+import { Question } from "../../src/question"
 
 const [mode, directory, target] = process.argv.slice(2)
-if ((mode !== "receiver" && mode !== "sender") || !directory || !process.send) throw new Error("session-owner-peer requires its test parent")
+if ((mode !== "receiver" && mode !== "sender" && mode !== "contender") || !directory || !process.send) throw new Error("session-owner-peer requires its test parent")
 await Log.init({ print: false })
 initProjectors()
 const send = (value: unknown) => new Promise<void>((resolve, reject) => {
@@ -60,6 +64,15 @@ try {
         yield* Effect.sleep(100)
       }
       yield* Effect.promise(() => send({ kind: "ran", pid: process.pid, busy: [...busy], shown }))
+    } else if (mode === "contender") {
+      if (!target) throw new Error("missing target")
+      const cwd = Instance.current.directory
+      const input = { sessionID: target, confirmed: { directory: cwd, enabled: true } }
+      const attempt = () => Effect.promise(() => claimSession(input, cwd, () => false))
+      const stale = yield* attempt()
+      yield* Effect.promise(() => AppRuntime.runPromise(Question.Service.use((svc) => svc.setNeverAsk(true))))
+      const verified = yield* attempt()
+      yield* Effect.promise(() => send({ kind: "done", pid: process.pid, output: { stale, verified } }))
     } else {
       const coordinator = yield* sessions.create({ title: "coordinator" })
       const def = yield* (yield* ActorTool).init()

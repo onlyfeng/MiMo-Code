@@ -2,6 +2,7 @@ import { cmd } from "@/cli/cmd/cmd"
 import { tui } from "./app"
 import { Rpc } from "@/util"
 import { type rpc } from "./worker"
+import type { ClaimInput } from "./session-claim"
 import path from "path"
 import { fileURLToPath } from "url"
 import { UI } from "@/cli/ui"
@@ -332,12 +333,18 @@ export const TuiThreadCommand = cmd({
           if (external) throw new Error(server.error)
           UI.error(`Failed to start model API: ${server.error}`)
         }
-        // --fork continues in a new session, which is claimed when it first runs.
-        if (args.session && !args.fork) {
-          client.call("claimSession", { sessionID: args.session }).catch((error) => {
+        // Claiming can wake queued input immediately. With --never-ask, wait
+        // for the checked session's setting before letting the worker do so.
+        let claimed = false
+        const claim = (input: ClaimInput) => {
+          const { sessionID } = input
+          if (claimed || stopped || args.fork || sessionID !== args.session) return
+          claimed = true
+          client.call("claimSession", input).catch((error) => {
             Log.Default.warn("session claim failed", { error: errorMessage(error) })
           })
         }
+        if (args.session && !args["never-ask"]) claim({ sessionID: args.session })
         const transport =
           external && server.ok
             ? { url: server.url, headers: server.headers, fetch: undefined, events: undefined }
@@ -374,6 +381,9 @@ export const TuiThreadCommand = cmd({
             prompt,
             fork: args.fork,
             neverAsk: args["never-ask"],
+            onNeverAskConfirmed: args["never-ask"] && args.session && !args.fork
+              ? ({ id, directory, workspaceID }, enabled) => claim({ sessionID: id, confirmed: { directory, workspaceID, enabled } })
+              : undefined,
           },
         })
       } finally {
