@@ -3,6 +3,7 @@ import { Cause, Clock, Duration, Effect, Schedule } from "effect"
 import { hostRetryClass, isSafetyTerminal, retryConstraint, type RetryClass } from "@/error/host-registry"
 import { MessageV2 } from "./message-v2"
 import { ProviderError } from "@/provider"
+import { isRecord } from "@/util/record"
 import type { Budget as RetryBudgetConfig, Info as RetryConfig } from "@/config/retry"
 
 export type Err = ReturnType<NamedError["toObject"]>
@@ -291,11 +292,11 @@ function capRetryHint(ms: number) {
   return Math.min(Math.max(RETRY_MIN_DELAY, ms), RETRY_MAX_DELAY)
 }
 
-function parseBody(input: unknown): Record<string, any> | undefined {
-  if (typeof input !== "string") return undefined
+function parseBody(input: unknown) {
+  if (typeof input !== "string" || !input.trimStart().startsWith("{")) return undefined
   try {
-    const parsed = JSON.parse(input)
-    return parsed && typeof parsed === "object" ? parsed : undefined
+    const parsed: unknown = JSON.parse(input)
+    return isRecord(parsed) ? parsed : undefined
   } catch {
     return undefined
   }
@@ -313,6 +314,7 @@ function statusOf(error: unknown): number | undefined {
 }
 
 function messageOf(error: unknown): string {
+  if (MessageV2.APIError.isInstance(error)) return error.data.message
   if (typeof error === "object" && error !== null) {
     const message = (error as { message?: unknown }).message
     if (typeof message === "string") return message
@@ -370,11 +372,18 @@ function retryAfterFromMessage(message: string): number | undefined {
   return Math.min(capRetryHint(Math.ceil(value * multiplier)), RETRY_MAX_DELAY_MESSAGE)
 }
 
-function bodySignals(body: Record<string, any> | undefined) {
-  const code = String(body?.error?.code ?? body?.code ?? "")
-  const type = String(body?.error?.type ?? body?.type ?? "")
-  const message = String(body?.error?.message ?? body?.message ?? "")
-  return { code, type, message }
+function bodySignals(body: Record<string, unknown> | undefined) {
+  const { response, error } = ProviderError.errorFields(body)
+  const code = error?.code ?? response?.code ?? body?.code
+  const type = error?.type ?? body?.type
+  const message = error?.message ?? body?.message
+  const frame = body?.type === "error" || body?.type === "response.failed"
+  return {
+    code: typeof code === "string" || typeof code === "number" ? String(code) : "",
+    type: typeof type === "string" ? type : "",
+    message: typeof message === "string" ? message : "",
+    frame,
+  }
 }
 
 export function decide(
@@ -430,9 +439,9 @@ export function decide(
 
   const status = statusOf(error)
   const responseBody = responseBodyOf(error)
-  const body = parseBody(responseBody)
-  const signals = bodySignals(body)
   const message = messageOf(error)
+  const body = parseBody(responseBody ?? message)
+  const signals = bodySignals(body)
   const retryAfterMs = MessageV2.APIError.isInstance(error)
     ? (retryAfterFromHeaders(error) ?? retryAfterFromMessage(message))
     : retryAfterFromMessage(message)
@@ -546,8 +555,9 @@ export function isGptServerOverloadedError(error: Err): boolean {
   const body = parseBody(error.data.responseBody)
   return (
     body?.type === "error" &&
-    body?.error?.type === "service_unavailable_error" &&
-    body?.error?.code === "server_is_overloaded"
+    isRecord(body.error) &&
+    body.error.type === "service_unavailable_error" &&
+    body.error.code === "server_is_overloaded"
   )
 }
 
