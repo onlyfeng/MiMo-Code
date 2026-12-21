@@ -741,7 +741,7 @@ export interface Interface {
     expectedUserID: MessageID | undefined
     message: MessageV2.User
     parts: MessageV2.Part[]
-  }) => Effect.Effect<boolean>
+  }) => Effect.Effect<boolean, InstanceType<typeof MessageV2.ModelError>>
   readonly removeMessage: (input: { sessionID: SessionID; messageID: MessageID }) => Effect.Effect<MessageID>
   readonly removePart: (input: { sessionID: SessionID; messageID: MessageID; partID: PartID }) => Effect.Effect<PartID>
   readonly getPart: (input: {
@@ -1355,7 +1355,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       "Session.commitUserMessageIfLatest",
     )(function* (input) {
       const runApproval = yield* RunApproval.current
-      return yield* Effect.sync(() => {
+      const commit = () => {
         const parsed = parseUserMessage(input.message, input.parts)
         return Database.transaction(
           (tx) => {
@@ -1379,6 +1379,12 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           },
           { behavior: "immediate" },
         )
+      }
+      return yield* Effect.try({
+        try: commit,
+        catch: (cause) => new MessageV2.ModelError({
+          message: "Could not save the continuation. Check local storage before retrying.",
+        }, { cause }),
       }).pipe(
         Effect.tap((committed) =>
           Effect.sync(() => {
