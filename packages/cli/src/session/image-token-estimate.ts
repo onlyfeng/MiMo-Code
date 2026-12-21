@@ -26,7 +26,7 @@ function imageHeader(data: unknown, limit: number): Buffer | undefined {
           fs.closeSync(fd)
         }
       } catch {
-        return
+        return undefined
       }
     }
     // Slice before decoding. A JPEG frame may follow EXIF segments, while the
@@ -34,13 +34,14 @@ function imageHeader(data: unknown, limit: number): Buffer | undefined {
     let start = 0
     if (data.startsWith("data:")) {
       const comma = data.indexOf(",")
-      if (comma < 0 || data.slice(comma - 7, comma).toLowerCase() !== ";base64") return
+      if (comma < 0 || data.slice(comma - 7, comma).toLowerCase() !== ";base64") return undefined
       start = comma + 1
     }
     return Buffer.from(data.slice(start, start + Math.ceil(limit / 3) * 4), "base64")
   }
   if (data instanceof ArrayBuffer) data = new Uint8Array(data)
   if (data instanceof Uint8Array) return Buffer.from(data.buffer, data.byteOffset, Math.min(limit, data.byteLength))
+  return undefined
 }
 
 function imageTokens(data: unknown, mediaType?: string) {
