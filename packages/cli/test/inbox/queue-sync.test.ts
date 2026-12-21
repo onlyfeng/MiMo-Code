@@ -9,11 +9,11 @@ import { ModelID, ProviderID } from "../../src/provider/schema"
 import { Session } from "../../src/session"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { MessageTable, SessionTable } from "../../src/session/session.sql"
-import { Database, eq, NotFoundError } from "../../src/storage"
+import { Database, eq, NotFoundError, sql } from "../../src/storage"
 import { SyncEvent } from "../../src/sync"
 import { EventTable } from "../../src/sync/event.sql"
 import { Identifier } from "../../src/id/id"
-import { InboxController } from "../../src/inbox"
+import { claimRunKey, InboxController, liveClaimRuns } from "../../src/inbox"
 import { schedulerRef } from "../../src/inbox/scheduler"
 import * as QueueSync from "../../src/inbox/sync"
 import { InboxTable } from "../../src/inbox/inbox.sql"
@@ -204,7 +204,7 @@ describe("turn queue sync transport", () => {
         return transaction(callback, options)
       })
       try {
-        const action = operation === "admit" ? (() => { const u = makeUser(session.id); return tq.accept({ lane, message: u.message, parts: u.parts, type: "prompt" }) })()
+        const action: Effect.Effect<unknown, unknown> = operation === "admit" ? (() => { const u = makeUser(session.id); return tq.accept({ lane, message: u.message, parts: u.parts, type: "prompt" }) })()
           : operation === "claim" ? tq.claimNext(lane, 2)
           : operation === "extend" ? tq.extendClaim(lane, 1)
           : operation === "ack" ? tq.ack(lane, claim?.claimFrontier, [{ receiptId: first.id, outcome: "success" }], 1)
@@ -259,6 +259,32 @@ describe("turn queue sync transport", () => {
     expect(QueueSync.capture(session.id)).toEqual(replacement)
     expect(QueueSync.capture(other.id)).toEqual(unrelated)
     expect(kick).not.toHaveBeenCalled()
+    rebuild(session.id)
+  })))
+
+  it.live("a failed claim event leaves no live run and no delta", provideTmpdirInstance(() => Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const tq = yield* InboxController.Service
+    const session = yield* sessions.create({ title: "Claim event rollback" })
+    const lane = { sessionID: session.id, agentID: "main" }
+    const receipt = yield* tq.accept({ lane, ...makeUser(session.id), type: "prompt" })
+    const before = events(session.id)
+    const key = claimRunKey(session.id, "main", 42)
+    const failed = yield* Effect.acquireUseRelease(
+      Effect.sync(() => Database.use((db) => db.run(sql`CREATE TEMP TRIGGER reject_claim_event BEFORE INSERT ON event
+        WHEN NEW.type = 'session.inbox.delta.1' BEGIN SELECT RAISE(ABORT, 'event unavailable'); END`))),
+      () => tq.claimNext(lane, 42).pipe(Effect.flip),
+      () => Effect.sync(() => Database.use((db) => db.run(sql`DROP TRIGGER reject_claim_event`))),
+    )
+    expect(failed.receiptIDs).toEqual([receipt.id])
+    expect(events(session.id)).toEqual(before)
+    expect(liveClaimRuns.has(key)).toBe(false)
+    expect(yield* tq.getReceipt(receipt.id)).toMatchObject({ state: "accepted", consumed: false })
+    const retry = yield* tq.claimNext(lane, 42)
+    expect(liveClaimRuns.has(key)).toBe(true)
+    yield* tq.ack(lane, retry?.claimFrontier, [{ receiptId: receipt.id, outcome: "retry" }], 42)
+    expect(liveClaimRuns.has(key)).toBe(false)
+    expect(latestDelta(session.id).receipts?.[0]).toMatchObject({ state: "accepted", consumed: false, run_id: null })
     rebuild(session.id)
   })))
 
