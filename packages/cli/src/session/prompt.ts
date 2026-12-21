@@ -608,7 +608,7 @@ const log = Log.create({ service: "session.prompt" })
 // itself via mtime staleness checks (covers external editors too), so only
 // tools and skills need the write/edit-triggered registry reload.
 function isExtensionPath(filePath: string): boolean {
-  return /\/\.mimocode\/(tools?|skills?)\//.test(filePath)
+  return /(?:^|[\\/])\.mimocode[\\/](?:tools?|skills?)[\\/]/.test(filePath)
 }
 
 // The AI SDK's parsed tool-call input is what the processor persists and what
