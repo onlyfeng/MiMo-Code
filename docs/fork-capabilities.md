@@ -2365,6 +2365,15 @@ own source list remains the complete watch surface.
   part to the last, then rebuilds the full-text index from its content table.
   Work already in progress keeps its outstanding range and clean-up cursor.
   `packages/cli/src/history/migration-batch.ts` owns those phases.
+- Tool attachments live in the data directory's content-addressed store.
+  Both SQL projections hide `mimo-blob:` URLs while retaining the real
+  attachment slots. Explicit retrieval checks the bytes before routing.
+  Preserve `part.time_updated` when the background job rewrites legacy rows.
+  The desktop merge requeues imported inline tools. A failed WAL checkpoint
+  leaves the attachment job scheduled alongside the history and memory jobs.
+  Watch `src/session/attachment-blob-migration.ts` and `src/storage/db.ts`
+  under `packages/cli`. Exercise `test/history/details.test.ts`,
+  `test/session/attachment-blob.test.ts` and `test/migration/`.
 - Upstream relationship: adopts uniform indexing, transactional import and resumable one-time migration; retains NUL-fidelity and SQL-preview/locator corrections. Startup after completed migration does not promise repair of later missed asynchronous index writes. Upstream ships the strict durable `RetryPart` schema with no legacy-row normalization or migration; the fork migrates its stored rows instead.
 - Watch surfaces: `packages/cli/src/history/projection.ts`, `packages/cli/src/history/media.ts`, `packages/cli/src/history/service.ts`, `packages/cli/src/history/import.ts` and `packages/cli/src/history/extract.ts`. For the retry migration watch `packages/cli/migration/20261210000000_migrate_legacy_session_records/migration.sql` and `packages/cli/src/storage/json-migration.ts`. Read actual producers/callers when upstream reorganizes these paths. The fork-different production files are `projection.ts` and `media.ts` under `history/`.
 - Tests/evidence: `packages/cli/test/history/` NUL/projection/media/attachment-around tests and the C05 record in [selected synchronization](upstream-sync-2026-09-15-5198ff54.md). The accepted final history run has 68 passes, five upstream benchmark skips, and 625 assertions; this audit does not rerun or relabel that evidence. Legacy retry rows: `packages/cli/test/storage/legacy-session-records-migration.test.ts` covers the rewritten part and sync-event shapes against the strict schema, including an embedded NUL.

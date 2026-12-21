@@ -10,10 +10,10 @@ registry/history commit does not advance either behavior reference below.
 
 ## Current review record
 
-- Last reviewed on 2026-12-19. Audited `768055cd64b941c6ee24f792c2bf07d3cdb93f73..58f9aa678a1eb78ddefb1da941b1ecd03adf7b95`, upstream pull requests #2923, #2924 and #2922.
-- Scope covers C01-C05 (N=5). [Synchronization record](upstream-sync-2026-12-19-58f9aa67.md).
-- Starting main was `a513e1a632d9564e69a128700ee88de2811e1257`. Starting compat was `e85f2840f90229b2c1e80bbebe9f604134c778d5`. The tested source snapshots are `e47c39f3549d7326b53c522d8124897b354d93f8` on main and `2c4ff86693355f1b442460dc6a85c04bad2bcf2b` on compat.
-- Compat keeps per-agent MaxMode (DC-MODEL-001), image-aware preflight and checkpoint coverage (DC-CONTEXT-001), native search fallback (DC-WEBSEARCH-001) and ownership-gated cron delivery (DC-SESSION-001). Its SDK regeneration preserves the overlay.
+- Last reviewed on 2026-12-21. Audited `58f9aa678a1eb78ddefb1da941b1ecd03adf7b95..0abd213340df2afb32ff97116f1ae16d119469ff`, upstream pull request #2929.
+- Scope covers C01-C07 (N=7). [Synchronization record](upstream-sync-2026-12-21-0abd2133.md).
+- Starting main was `45b862d4de7aaefff81f0c90930a4c882756e1d9`. Starting compat was `d99d4194778d70a134f3ecadca2e713f67b06bcf`. The tested source snapshots are `da96c217abd0d294afce866182ed160236dca390` on main and `4d82322b2d964ad91f9ff8557f6e1add72986ce6` on compat.
+- Compat inherits attachment storage and portable sync. It keeps current-turn attribution, image-aware preflight and ownership-gated delivery (DC-CONTEXT-001, DC-ACTOR-001 and DC-SESSION-001).
 
 Earlier review records and dated propagation notes (75 sections, dated 2026-09-09 to 2026-11-06) moved verbatim to [the compat history](dev-compat-registry-history.md#2026-11-07-registry-normalization). They record past decisions; the DC entries below and the current review record above are the live contract.
 
@@ -393,6 +393,10 @@ behavior inherited from main.
   Image attachments are sized from their pixel dimensions in the full request,
   the measured tail and the recovery floor. Checkpoint tail and writer window
   estimates use the same image allowance for stored and rendered attachments.
+  For a stored tool image, `src/session/image-token-estimate.ts` reads up
+  to 32 bytes for the initial header and up to 128 KiB for JPEG dimensions.
+  Missing or unreadable files keep the 8,192-token allowance. Check both
+  the recovery floor and measured tail in `test/session/overflow.test.ts`.
   These estimates also use Codex's encrypted reasoning size heuristic for
   `reasoningEncryptedContent` inside reasoning parts. Summaries and other
   metadata keep their serialized cost. Replay retains the original ciphertext.

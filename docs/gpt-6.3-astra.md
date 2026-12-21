@@ -100,6 +100,11 @@ MiMo 的默认 OpenAI OAuth 路线使用 Codex Responses。OpenCode [按订阅�
 
 本地测试中，`@ai-sdk/openai` 3.0.113 的 Responses 适配器能把文本、JPEG、PNG、GIF、WebP 和 PDF 转为请求内容。虽然 Codex 目录列出了音频，适配器在发送前就会拒绝音频文件。该测试只验证请求转换，账号权限和服务端接受的格式仍取决于实际线路。
 
+工具返回的图片等附件保存在数据目录下的 `attachments` 中，相同内容只保存一份。直接上传的用户图片仍随消息保存。
+
+- 备份时请同时保留数据库和附件目录。即使 `MIMOCODE_DB` 指向其他位置，附件也保存在数据目录中。若要保留升级前的副本，请先备份再启动新版。`mimo debug paths` 也会打开数据库。
+- 迁移单个会话时，请在附件仍可读取的设备上用新版 `mimo export` 导出。旧版可能只保留本机引用。新版导出文件会包含可用的原始附件，分享前请检查内容。
+
 ## 排查运行问题
 
 - 先核对正在运行的构建和会话档位。旧版插件的工具叫 `astra_clock_now`、`astra_clock_sleep`，实际调用 `clock_curr_time` 或 `clock_sleep` 并返回截止时间可验证本机时钟。没有调用时钟的任务也能使用持续模式。
@@ -166,6 +171,11 @@ the original `reasoning_deadline` before the continuation user turn after local
 compaction. Commit the winning MaxMode draw before executing tools. A deadline
 error preserves partial content and completed tool results without automatic
 renewal.
+
+Compare tool attachment contents across hydration and writeback. Restoring
+the same bytes for a plugin preserves hosted output. A changed attachment
+invalidates replay of the original call and retains the deadline. Check both
+paths in `test/session/attachment-blob.test.ts` and `test/session/astra-hosted.test.ts`.
 
 Desktop imports keep both recovery tables local to the device. When the
 user replaces a session, `src/migration/merge.ts` clears its old clock and
