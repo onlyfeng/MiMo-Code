@@ -27,7 +27,6 @@ The dated notes that entries still carried through 2026-11-26 (155 notes) and th
 | DC-NET-002      | Remote MCP URL and lifecycle tests                                                                                                         | Compat guarantee; no production fork                                         | Keep RFC1918 client creation unless policy changes explicitly                                                             |
 | DC-PLATFORM-001 | `ripgrep` and `archive` fallbacks                                                                                                          | Restricted-network/Windows adaptation under fixed-cwd path semantics         | Keep compat-only; preserve inherited relative-path resolution                                                             |
 | DC-MODEL-001    | Agent config, MaxMode, retry status, title path, SDK/OpenAPI                                                                               | Per-agent extension over shared bounded retry; title generation stays shared | Preserve opt-in, final-step bound, title isolation, and subagent status isolation                                         |
-| DC-PROVIDER-002 | Astra Responses options, SDK fetch, session prompts, clock tools, recovery, desktop migration, compaction, Actor, MaxMode, web and stateless proxy | GPT-6.3 Astra defaults and opt-in local or hosted Persistent | Preserve ordinary efforts, gateway compatibility and per-turn, per-device recovery state |
 | DC-CONTEXT-001  | Model-visible text, request preflight, title/skills/memory, compaction, checkpoint coverage, chronology, and TUI context/revert projection | Bounded-content hardening around shared request construction                 | Preserve caps, snapshots, stable paths, effective-window preflight, positional coverage, chronology, and recovery routing |
 | DC-CONTEXT-002 | `compact_context`, CLI, prompt assembly, tool descriptions and schemas, skill catalog and search | Opt-in shorter model context | Compare both modes whenever an upstream change alters model-facing guidance or discovery |
 | DC-ACTOR-001    | Actor context, default-fork checkpoint, replace-agent, static-prefix overflow                                                              | Full-context extension beyond shared capture and actor identity scope        | Preserve frozen membership/system/cwd and fail unrecoverable prefixes                                                     |
@@ -40,78 +39,6 @@ The dated notes that entries still carried through 2026-11-26 (155 notes) and th
 | DC-RESOURCE-001 | `ripgrep` config, Grep and Glob search scope, rg arguments and run timeout in `ripgrep.ts`, TUI `fps` and `rendererConfig` | Compat-only opt-in limits; unset keeps the inherited behavior | Preserve unset-means-inherited; retire for an equivalent upstream setting |
 
 Retired identifier: DC-PROVIDER-001 moved to shared FC-053 on 2026-11-07 and is not reused; its last compat entry is kept verbatim in [the compat history](dev-compat-registry-history.md#2026-11-07-inherit-fc-053-and-the-fc-008-ci-alignment).
-
-## DC-PROVIDER-002 — GPT-6.3 Astra on Responses providers
-
-The [Astra configuration guide](gpt-6.3-astra.md) covers model aliases, third-party
-gateways and the local and hosted clocks. Match the API ID on `@ai-sdk/openai`. Keep the
-selected harness and custom Agent instructions. Supply the five ordinary efforts
-when catalog levels are absent. Prefer medium among available fixed efforts
-before user overrides. An explicitly empty catalog suppresses automatic effort.
-
-Validate the reserved Astra variant both in the catalog and before dispatch.
-Keep a disabled-only legacy entry only with the clock plugin's tools, hooks,
-custom transport and request marker. Reject stale selections before sending.
-Only `variants.persistent.astraClock = "local"` opts into local Persistent.
-The pinned SDK filters `disabled`, so the fetch adapter restores that effort
-inside the selected model call. Recheck this adapter when upgrading the SDK.
-The main loop owns the budget and two permission-checked function tools.
-Include them in preflight and live MaxMode candidates. Keep temporary tools and
-reminders out of frozen Actor prefixes, title generation and auxiliary requests.
-Child sessions, subagents and `/btw` side queries never implicitly inherit an
-agent-configured Persistent variant. The stateless proxy cannot execute this
-variant. For a live local request, the session processor explains explicit HTTP
-400 rejections of `reasoning.effort="disabled"` after retry handling. Read the
-primary diagnostic, respect an explicit parameter and ignore echoed input.
-Preserve the gateway error and the user's variant. Streamed Responses frames
-(`error` and `response.failed`) with an exact `gateway_concurrency_limit` code
-use the rate-limit budget within the active turn cutoff. Accept a leading code
-in text only when the code is missing or a placeholder. Quota errors take priority.
-For local Persistent only, route an explicit `Upstream HTTP/2 stream failed`
-diagnostic through transport recovery, including the SDK's synthetic 500 on
-early SSE failure. Preserve request and candidate budgets, replay safety and
-the turn cutoff. Exclude auxiliary calls and judges.
-
-Recover the deadline from `session_astra_budget` only for the same interrupted
-main turn. Transfer its parent on committed internal continuations, including
-automatic compaction on the same model. Clear it on completion, explicit stop
-or exit from local Persistent. The optional `astraMaxDurationMs` bounds renewal,
-sleep and retry waits (including silent retries), rechecking fixed wall-clock
-deadlines in `<= 60s` slices so OS suspend cannot overshoot. Keep up to 64
-prompt-only step start times while the request prefix is stable, appending 12h
-deadline renewals at the tail without wiping the cached prefix, and include
-non-renewing handoff guidance on fixed caps. Keep clock ticks out of durable
-messages.
-
-Only `astraClock = "hosted"` enables the experimental Responses deadline and
-hosted clock. Keep `store: false`, encrypted reasoning and ordered raw output.
-Replay `session_astra_response` only for the owning turn and route, restoring
-the original `reasoning_deadline` before the continuation user turn after local
-compaction. Commit the winning MaxMode draw before executing tools. A deadline
-error preserves partial content and completed tool results without automatic
-renewal.
-
-Desktop imports keep both recovery tables local to the device. When the
-user replaces a session, `src/migration/merge.ts` clears its old clock and
-hosted responses, including those of replaced descendants. Kept sessions
-retain their state. New and replaced sessions receive the transcript without
-the source device's recovery records. See `test/migration/merge.test.ts`
-under `packages/cli` and DC-SESSION-001 for process ownership.
-
-Ordinary forks inherit the selection with independent timing. A side chat
-uses the configured ordinary effort when available, even when the parent
-inherits Persistent. Revalidate the effort before the first side-chat turn.
-The TUI `/persistent` toggle remembers the previous selection per session and
-model without writing the shared preference (FC-030), restoring explicit
-Default (`""`) when toggled on from implicit Default. Exercise these paths
-in `test/cli/tui/variant-resume.test.tsx` and `test/cli/tui/model.test.ts`.
-Only add the built-in decision guidance when the request exposes `question`.
-Keep custom prompts intact and reserve `plan_exit` for plan approval.
-
-Verify wire behavior, question visibility, process restart and shared-SDK isolation in
-`test/session/astra.test.ts` and `test/session/astra-hosted.test.ts`,
-developer routing in `test/session/llm.test.ts`,
-and proxy rejection in `test/llm-server/streaming.test.ts` under `packages/cli`.
 
 ## DC-BUILD-001 — local build version
 

@@ -115,3 +115,76 @@ MiMo 的默认 OpenAI OAuth 路线使用 Codex Responses。OpenCode [按订阅�
 快捷切换和侧聊档位选择参考 [Codex 0.178.0](https://github.com/openai/codex/releases/tag/rust-v0.178.0) 和 [Codex 侧聊修复](https://github.com/openai/codex/pull/67983)。自动档位选择参考 [OpenCode 的网关能力限制](https://github.com/anomalyco/opencode/pull/71756)。持续执行提示词强化参考 [OpenCode PR #72693](https://github.com/anomalyco/opencode/pull/72693) 与 [OpenAI GPT-6 Astra 指南](https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra)。流式 `gateway_concurrency_limit` 限流分类与固定上限 60 秒挂钟重查参考同类时钟插件（Task Clock 0.5.1/0.5.2）的实践。
 
 在 `packages/cli` 下执行 `bun test --timeout 120000 ./test/session/astra.test.ts ./test/session/astra-hosted.test.ts` 可用本机 Responses 测试服务验证两种协议、工具可见性、插话、停止、跨进程恢复、自动压缩和会话隔离，无需外部 API 密钥。环回测试可比较实际请求前缀，线上缓存命中率仍需依据服务端用量统计。
+
+## DC-PROVIDER-002 — GPT-6.3 Astra on Responses providers
+
+本节保留原登记号，供 Astra 分支合并和升级时核对。通用启动保护归 [FC-058](fork-capabilities.md#fc-058--never-ask-scope-and-launch-confirmation)，多进程会话归属归 [DC-SESSION-001](dev-compat-overrides.md#dc-session-001--one-live-process-drives-a-session)。
+
+Match the API ID on `@ai-sdk/openai`. Keep the
+selected harness and custom Agent instructions. Supply the five ordinary efforts
+when catalog levels are absent. Prefer medium among available fixed efforts
+before user overrides. An explicitly empty catalog suppresses automatic effort.
+
+Validate the reserved Astra variant both in the catalog and before dispatch.
+Keep a disabled-only legacy entry only with the clock plugin's tools, hooks,
+custom transport and request marker. Reject stale selections before sending.
+Only `variants.persistent.astraClock = "local"` opts into local Persistent.
+The pinned SDK filters `disabled`, so the fetch adapter restores that effort
+inside the selected model call. Recheck this adapter when upgrading the SDK.
+The main loop owns the budget and two permission-checked function tools.
+Include them in preflight and live MaxMode candidates. Keep temporary tools and
+reminders out of frozen Actor prefixes, title generation and auxiliary requests.
+Child sessions, subagents and `/btw` side queries never implicitly inherit an
+agent-configured Persistent variant. The stateless proxy cannot execute this
+variant. For a live local request, the session processor explains explicit HTTP
+400 rejections of `reasoning.effort="disabled"` after retry handling. Read the
+primary diagnostic, respect an explicit parameter and ignore echoed input.
+Preserve the gateway error and the user's variant. Streamed Responses frames
+(`error` and `response.failed`) with an exact `gateway_concurrency_limit` code
+use the rate-limit budget within the active turn cutoff. Accept a leading code
+in text only when the code is missing or a placeholder. Quota errors take priority.
+For local Persistent only, route an explicit `Upstream HTTP/2 stream failed`
+diagnostic through transport recovery, including the SDK's synthetic 500 on
+early SSE failure. Preserve request and candidate budgets, replay safety and
+the turn cutoff. Exclude auxiliary calls and judges.
+
+Recover the deadline from `session_astra_budget` only for the same interrupted
+main turn. Transfer its parent on committed internal continuations, including
+automatic compaction on the same model. Clear it on completion, explicit stop
+or exit from local Persistent. The optional `astraMaxDurationMs` bounds renewal,
+sleep and retry waits (including silent retries), rechecking fixed wall-clock
+deadlines in `<= 60s` slices so OS suspend cannot overshoot. Keep up to 64
+prompt-only step start times while the request prefix is stable, appending 12h
+deadline renewals at the tail without wiping the cached prefix, and include
+non-renewing handoff guidance on fixed caps. Keep clock ticks out of durable
+messages.
+
+Only `astraClock = "hosted"` enables the experimental Responses deadline and
+hosted clock. Keep `store: false`, encrypted reasoning and ordered raw output.
+Replay `session_astra_response` only for the owning turn and route, restoring
+the original `reasoning_deadline` before the continuation user turn after local
+compaction. Commit the winning MaxMode draw before executing tools. A deadline
+error preserves partial content and completed tool results without automatic
+renewal.
+
+Desktop imports keep both recovery tables local to the device. When the
+user replaces a session, `src/migration/merge.ts` clears its old clock and
+hosted responses, including those of replaced descendants. Kept sessions
+retain their state. New and replaced sessions receive the transcript without
+the source device's recovery records. See `test/migration/merge.test.ts`
+under `packages/cli` and DC-SESSION-001 for process ownership.
+
+Ordinary forks inherit the selection with independent timing. A side chat
+uses the configured ordinary effort when available, even when the parent
+inherits Persistent. Revalidate the effort before the first side-chat turn.
+The TUI `/persistent` toggle remembers the previous selection per session and
+model without writing the shared preference (FC-030), restoring explicit
+Default (`""`) when toggled on from implicit Default. Exercise these paths
+in `test/cli/tui/variant-resume.test.tsx` and `test/cli/tui/model.test.ts`.
+Only add the built-in decision guidance when the request exposes `question`.
+Keep custom prompts intact and reserve `plan_exit` for plan approval.
+
+Verify wire behavior, question visibility, process restart and shared-SDK isolation in
+`test/session/astra.test.ts` and `test/session/astra-hosted.test.ts`,
+developer routing in `test/session/llm.test.ts`,
+and proxy rejection in `test/llm-server/streaming.test.ts` under `packages/cli`.
