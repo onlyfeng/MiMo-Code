@@ -619,6 +619,53 @@ export default async () => ({ "chat.params": async () => {
     }, 30_000)
   }
 
+  for (const partial of [false, true]) {
+    test.each(["insufficient_quota", "context_length_exceeded"])(
+      `nested Responses %s is preserved by the SDK (partial=${partial})`,
+      async (code) => {
+        const server = state.server
+        if (!server) throw new Error("Missing test server")
+        const source = await loadFixture("openai", "gpt-5.2")
+        const providerID = ProviderID.openai
+        await using tmp = await tmpdir({ config: {
+          enabled_providers: ["openai"],
+          provider: { openai: { npm: "@ai-sdk/openai", options: { apiKey: "test-key", baseURL: `${server.url.origin}/v1` } } },
+        } })
+        const start = partial ? [
+          { type: "response.created", response: { id: "resp-test", created_at: 1, model: source.model.id, service_tier: null } },
+          { type: "response.output_item.added", output_index: 0, item: { type: "message", id: "item-test" } },
+          { type: "response.output_text.delta", item_id: "item-test", delta: "Partial output", logprobs: null },
+        ] : []
+        const request = waitRequest("/responses", createEventResponse([...start, {
+          type: "response.failed",
+          sequence_number: 4,
+          response: { status: "failed", error: { code, message: "request rejected" } },
+        }], true))
+        await Instance.provide({ directory: tmp.path, fn: async () => {
+          const model = await getModel(providerID, ModelID.make(source.model.id))
+          const sessionID = SessionID.make("session-test")
+          const agent = { name: "test", mode: "primary", options: {}, permission: [] } satisfies Agent.Info
+          const user = { id: MessageID.make("user-test"), sessionID, role: "user", time: { created: Date.now() },
+            agent: agent.name, model: { providerID, modelID: model.id } } satisfies MessageV2.User
+          const exit = await llm.runPromise((svc) => svc.stream({
+            user, sessionID, model, agent, system: [], messages: [{ role: "user", content: "Hello" }], tools: {}, retries: 0,
+          }).pipe(Stream.runCollect, Effect.exit))
+          await request
+          const failure = Exit.isFailure(exit) ? Cause.squash(exit.cause) : exit.value.find((event) => event.type === "error")?.error
+          expect(failure).toBeDefined()
+          const result = MessageV2.fromLiveError(failure, { providerID })
+          expect(result.name).toBe(code === "insufficient_quota" ? "APIError" : "ContextOverflowError")
+          expect("responseBody" in result.data && result.data.responseBody).toContain(code)
+          if (code === "insufficient_quota") {
+            expect(SessionRetry.decide(result)).toMatchObject({ retryable: false, kind: "terminal" })
+            expect(SessionRetry.decide(JSON.parse(JSON.stringify(result)), "request").retryable).toBe(false)
+          }
+        } })
+      },
+      30_000,
+    )
+  }
+
   test("host API binding survives a provider error after streamed output", async () => {
     const server = state.server
     if (!server) throw new Error("Server not initialized")
@@ -1093,6 +1140,31 @@ export default async () => ({ "chat.params": async () => {
         const tools = capture.body.tools as Array<{ function?: { name?: string } }> | undefined
         expect(tools?.some((item) => item.function?.name === "question")).toBe(true)
         expect(JSON.stringify(capture.body.messages)).toContain("use the `question` tool")
+        for (const overrides of [
+          { toolChoice: "none" as const },
+          { activeTools: [] },
+          { permission: [] },
+          { user: { ...user, tools: { question: false } } },
+          { user: { ...user, systemMode: "replace-agent" as const, system: "Custom instructions" } },
+        ]) {
+          const next = waitRequest(
+            "/chat/completions",
+            new Response(createChatStream("Hello"), { headers: { "Content-Type": "text/event-stream" } }),
+          )
+          await drain({
+            user,
+            sessionID,
+            model: resolved,
+            agent,
+            permission: [{ permission: "question", pattern: "*", action: "allow" }],
+            system: [],
+            messages: [{ role: "user", content: "Hello" }],
+            tools: { question: tool({ inputSchema: z.object({}) }) },
+            ...overrides,
+          })
+          const { body } = await next
+          expect(JSON.stringify(body.messages)).not.toContain("use the `question` tool")
+        }
       },
     })
   })

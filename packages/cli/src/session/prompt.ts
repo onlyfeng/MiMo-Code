@@ -627,7 +627,7 @@ const log = Log.create({ service: "session.prompt" })
 // itself via mtime staleness checks (covers external editors too), so only
 // tools and skills need the write/edit-triggered registry reload.
 function isExtensionPath(filePath: string): boolean {
-  return /\/\.mimocode\/(tools?|skills?)\//.test(filePath)
+  return /(?:^|[\\/])\.mimocode[\\/](?:tools?|skills?)[\\/]/.test(filePath)
 }
 
 // The AI SDK's parsed tool-call input is what the processor persists and what
@@ -3434,7 +3434,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
       modelID: ModelID
       variant?: string
     }) {
-      if (!model.variant) return undefined
+      if (model.variant == null || model.variant === "") return model.variant
       const full = yield* provider.getModel(model.providerID, model.modelID).pipe(Effect.catchDefect(() => Effect.void))
       return full && (full.variants?.[model.variant] || Astra.reserved(full, model.variant)) ? model.variant : undefined
     })

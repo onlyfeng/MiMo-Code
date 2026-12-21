@@ -50,7 +50,7 @@ test("model metadata shrinks before established footer usage and navigation", as
 })
 
 test("the home prompt keeps a long variant readable when the combined label is too wide", async () => {
-  const model = { alias: "Example Model", detail: "test/a-long-model-identifier · variant: persistent" }
+  const model = { alias: "Example Model", detail: "test/a-long-model-identifier · variant: extra-long" }
   const app = await testRender(
     () => (
       <box flexDirection="row" gap={1}>
@@ -63,6 +63,6 @@ test("the home prompt keeps a long variant readable when the combined label is t
   await app.renderOnce()
   const frame = app.captureCharFrame()
   expect(frame).toContain("Build · Example Model")
-  expect(frame).toContain("variant: persistent")
+  expect(frame).toContain("variant: extra-long")
   expect(frame.split("\n").filter((line) => line.trim())).toHaveLength(1)
 })

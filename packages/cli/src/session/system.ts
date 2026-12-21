@@ -47,7 +47,7 @@ export function agent(
   const prompt = provider(model, harness, compact)
   if (model.capabilities.toolcall && activeTools?.includes("question")) {
     prompt.push(
-      "When a decision or clarification requires the user's input, use the `question` tool instead of asking in plain text, even at the end of a turn. First resolve what you can from the codebase or context.",
+      "When tool calls are allowed, `question` is available, and a decision or clarification requires the user's input, use the `question` tool instead of asking in plain text, even at the end of a turn. First resolve what you can from the codebase or context.",
     )
   }
   return prompt

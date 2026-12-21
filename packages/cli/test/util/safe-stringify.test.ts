@@ -46,10 +46,8 @@ describe("safeStringify", () => {
     const shared = { x: 1 }
     const obj = { before: shared, after: shared }
     const result = safeStringify(obj)
-    // DAG shared references are reported as [circular] — this is a known
-    // limitation of the WeakSet-based detection. Documented for correctness.
-    expect(result.serialized).toContain('"after":"[circular]"')
-    expect(result.transformed).toBe(true)
+    expect(result.serialized).toBe(JSON.stringify(obj))
+    expect(result.transformed).toBe(false)
   })
 
   test("returns String(undefined) for undefined input", () => {

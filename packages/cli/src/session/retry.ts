@@ -375,8 +375,7 @@ function retryAfterFromMessage(message: string): number | undefined {
 }
 
 function bodySignals(body: Record<string, unknown> | undefined) {
-  const response = body?.type === "response.failed" && isRecord(body.response) ? body.response : undefined
-  const error = isRecord(response?.error) ? response.error : isRecord(body?.error) ? body.error : undefined
+  const { response, error } = ProviderError.errorFields(body)
   const code = error?.code ?? response?.code ?? body?.code
   const type = error?.type ?? body?.type
   const message = error?.message ?? body?.message

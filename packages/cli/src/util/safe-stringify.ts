@@ -1,11 +1,8 @@
-// Message replay tracks replacements. The MaxMode judge also needs a fallback
-// when a getter or toJSON throws.
-
 export function safeStringify(input: unknown, opts?: { bigint?: boolean }) {
-  const seen = new WeakSet<object>()
+  const ancestors: object[] = []
   let transformed = false
   const serialized =
-    JSON.stringify(input, (_key, value) => {
+    JSON.stringify(input, function (_key, value: unknown) {
       if (opts?.bigint && typeof value === "bigint") {
         transformed = true
         return value.toString()
@@ -19,11 +16,14 @@ export function safeStringify(input: unknown, opts?: { bigint?: boolean }) {
         return value.toString()
       }
       if (value && typeof value === "object") {
-        if (seen.has(value)) {
+        // Only a reference to a current ancestor forms a cycle. A sibling
+        // may legitimately reuse the same object in a different field.
+        while (ancestors.length && ancestors.at(-1) !== this) ancestors.pop()
+        if (ancestors.includes(value)) {
           transformed = true
           return "[circular]"
         }
-        seen.add(value)
+        ancestors.push(value)
       }
       return value
     }) ?? String(input)

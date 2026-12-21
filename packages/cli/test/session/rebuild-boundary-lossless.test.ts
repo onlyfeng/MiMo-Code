@@ -167,6 +167,7 @@ describe("rebuild boundary", () => {
 
         expect(yield* boundaryOn("max", { providerID: "test", modelID: "test-model" })).toBe("max")
         expect(yield* boundaryOn("", ref)).toBe("")
+        expect(yield* boundaryOn("", { providerID: "test", modelID: "other-model" })).toBeUndefined()
         // A boundary on another model does not carry a variant that model may not offer.
         expect(yield* boundaryOn("max", { providerID: "test", modelID: "other-model" })).toBeUndefined()
         expect(yield* boundaryOn(undefined, { providerID: "test", modelID: "test-model" })).toBeUndefined()

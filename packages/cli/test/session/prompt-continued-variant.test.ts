@@ -63,6 +63,40 @@ const seed = (sessionID: SessionID, variant: string) =>
 
 describe("session.prompt continued variant", () => {
   it.live(
+    "explicit Default survives same-model delivery while omission still inherits the agent setting",
+    () =>
+      provideTmpdirServer(
+        Effect.fnUntraced(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const session = yield* (yield* Session.Service).create({})
+          yield* seed(session.id, "")
+          const next = yield* prompt.prompt({
+            sessionID: session.id,
+            source: "hook",
+            noReply: true,
+            parts: [{ type: "text", text: "continue", synthetic: true }],
+          })
+          expect(userModel(next)).toEqual({ ...ref, variant: "" })
+          const send = (variant?: string) => prompt.prompt({
+            sessionID: session.id,
+            agent: "plan",
+            model: ref,
+            variant,
+            noReply: true,
+            parts: [{ type: "text", text: "check the selected variant" }],
+          })
+          expect(userModel(yield* send()).variant).toBe("low")
+          expect(userModel(yield* send("")).variant).toBe("")
+        }),
+        {
+          git: true,
+          config: (url) =>
+            config(url, { agent: { plan: { model: `${ref.providerID}/${ref.modelID}`, variant: "low" } } }),
+        },
+      ),
+  )
+
+  it.live(
     "a prompt that names no model keeps the last turn's variant",
     () =>
       provideTmpdirServer(

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { APICallError } from "ai"
-import { parseAPICallError, parseStreamError } from "../../src/provider/error"
+import { parseAPICallError, parseStreamError, rawStreamError } from "../../src/provider/error"
 import { ProviderID } from "../../src/provider/schema"
 
 const xiaomi = ProviderID.make("xiaomi")
@@ -325,5 +325,56 @@ describe("provider stream error", () => {
       isRetryable: false,
       responseBody: JSON.stringify(quota),
     })
+  })
+
+  test("a quota signal wins over retry and overflow hints in the same failure", () => {
+    const frame = {
+      type: "response.failed",
+      response: {
+        resets_at: 1893456000,
+        error: { type: "insufficient_quota", code: "context_length_exceeded", message: "Quota exhausted" },
+      },
+    }
+    const responseBody = JSON.stringify(frame)
+    const expected = {
+      type: "api_error",
+      message: "Quota exhausted Resets at 2030-01-01T00:00:00.000Z.",
+      responseBody,
+      isRetryable: false,
+    }
+    for (const value of [frame, responseBody, { data: frame }, { type: frame.type, data: frame }]) {
+      expect(parseStreamError(value)).toMatchObject(expected)
+    }
+    expect(parseAPICallError({
+      providerID: openai,
+      error: apiError({ message: "Too many requests", statusCode: 500, responseBody }),
+    })).toMatchObject(expected)
+  })
+
+  test("only an actual error frame can supply the message of an adjacent error", () => {
+    const error = { code: "server_error", message: "example" }
+    const frame = { type: "response.failed", response: { error } }
+    expect(rawStreamError(frame)).toEqual({ frame, message: "example" })
+    for (const unrelated of [
+      { type: "response.completed", response: { error }, data: frame },
+      { type: "response.output_text.delta", error, delta: JSON.stringify(frame) },
+      { type: "response.failed", response: { output: [{ error }] } },
+      { type: "response.failed", response: { error: [] } },
+      { type: "response.failed", response: { error: "example" } },
+    ]) {
+      expect(rawStreamError(unrelated)).toBeUndefined()
+      expect(parseStreamError(unrelated)).toBeUndefined()
+    }
+  })
+
+  test("a nested context error survives the SDK's early error status", () => {
+    const responseBody = JSON.stringify({
+      type: "response.failed",
+      response: { error: { code: "context_window_exceeded", message: "too long" } },
+    })
+    expect(parseAPICallError({
+      providerID: openai,
+      error: apiError({ message: "Internal Server Error", statusCode: 500, responseBody }),
+    })).toMatchObject({ type: "context_overflow", responseBody })
   })
 })

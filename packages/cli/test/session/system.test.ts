@@ -176,6 +176,13 @@ describe("session.system", () => {
     expect(SystemPrompt.agent(subagent, ProviderTest.model(), "codex", true, ["question"])).toEqual(gpt)
   })
 
+  test("a model without tool calls receives no question instruction", () => {
+    const model = ProviderTest.model()
+    const textOnly = { ...model, capabilities: { ...model.capabilities, toolcall: false } }
+    const agent = { name: "build", mode: "primary" as const, options: {}, permission: [] }
+    expect(SystemPrompt.agent(agent, textOnly, "default", false, ["question"])).toEqual(SystemPrompt.provider(textOnly, "default"))
+  })
+
   test("vision capability guidance depends only on the model's image capability", async () => {
     await using tmp = await tmpdir({ git: true })
     const textOnly = (id: string) => {

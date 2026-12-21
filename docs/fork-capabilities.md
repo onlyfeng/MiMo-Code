@@ -1989,6 +1989,10 @@ own source list remains the complete watch surface.
   silent-retry limit of three remain enforced.
 - Status: active
 - Canonical owner: fork `main` session run loop
+- Judge input: the candidate renderer preserves ordinary JSON and shared
+  non-cyclic objects, handles BigInt and cycles, and replaces a throwing input
+  without losing the candidate. See `session/max-mode.test.ts` and
+  `util/safe-stringify.test.ts`. Size limits remain a downstream policy.
 - Observable contract: MaxMode orchestration may run before the configured
   final step, but the final step uses the ordinary processor so
   `toolChoice: "none"` forces a text-only response and terminates the loop.
@@ -2010,7 +2014,13 @@ own source list remains the complete watch surface.
   settle as an assistant API error. The exact HTTP 429 limitation response
   with `quota exhausted` remains terminal. Explicit account limits in either
   `error.code` or `error.type` also end retries across HTTP, stream and restored
-  errors, with host decisions taking precedence. A provider's `resets_at`
+  errors, with host decisions taking precedence. Responses `response.failed`
+  frames preserve the primary nested error both before and after output.
+  The adapter may recover an exact message from the immediately preceding
+  raw error frame. Other events and echoed input supply no error fields.
+  A quota signal wins over competing transient and context hints. Explicit
+  context limits reach the compaction path. See `provider/error.test.ts`
+  and `session/llm.test.ts`. A provider's `resets_at`
   timestamp is displayed without scheduling a retry. Ordinary 429
   keeps the bounded request budget and the persistent live-step rate-limit
   budget. `InvalidOutputError` is retryable unknown: `SessionRetry.policy` owns a
@@ -2766,10 +2776,11 @@ own source list remains the complete watch surface.
   variant in `packages/cli/src/session/prompt.ts` and the rebuild boundary in
   `packages/cli/src/session/checkpoint.ts`, which decide whether history
   carries a variant at all.
-- Known limit: history cannot tell an explicit Default from a message that lost
-  its variant, as both record none; both show the saved choice. The saved
-  choice is per model and shared across processes, so a later choice of the
-  same model in another session shows instead.
+- An explicit Default travels as `""` on requests and in history. The TUI maps
+  this to its saved-choice marker `"default"` only for display. The choice stays
+  local to a resumed session and model. Same-model continued messages and
+  checkpoint boundaries carry the empty value. An absent field can still
+  inherit settings. Older messages with no recorded choice remain ambiguous.
 - Tests/evidence: `packages/cli/test/cli/tui/variant-resume.test.tsx` mounts the
   production App with `-s` against a fake server and a seeded `model.json`,
   holding the history until the saved choice has loaded: "a last message
@@ -3601,7 +3612,13 @@ own source list remains the complete watch surface.
 - Watch surfaces: question service, workspace router, TUI SDK, session lookup,
   prompt, home and `context/never-ask.ts`. Keep process ownership outside the
   shared TUI.
-- Evidence: `question/question.test.ts`, `server/never-ask.test.ts` and
+- Request guidance: a built-in prompt can recommend `question` only when
+  the model supports calls and the active tools include it. Respect custom
+  prompts and permission filters. Keep the wording conditional because
+  compaction reuses the frozen prefix with calls disabled (FD-011).
+  `plan_exit` still owns plan approval.
+- Evidence: `session/question-guidance.test.ts` exercises both harnesses,
+  toggle changes and frozen summaries. `question/question.test.ts`, `server/never-ask.test.ts` and
   `cli/tui/orchestrator-removal-tui.test.tsx` cover service generations,
   forwarding, stale destinations, retries, opt-out and edited prompts.
 - Retirement: upstream provides equivalent scope and confirmation behavior

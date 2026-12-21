@@ -500,6 +500,23 @@ const live: Layer.Layer<
       // TODO: move this to a proper hook
       const isOpenaiOauth = item.id === "openai" && info?.type === "oauth"
 
+      const resolvedTools = resolveTools(input)
+      const requestedActiveTools = new Set(input.activeTools ?? Object.keys(input.tools))
+      // DC-WEBSEARCH-001: provider-native search replaces the client websearch
+      // declaration for this attempt; a recorded failure turns it back off.
+      const native = NativeWebSearch.apply({
+        settings: cfg.websearch,
+        model: input.model,
+        sessionID: input.sessionID,
+        ruleset: Agent.runtimePermission(input.agent, input.permission),
+        ephemeral: input.ephemeral,
+        small: input.small,
+        tools: resolvedTools,
+        activeTools: Object.keys(resolvedTools).filter((name) => name !== "invalid" && requestedActiveTools.has(name)),
+      })
+      const tools = native.tools
+      const activeTools = native.activeTools
+
       const system =
         input.prebuiltSystem ??
         (yield* buildSystemArray({
@@ -511,7 +528,7 @@ const live: Layer.Layer<
           agentID: input.agentID,
           ephemeral: input.ephemeral,
           compactContext: input.compactContext,
-          activeTools: input.toolChoice === "none" ? [] : Object.keys(filterActiveTools(resolveTools(input), input.activeTools)),
+          activeTools: input.toolChoice === "none" ? [] : activeTools,
         }))
 
       const selected = input.user.model.variant
@@ -653,22 +670,6 @@ const live: Layer.Layer<
         // Store-free conversion must happen before the SDK serializes items.
         wireOptions = { ...wireOptions, store: false, previousResponseId: undefined, conversation: undefined, truncation: undefined }
       }
-      const resolvedTools = resolveTools(input)
-      const requestedActiveTools = new Set(input.activeTools ?? Object.keys(input.tools))
-      // DC-WEBSEARCH-001: provider-native search replaces the client websearch
-      // declaration for this attempt; a recorded failure turns it back off.
-      const native = NativeWebSearch.apply({
-        settings: cfg.websearch,
-        model: input.model,
-        sessionID: input.sessionID,
-        ruleset: Agent.runtimePermission(input.agent, input.permission),
-        ephemeral: input.ephemeral,
-        small: input.small,
-        tools: resolvedTools,
-        activeTools: Object.keys(resolvedTools).filter((name) => name !== "invalid" && requestedActiveTools.has(name)),
-      })
-      const tools = native.tools
-      const activeTools = native.activeTools
 
       // LiteLLM and some Anthropic proxies require the tools parameter to be present
       // when message history contains tool calls, even if no tools are being used.
@@ -947,7 +948,7 @@ const live: Layer.Layer<
                 })
                 const reader = result.stream.getReader()
                 let cancelled = false
-                let pendingRaw: { frame: object; message: string } | undefined
+                let pendingRaw: ReturnType<typeof ProviderError.rawStreamError>
                 // A hosted route must confirm its deadline and finish the
                 // response before a client function can have side effects.
                 const held: LanguageModelV3StreamPart[] = []
@@ -966,20 +967,7 @@ const live: Layer.Layer<
                         if (next.value.type === "raw") {
                           const value = next.value.rawValue
                           hosted?.capture(value)
-                          const rawError =
-                            value !== null && typeof value === "object" && !Array.isArray(value)
-                              ? "error" in value && value.error !== null && typeof value.error === "object" && !Array.isArray(value.error)
-                                ? value.error
-                                : "type" in value && value.type === "response.failed" && "response" in value &&
-                                    value.response !== null && typeof value.response === "object" && !Array.isArray(value.response) &&
-                                    "error" in value.response && value.response.error !== null && typeof value.response.error === "object" && !Array.isArray(value.response.error)
-                                  ? value.response.error
-                                  : undefined
-                              : undefined
-                          pendingRaw =
-                            rawError && "message" in rawError && typeof rawError.message === "string"
-                              ? { frame: value as object, message: rawError.message }
-                              : undefined
+                          pendingRaw = ProviderError.rawStreamError(value)
                           if (!forwardRaw) continue
                           controller.enqueue(next.value)
                           return
@@ -989,7 +977,7 @@ const live: Layer.Layer<
                         if (next.value.type === "error") {
                           // Some adapters emit only the message after an adjacent raw error frame.
                           const error = typeof next.value.error === "string" && raw?.message === next.value.error
-                            ? bindHostError({ ...raw.frame, type: "error", message: next.value.error }, { providerID: input.model.providerID }, { responseBody: JSON.stringify(raw.frame) })
+                            ? bindHostError({ ...raw.frame, type: raw.frame.type ?? "error", message: next.value.error }, { providerID: input.model.providerID }, { responseBody: JSON.stringify(raw.frame) })
                             : bindHostError(next.value.error, { providerID: input.model.providerID })
                           controller.enqueue({ ...next.value, error })
                           return
