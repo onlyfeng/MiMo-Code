@@ -26,7 +26,8 @@ export function projection(preview = false) {
     'filename', json(value -> '$.filename'),
     'mime', json(value -> '$.mime'),
     'source', json(value -> '$.source'),
-    'url', CASE WHEN lower(substr(json_extract(value, '$.url'), 1, 5)) != 'data:' THEN json(value -> '$.url') END
+    'url', CASE WHEN lower(substr(json_extract(value, '$.url'), 1, 5)) != 'data:'
+      AND lower(substr(json_extract(value, '$.url'), 1, 10)) != 'mimo-blob:' THEN json(value -> '$.url') END
   )) FROM json_each(${PartTable.data}, '$.state.attachments'))`
   // Preview bounds the entire serialized metadata list below: even tiny
   // attachments form an unbounded driver payload when the list is long. Keep
@@ -42,7 +43,8 @@ export function projection(preview = false) {
       'text', ${field("$.text")},
       'filename', ${field("$.filename")},
       'mime', ${field("$.mime")},
-      'url', CASE WHEN lower(substr(json_extract(${PartTable.data}, '$.url'), 1, 5)) != 'data:' THEN ${field("$.url")} END,
+      'url', CASE WHEN lower(substr(json_extract(${PartTable.data}, '$.url'), 1, 5)) != 'data:'
+        AND lower(substr(json_extract(${PartTable.data}, '$.url'), 1, 10)) != 'mimo-blob:' THEN ${field("$.url")} END,
       'source', ${field("$.source")},
       'prompt', ${field("$.prompt")},
       'description', ${field("$.description")},
