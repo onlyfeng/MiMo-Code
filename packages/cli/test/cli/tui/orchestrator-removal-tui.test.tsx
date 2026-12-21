@@ -411,7 +411,7 @@ describe("orchestrator removal TUI receipt (production paths)", () => {
       // Target is the RESTORED session, chosen by production Prompt — not a
       // sessionID we passed into the SDK call.
       expect(submitPosts[0]!.path).toContain("ses_existing_root")
-      expect(submitPosts[0]!.body).toMatchObject({ variant: "" })
+      expect(submitPosts[0].body).toMatchObject({ variant: "" })
       expect(JSON.stringify(submitPosts[0]!.body)).toContain(SUBMIT)
       // Real SDK directory + request directory stay on the launch dir.
       // POST directory is the x-mimocode-directory header — no `?? DIR` fallback.

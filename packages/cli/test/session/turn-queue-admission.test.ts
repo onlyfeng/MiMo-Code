@@ -218,7 +218,7 @@ describe("InboxController admission and claim acceptance without child execution
       yield* successful(a.id)
       yield* successful(b.id)
       expect(yield* llm.calls).toBe(1)
-      const sent = JSON.stringify((yield* llm.inputs)[0]!.messages)
+      const sent = JSON.stringify((yield* llm.inputs)[0].messages)
       expect(sent).toContain("Original input")
       expect(sent).toContain("Additional input")
     }), { config }),

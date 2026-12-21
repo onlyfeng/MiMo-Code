@@ -337,9 +337,9 @@ export function errorFields(body: Record<string, unknown> | undefined) {
 }
 
 export function rawStreamError(value: unknown) {
-  if (!isRecord(value) || (value.type != null && value.type !== "error" && value.type !== "response.failed")) return
+  if (!isRecord(value) || (value.type != null && value.type !== "error" && value.type !== "response.failed")) return undefined
   const { error } = errorFields(value)
-  if (typeof error?.message !== "string" || !error.message) return
+  if (typeof error?.message !== "string" || !error.message) return undefined
   return { frame: value, message: error.message }
 }
 
@@ -351,7 +351,7 @@ function contextExceeded(error?: Record<string, unknown>) {
 
 // Providers can put an account limit in either field, alongside a generic 429.
 export function quotaMessage(body: unknown) {
-  if (!isRecord(body)) return
+  if (!isRecord(body)) return undefined
   const { response, error = body } = errorFields(body)
   for (const value of [error.code, error.type, response?.code, response?.type, body.code, body.type]) {
     const fallback = typeof value === "string" && QUOTA_MESSAGES.get(value)
@@ -362,6 +362,7 @@ export function quotaMessage(body: unknown) {
     const reset = new Date(seconds * 1000)
     return Number.isFinite(reset.getTime()) ? `${message} Resets at ${reset.toISOString()}.` : message
   }
+  return undefined
 }
 
 export type ParsedStreamError =
@@ -379,12 +380,12 @@ export type ParsedStreamError =
 
 export function parseStreamError(input: unknown): ParsedStreamError | undefined {
   const raw = json(input)
-  if (typeof raw?.type === "string" && raw.type.startsWith("response.") && raw.type !== "response.failed") return
+  if (typeof raw?.type === "string" && raw.type.startsWith("response.") && raw.type !== "response.failed") return undefined
   const direct = raw?.type === "error" ? isRecord(raw.error) : raw?.type === "response.failed" && isRecord(raw.response)
   const body = direct ? raw : json(raw?.data)
-  if (!isRecord(body) || (body.type !== "error" && body.type !== "response.failed")) return
+  if (!isRecord(body) || (body.type !== "error" && body.type !== "response.failed")) return undefined
   const { error } = errorFields(body)
-  if (!error) return
+  if (!error) return undefined
   const responseBody = JSON.stringify(body)
   const quota = quotaMessage(body)
   if (quota) return { type: "api_error", message: quota, isRetryable: false, responseBody }
@@ -414,6 +415,7 @@ export function parseStreamError(input: unknown): ParsedStreamError | undefined 
         responseBody,
       }
   }
+  return undefined
 }
 
 export type ParsedAPICallError =
