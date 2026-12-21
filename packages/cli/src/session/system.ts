@@ -17,8 +17,20 @@ export function provider(_model: Provider.Model, harness?: HarnessMode) {
   return [usesCodexMode(harness) ? PROMPT_GPT : PROMPT_DEFAULT]
 }
 
-export function agent(agent: Agent.Info, model: Provider.Model, harness?: HarnessMode) {
-  return agent.prompt ? [agent.prompt] : provider(model, harness)
+export function agent(
+  agent: Agent.Info,
+  model: Provider.Model,
+  harness?: HarnessMode,
+  activeTools?: readonly string[],
+) {
+  if (agent.prompt) return [agent.prompt]
+  const prompt = provider(model, harness)
+  if (model.capabilities.toolcall && activeTools?.includes("question")) {
+    prompt.push(
+      "When tool calls are allowed, `question` is available, and a decision or clarification requires the user's input, use the `question` tool instead of asking in plain text, even at the end of a turn. First resolve what you can from the codebase or context.",
+    )
+  }
+  return prompt
 }
 
 export interface Interface {

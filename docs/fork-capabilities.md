@@ -3612,7 +3612,13 @@ own source list remains the complete watch surface.
 - Watch surfaces: question service, workspace router, TUI SDK, session lookup,
   prompt, home and `context/never-ask.ts`. Keep process ownership outside the
   shared TUI.
-- Evidence: `question/question.test.ts`, `server/never-ask.test.ts` and
+- Request guidance: a built-in prompt can recommend `question` only when
+  the model supports calls and the active tools include it. Respect custom
+  prompts and permission filters. Keep the wording conditional because
+  compaction reuses the frozen prefix with calls disabled (FD-011).
+  `plan_exit` still owns plan approval.
+- Evidence: `session/question-guidance.test.ts` exercises both harnesses,
+  toggle changes and frozen summaries. `question/question.test.ts`, `server/never-ask.test.ts` and
   `cli/tui/orchestrator-removal-tui.test.tsx` cover service generations,
   forwarding, stale destinations, retries, opt-out and edited prompts.
 - Retirement: upstream provides equivalent scope and confirmation behavior

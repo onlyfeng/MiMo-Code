@@ -1136,6 +1136,32 @@ export default async () => ({ "chat.params": async () => {
         const capture = await request
         const tools = capture.body.tools as Array<{ function?: { name?: string } }> | undefined
         expect(tools?.some((item) => item.function?.name === "question")).toBe(true)
+        expect(JSON.stringify(capture.body.messages)).toContain("use the `question` tool")
+        for (const overrides of [
+          { toolChoice: "none" as const },
+          { activeTools: [] },
+          { permission: [] },
+          { user: { ...user, tools: { question: false } } },
+          { user: { ...user, systemMode: "replace-agent" as const, system: "Custom instructions" } },
+        ]) {
+          const next = waitRequest(
+            "/chat/completions",
+            new Response(createChatStream("Hello"), { headers: { "Content-Type": "text/event-stream" } }),
+          )
+          await drain({
+            user,
+            sessionID,
+            model: resolved,
+            agent,
+            permission: [{ permission: "question", pattern: "*", action: "allow" }],
+            system: [],
+            messages: [{ role: "user", content: "Hello" }],
+            tools: { question: tool({ inputSchema: z.object({}) }) },
+            ...overrides,
+          })
+          const { body } = await next
+          expect(JSON.stringify(body.messages)).not.toContain("use the `question` tool")
+        }
       },
     })
   })
