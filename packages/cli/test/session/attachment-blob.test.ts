@@ -18,7 +18,9 @@ import { MessageV2 } from "../../src/session/message-v2"
 import { AttachmentBlob } from "../../src/session/attachment-blob"
 import { migrateBatch, SCAN_WINDOW } from "../../src/session/attachment-blob-migration"
 import { serializePart } from "../../src/session/trajectory"
-import { AttachmentBlobMigrationTable, PartTable } from "../../src/session/session.sql"
+import * as Hosted from "../../src/session/astra-hosted"
+import { storage } from "../fixture/astra-storage"
+import { AttachmentBlobMigrationTable, PartTable, SessionAstraResponseTable } from "../../src/session/session.sql"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { Database, eq } from "../../src/storage"
 import { captureExportData } from "../../src/cli/cmd/export"
@@ -331,6 +333,54 @@ function storedFile(id: PartID) {
 }
 
 describe("tool-result media leave part rows; user attachments stay inline", () => {
+  for (const mode of ["transform", "write"] as const) {
+    it.live(
+      `Astra keeps replay for identical tool media and invalidates edits during ${mode}`,
+      provideTmpdirInstance(() =>
+        Effect.gen(function* () {
+          const sessions = yield* SessionNs.Service
+          const { info, userFile, tool } = yield* seed
+          const url = new URL("https://example.com/responses")
+          const cutoff = { type: "reasoning_deadline", id: "rd_test", deadline: new Date(Date.now() + 60_000).toISOString() }
+          const call = { type: "function_call", id: "fc_test", call_id: tool.callID, name: tool.tool, arguments: "{}" }
+          const start = (id: MessageID, messages: MessageV2.WithParts[]) =>
+            Hosted.step(info.id, userFile.messageID, undefined, id, model, messages)
+          yield* storage(() => {
+            const attempt = start(tool.messageID, []).draw(false).attempt(false)
+            attempt.request({ input: [] }, url)
+            attempt.capture({ type: "response.completed", response: { output: [cutoff, call] } })
+          })
+          const messages = yield* sessions.messages({ sessionID: info.id })
+          const inline = yield* Effect.promise(() => MessageV2.hydrateMedia(messages))
+          const part = inline.flatMap((msg) => msg.parts).find((item) => item.id === tool.id)
+          if (part?.type !== "tool" || part.state.status !== "completed") throw new Error("Missing tool result")
+          const file = part.state.attachments?.[0]
+          if (!file) throw new Error("Missing tool attachment")
+          expect(file.url).toBe(PNG_URL)
+          const next = yield* storage(() => start(MessageID.ascending(), messages))
+          const stored = () => storage(() => Database.use((db) =>
+            db.select().from(SessionAstraResponseTable).where(eq(SessionAstraResponseTable.message_id, tool.messageID)).get()?.output,
+          ))
+          const projected = () => storage(() => {
+            next.project(inline)
+            const input: Record<string, unknown>[] = [
+              { role: "assistant", id: tool.messageID },
+              { type: "function_call_output", call_id: tool.callID, output: "ok" },
+            ]
+            next.draw(false).attempt(false).request({ input }, url)
+            return input.filter((item) => item.type !== "function_call_output")
+          })
+          const check = () => mode === "write" ? stored() : projected()
+          if (mode === "write") yield* sessions.updatePart(part)
+          expect(yield* check()).toEqual([cutoff, call])
+          file.url = "data:image/png;base64,YWJj"
+          if (mode === "write") yield* sessions.updatePart(part)
+          expect(yield* check()).toEqual([cutoff])
+        }),
+      ),
+    )
+  }
+
   it.live(
     "tool attachments are stored as references and rebuilt only for the model request; user files stay inline",
     provideTmpdirInstance(() =>

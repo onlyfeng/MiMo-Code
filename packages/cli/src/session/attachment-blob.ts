@@ -133,7 +133,7 @@ export function put(bytes: Uint8Array, root = ROOT) {
  * request builders would reject is never laundered into a valid one, and every
  * reference hydrates back to the exact URL it replaced.
  */
-export function externalize<T extends { mime: string; url: string }>(file: T, root = ROOT): T {
+function encodeInline<T extends Media>(file: T, store: (bytes: Buffer) => string): T {
   const match = file.url.match(DATA_URL)
   if (!match) return file
   if (match[1] !== file.mime) return file
@@ -141,7 +141,16 @@ export function externalize<T extends { mime: string; url: string }>(file: T, ro
   if (payload.length % 4 !== 0 || !BASE64.test(payload)) return file
   const bytes = Buffer.from(payload, "base64")
   if (bytes.toString("base64") !== payload) return file
-  return { ...file, url: put(bytes, root) }
+  return { ...file, url: store(bytes) }
+}
+
+export function externalize<T extends Media>(file: T, root = ROOT): T {
+  return encodeInline(file, (bytes) => put(bytes, root))
+}
+
+/** Compare tool media before and after hydration without writing plugin output to disk. */
+export function comparablePart<P extends object>(part: P): P {
+  return mapFiles(part, (file) => encodeInline(file, (bytes) => `${SCHEME}//${sha256Of(bytes)}`))
 }
 
 function inline<T extends { mime: string; url: string }>(file: T, bytes: Buffer | undefined): T {

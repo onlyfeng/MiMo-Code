@@ -4,6 +4,7 @@ import type { Provider } from "@/provider"
 import { and, Database, desc, eq, ne } from "@/storage"
 import * as NativeWebSearch from "@/tool/websearch/native"
 import { isRecord } from "@/util/record"
+import { AttachmentBlob } from "./attachment-blob"
 import { MessageV2 } from "./message-v2"
 import * as AstraClock from "./astra-clock"
 import { PartID, type MessageID, type SessionID } from "./schema"
@@ -139,7 +140,10 @@ export function step(
   const anchors = new Set(history.map((row) => row.message_id))
   // A plugin may rewrite or remove a message before dispatch. The raw response
   // is valid only while the corresponding projection is still unchanged.
-  const digest = (msg: MessageV2.WithParts) => createHash("sha256").update(JSON.stringify(msg)).digest("hex")
+  // Hydration alone must not invalidate the saved server output.
+  const digest = (msg: MessageV2.WithParts) => createHash("sha256")
+    .update(JSON.stringify({ ...msg, parts: msg.parts.map(AttachmentBlob.comparablePart) }))
+    .digest("hex")
   const original = new Map(messages.filter((msg) => anchors.has(msg.info.id)).map((msg) => [msg.info.id, digest(msg)]))
   let replay: ReplayRow[] = history
   // A new user message after a final answer can renew the server turn.

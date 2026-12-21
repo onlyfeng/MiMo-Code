@@ -205,7 +205,9 @@ export default [
         if ((tool.state.status === "completed" || tool.state.status === "error") &&
           (source.replay || rest.state.status !== tool.state.status)) rest.state = tool.state
         if ((tool.state.status === "completed" || tool.state.status === "error") &&
-          !isDeepStrictEqual(tool.state, rest.state)) forgetResponse(db, sessionID, messageID)
+          !isDeepStrictEqual(AttachmentBlob.comparablePart(tool).state, AttachmentBlob.comparablePart(rest).state)) {
+          forgetResponse(db, sessionID, messageID)
+        }
         if (tool.metadata?.providerExecuted) rest.metadata = { ...rest.metadata, providerExecuted: true }
       }
     }
