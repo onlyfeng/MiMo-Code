@@ -17,6 +17,7 @@ import { init } from "#db"
 import { startIndexMigration, stopIndexMigration } from "../history/migration"
 import { migrateReplaySafe } from "./migrate-replay-safe"
 import { startMemoryIndexMigration, stopMemoryIndexMigration } from "../memory/migration"
+import { startAttachmentBlobMigration, stopAttachmentBlobMigration } from "../session/attachment-blob-migration"
 
 declare const MIMOCODE_MIGRATIONS: { sql: string; timestamp: number; name: string }[] | undefined
 
@@ -128,6 +129,7 @@ export const Client = lazy(() => {
   if (!Flag.MIMOCODE_SKIP_MIGRATIONS) {
     startMemoryIndexMigration(db)
     startIndexMigration(db)
+    startAttachmentBlobMigration(db)
   }
   return db
 })
@@ -137,6 +139,7 @@ export function close() {
   const db = Client()
   stopMemoryIndexMigration(db)
   stopIndexMigration(db)
+  stopAttachmentBlobMigration(db)
   db.$client.close()
   Client.reset()
 }
@@ -160,10 +163,11 @@ export function suspend(): { closed: boolean } {
     if (checkpoint && typeof checkpoint.busy === "number" && checkpoint.busy !== 0) {
       throw new Error(`sqlite wal_checkpoint busy (${checkpoint.busy})`)
     }
-    // Checkpointing is synchronous. Keep both jobs scheduled if a lock
+    // Checkpointing is synchronous. Keep all jobs scheduled if a lock
     // prevents suspension and this handle stays in use.
     stopMemoryIndexMigration(db)
     stopIndexMigration(db)
+    stopAttachmentBlobMigration(db)
     db.$client.close()
     Client.reset()
     return { closed: true }
