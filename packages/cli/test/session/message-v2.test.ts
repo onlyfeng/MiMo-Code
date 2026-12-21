@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto"
+import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { describe, expect, test } from "bun:test"
 import { APICallError, RetryError, generateText } from "ai"
 import { createAzure } from "@ai-sdk/azure"
@@ -299,9 +301,10 @@ function basePart(messageID: string, id: string) {
 
 describe("session.message-v2.toModelMessage", () => {
   test("local binary and structured text references become paths instead of uploads", async () => {
+    const file = path.resolve("/fixture/local file")
     for (const mime of ["application/x-apple-diskimage", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/octet-stream", "text/csv", "application/json"]) {
-      const messages = await MessageV2.toModelMessages([{ info: userInfo("local-file"), parts: [{ ...basePart("local-file", "binary"), type: "file", filename: "fixture file", mime, url: "file:///fixture/local%20file" }] }], model)
-      expect(messages).toEqual([{ role: "user", content: [{ type: "text", text: "[Attached local file: /fixture/local file]" }] }])
+      const messages = await MessageV2.toModelMessages([{ info: userInfo("local-file"), parts: [{ ...basePart("local-file", "binary"), type: "file", filename: "fixture file", mime, url: pathToFileURL(file).href }] }], model)
+      expect(messages).toEqual([{ role: "user", content: [{ type: "text", text: `[Attached local file: ${file}]` }] }])
     }
   })
   test("native media file parts retain their payload representation", async () => {
