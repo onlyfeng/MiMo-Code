@@ -589,16 +589,22 @@ test("local reminders preserve prefix across renewal, cap at MAX_REMINDERS, and 
 
   const pinnedMessages = [{ role: "user" as const, content: "Pinned" }]
   let pinned = Clock.reminders(pinnedMessages, time, "test/pinned", undefined, "xhigh")
+  let pinnedTime = time
+  let pinnedNow = start
   const markerIndex = (value: ReturnType<typeof Clock.reminders>) =>
     value.messages.findIndex((message) => typeof message.content === "string" && message.content.startsWith(Astra.configurationUpdateMarker))
   const anchor = markerIndex(pinned)
   expect(anchor).toBeGreaterThan(0)
   for (let i = 1; i <= Clock.MAX_REMINDERS + 10; i++) {
+    pinnedNow = i === 3 ? start + 12 * 3_600_000 : pinnedNow + 1000
+    pinnedTime = Clock.step(pinnedTime, pinnedNow)
     pinnedMessages.push({ role: "user", content: `Pinned step ${i}` })
-    pinned = Clock.reminders(pinnedMessages, Clock.step(time, start + i * 1000), "test/pinned", pinned.state, true)
+    pinned = Clock.reminders(pinnedMessages, pinnedTime, "test/pinned", pinned.state, true)
     expect(markerIndex(pinned)).toBe(anchor)
     expect(pinned.state.entries.length).toBeLessThanOrEqual(Clock.MAX_REMINDERS)
   }
+  expect(pinned.state.entries.some((entry) => entry.deadline === pinnedTime.deadline)).toBe(true)
+  expect(JSON.stringify(pinned.messages)).toContain(`The task deadline is ${new Date(pinnedTime.deadline).toISOString()}. This replaces the previous task deadline.`)
   const rewritten = Clock.reminders([{ role: "user", content: "Rewritten" }], now, "test/pinned", pinned.state, true)
   expect(markerIndex(rewritten)).toBe(-1)
   expect(rewritten.state.configurationUpdate).toBe(false)

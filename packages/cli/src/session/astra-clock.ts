@@ -130,7 +130,7 @@ export type Reminders = {
   length: number
   digest: string
   configurationUpdate: boolean
-  entries: { at: number; now: number; content: string; configurationUpdate?: string }[]
+  entries: { at: number; now: number; content: string; configurationUpdate?: string; deadline?: number }[]
 }
 
 export function reminders(messages: ModelMessage[], time: Timing, route: string, previous?: Reminders, configurationUpdate: boolean | string = false) {
@@ -158,12 +158,20 @@ export function reminders(messages: ModelMessage[], time: Timing, route: string,
   // Keep one full instruction plus bounded short updates. Retries of the same
   // request (unchanged length and deadline) stay byte-identical.
   if (!prefixMatch || renewed || (messages.length > previous!.length && time.now !== last!.now)) {
-    if (entries.length >= MAX_REMINDERS) entries = entries[0]?.configurationUpdate ? [entries[0]] : []
+    if (entries.length >= MAX_REMINDERS) {
+      if (entries[0]?.configurationUpdate) {
+        const anchor = entries[0]
+        const current = entries.findLast((entry) => entry.deadline === time.deadline)
+        entries = [anchor, ...(current && current !== anchor ? [current] : [])]
+      } else entries = []
+    }
     const content = !entries.length ? reminder(time) : renewed ? renewalReminder(time) : tick(time)
+    const declaration = entries.length === 0 || renewed
     entries.push({
       at: messages.length,
       now: time.now,
       content,
+      ...(declaration ? { deadline: time.deadline } : {}),
       ...(!entries.length && update !== false
         ? { configurationUpdate: Astra.configurationUpdateMarkerContent(typeof update === "string" ? update : undefined) }
         : {}),
