@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks"
-import { isAstra63 } from "./openai-responses"
+import { astraEfforts, isAstra63 } from "./openai-responses"
 import type { Model } from "./provider"
 import { isRecord } from "@/util/record"
 
@@ -25,17 +25,19 @@ export function resolve(model: Model, params: Record<string, unknown> | undefine
   if (role != null && role !== "developer") return undefined
   const mode = params.astraClock
   const duration = params.astraMaxDurationMs
+  const configurationUpdate = params.astraConfigurationUpdate
+  if (configurationUpdate != null && (mode !== "local" || typeof configurationUpdate !== "boolean")) return undefined
   if (duration != null && (
     mode !== "local" || typeof duration !== "number" || !Number.isSafeInteger(duration) ||
     duration <= 0 || !Number.isFinite(new Date(Date.now() + duration).getTime())
   )) return undefined
   if (mode === "hosted") {
     if (params.reasoningEffort != null) return undefined
-    return { mode } as const
+    return { mode, configurationUpdate: false } as const
   }
   if (mode !== "local" && mode !== "plugin") return undefined
   if (params.reasoningEffort != null && params.reasoningEffort !== "disabled") return undefined
-  return { mode, duration: typeof duration === "number" ? duration : undefined } as const
+  return { mode, duration: typeof duration === "number" ? duration : undefined, configurationUpdate: configurationUpdate === true } as const
 }
 
 export function selection(model: Model, variant: string | undefined) {
@@ -77,13 +79,60 @@ export function rejectsDisabled(input: { statusCode?: number; message: string; r
   return /^(?:unsupported value:\s*)?(["']?)disabled\1\s+is not supported for\s+(["']?)reasoning[. ]effort\2(?=[.,;:]?(?:\s|$))/i.test(text)
 }
 
+export const configurationUpdateMarker = "<mimocode_astra_configuration_update>"
+export const configurationUpdateMarkerContent = (effort?: string) => effort ? `${configurationUpdateMarker}:${effort}` : configurationUpdateMarker
+const localClockTools = new Set(["clock_curr_time", "clock_sleep"])
+
+function configurationMarker(item: unknown) {
+  if (!isRecord(item) || (item.role !== "developer" && item.role !== "system")) return undefined
+  const text = typeof item.content === "string" ? item.content
+    : Array.isArray(item.content) && item.content.length === 1 && isRecord(item.content[0]) && typeof item.content[0].text === "string"
+      ? item.content[0].text
+      : undefined
+  if (text === configurationUpdateMarker) return { effort: undefined }
+  if (!text?.startsWith(configurationUpdateMarker + ":")) return undefined
+  const effort = text.slice(configurationUpdateMarker.length + 1)
+  return astraEfforts.some((level) => level === effort) ? { effort } : undefined
+}
+
+export function applyConfigurationUpdate(body: Record<string, unknown>) {
+  if (!Array.isArray(body.input)) throw new Error("Astra Persistent received an unexpected Responses payload")
+  const markers = body.input.flatMap((item, index) => {
+    const marker = configurationMarker(item)
+    return marker ? [{ index, ...marker }] : []
+  })
+  if (!markers.length) {
+    // Recovery or a rewritten prefix cannot safely move tool declarations.
+    // Keep the whole turn on the legacy wire shape instead.
+    const reasoning = isRecord(body.reasoning) ? body.reasoning : {}
+    body.reasoning = { ...reasoning, effort: "disabled" }
+    return
+  }
+  if (markers.length !== 1) throw new Error("Astra Persistent received duplicate configuration updates")
+  const tools = Array.isArray(body.tools) ? body.tools : []
+  const added = tools.filter((item) => isRecord(item) && typeof item.name === "string" && localClockTools.has(item.name))
+  const retained = tools.filter((item) => !isRecord(item) || typeof item.name !== "string" || !localClockTools.has(item.name))
+  if (Array.isArray(body.tools)) {
+    if (retained.length) body.tools = retained
+    else delete body.tools
+  }
+  const marker = markers[0]
+  if (marker.effort) {
+    const reasoning = isRecord(body.reasoning) ? body.reasoning : {}
+    body.reasoning = { ...reasoning, effort: marker.effort }
+  }
+  const update = { type: "configuration_update", reasoning: { effort: "disabled" } }
+  const additional = added.length ? [{ type: "additional_tools", role: "developer", tools: added }] : []
+  body.input.splice(marker.index, 1, update, ...additional)
+}
+
 // The pinned OpenAI SDK removes "disabled" from GPT-6 requests. Carry the selection
 // through this invocation of doStream, without mutating a shared SDK or adding headers.
-type Hosted = (body: Record<string, unknown>, url: URL) => void
-const persistent = new AsyncLocalStorage<{ apiID: string; hosted?: Hosted; beforeSend?: () => void }>()
+type Modify = (body: Record<string, unknown>, url: URL) => void
+const persistent = new AsyncLocalStorage<{ apiID: string; modify?: Modify; beforeSend?: () => void }>()
 
-export function dispatch<T>(apiID: string, send: () => T, hosted?: Hosted, beforeSend?: () => void): T {
-  return persistent.run({ apiID, hosted, beforeSend }, send)
+export function dispatch<T>(apiID: string, send: () => T, modify?: Modify, beforeSend?: () => void): T {
+  return persistent.run({ apiID, modify, beforeSend }, send)
 }
 
 export function request<T extends RequestInit>(input: RequestInfo | URL, init: T): T {
@@ -97,7 +146,7 @@ export function request<T extends RequestInit>(input: RequestInfo | URL, init: T
   if (!isRecord(body) || body.model !== selected.apiID || !Array.isArray(body.input)) {
     throw new Error("Astra Persistent received an unexpected Responses payload")
   }
-  if (selected.hosted) selected.hosted(body, url)
+  if (selected.modify) selected.modify(body, url)
   else {
     const reasoning = isRecord(body.reasoning) ? body.reasoning : {}
     body.reasoning = { ...reasoning, effort: "disabled" }

@@ -26,7 +26,12 @@
 | --- | --- | --- |
 | 支持 `disabled` 的第三方 Responses 网关 | `"persistent": { "astraClock": "local" }` | 本机读时和等待。默认从开始算 24 小时，经过 12 小时后在下一步续期 |
 | 同一类网关，单轮最多一小时 | `"persistent": { "astraClock": "local", "astraMaxDurationMs": 3600000 }` | 限制续期、时钟等待和请求重试。到期后不再启动下一步 |
+| 还支持 Codex 风格 `configuration_update` 与 `additional_tools` 的上述网关 | `"persistent": { "astraClock": "local", "astraConfigurationUpdate": true }` | 保持普通档的顶层 effort 和工具列表，在原位置回放切档更新和时钟工具，减少前缀缓存失效 |
 | 明确支持 [OpenAI 托管持续推理](https://developers.openai.com/api/docs/guides/persistent-reasoning) 的 Responses 线路 | `"persistent": { "astraClock": "hosted" }` | 服务端提供 `clock`，截止参数为 `24h`，省略 `reasoning.effort` |
+
+`astraConfigurationUpdate` 仅适用于本机模式，默认为 `false`。开启后，MiMo 用 `configuration_update` 选择 `disabled`，用 `additional_tools` 声明实际可用的本机时钟工具；顶层保留最近可证明的普通固定档，没有固定档时保留未合并 Persistent 变体的普通配置。后续 live 步骤与重试按原位置回放这些更新。只有能在当前回合首个助手响应前建立 anchor 时才启用；硬恢复、历史改写或压缩导致原位置无法证明时，本回合锁存为既有的顶层 `disabled` 和顶层时钟工具，不把声明移动到历史调用之后。提醒数量封顶只淘汰后续时间项，不移动原 anchor。
+
+网关必须同时支持这两个输入项及 `disabled`；不支持时不要开启，错误会原样显示，不会在网络拒绝后静默改发另一种请求。该选项不代表任一第三方网关已经通过线上验收。
 
 `astraMaxDurationMs` 仅适用于本机模式，填写正整数毫秒。从主任务第一次进入持续模式开始计时。工具回传、插话、自动压缩和重启都不会重置上限。独立新任务重新计时。`clock_sleep` 与请求/流重试等待（含首次静默重试）均按不超过 60 秒的切片重查真实挂钟，避免系统休眠或时钟跳变后越过截止时间继续派发；当本地上限不可续期时，提醒文本会提示模型在到期前收尾并留下明确交接。时限约束后续调度，已发出的推理请求和正在运行的普通工具可能晚于截止时间返回。需要马上终止时使用会话停止操作。
 
@@ -76,6 +81,7 @@ mimo run --model test/alias --variant persistent "运行测试，跟进到测试
 - 普通请求优先使用已有模型、Agent 和档位配置。没有目录声明的自定义模型提供 `low`、`medium`、`high`、`xhigh`、`max`，默认使用 `medium`。如果目录只提供部分档位或用 `disabled: true` 关闭了某档，自动选择只考虑仍可用的固定档位。没有可用固定档位或目录显式声明空列表时，MiMo 不自动填入推理强度。
 - 两种模式都要求实际模型使用 `@ai-sdk/openai` 的 `POST /responses`、推理能力、developer 消息和函数调用。本机模式要求网关接受 `reasoning.effort = "disabled"`。只支持 Chat Completions 的 `@ai-sdk/openai-compatible` 线路不能使用此功能。
 - 本机主会话在请求中保留一份完整时间提示，历史前缀不变时最多保留 64 条仅随请求发送的时间项（1 条完整指令加最多 63 条 UTC 更新），更新间隔至少一秒。时间项标明相应步骤的开始时间，重试同一步时复用原提示，以便命中提示缓存。需要实时读数时可调用 `clock_curr_time`。前缀未变时的 12 小时截止时间续期会在尾部追加替换声明。历史改写、压缩、达到上限或切换线路时重建提示。模型可按任务目标提前结束，用户给定的更短时限和停止指令优先。固定上限不续期时会提醒提前交接。该预算不保证运行时长，也不会启动后台定时任务。
+- 开启 `astraConfigurationUpdate` 时，切档项和时钟工具也与时间提示一样只存在于请求投影，不写入消息历史或子代理前缀。普通档到 Persistent 的后续 live 请求保持原顶层推理基准和工具列表；切回普通档后不再发送这些更新。硬恢复或无法证明原 anchor 的历史使用 legacy 请求形状，已保存的截止时间与预算语义不变。
 - `clock_curr_time` 读取本机时间和截止时间。`clock_sleep` 接受 1 至 43,200,000 毫秒的整数 `duration_ms`，有固定上限时按最多 60 秒的切片重查墙钟并在已超时时立即返回 `deadline`。新输入会唤醒等待，取消会中止等待。工具遵守会话权限和 Agent 工具白名单。可在 `permission` 中将 `clock_sleep` 设为 `"deny"`。
 - 内置提示词会引导模型先检查代码和上下文、在结束大任务前自检是否仍有可独立完成并验证的步骤、不在已有权限时将下一步转交用户或自设阻塞门禁、在等待与压缩间保留目标/状态/停止条件/下一次检查点，并在遇到阻塞或固定时限时留下包含已验证进展、阻塞点与剩余步骤的交接。确实需要用户决定且当前请求可调用 `question` 时，模型会收到使用该工具的指引，包括在回合结束时。自定义 Agent 提示词保持原样，计划审批仍由 `plan_exit` 处理。
 - 子会话、子代理、`/btw` 侧问、标题、网页辅助请求和 MaxMode 判官不使用主会话时钟，也不会隐式继承 Agent 配置的 `persistent` 档位。MaxMode 只保存胜出候选的托管状态。无状态的 `/v1/chat/completions` 转发服务拒绝两种持续档位。
@@ -119,6 +125,8 @@ MiMo 的默认 OpenAI OAuth 路线使用 Codex Responses。OpenCode [按订阅�
 
 快捷切换和侧聊档位选择参考 [Codex 0.178.0](https://github.com/openai/codex/releases/tag/rust-v0.178.0) 和 [Codex 侧聊修复](https://github.com/openai/codex/pull/67983)。自动档位选择参考 [OpenCode 的网关能力限制](https://github.com/anomalyco/opencode/pull/71756)。持续执行提示词强化参考 [OpenCode PR #72693](https://github.com/anomalyco/opencode/pull/72693) 与 [OpenAI GPT-6 Astra 指南](https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra)。流式 `gateway_concurrency_limit` 限流分类与固定上限 60 秒挂钟重查参考同类时钟插件（Task Clock 0.5.1/0.5.2）的实践。
 
+跨 Responses 提供方的档位处理参考 [OpenCode PR #74258](https://github.com/anomalyco/opencode/pull/74258)。可选的稳定切档实现遵循官方的 [会话内推理档更新](https://developers.openai.com/api/docs/guides/reasoning#change-reasoning-mid-conversation)、[提示缓存](https://developers.openai.com/api/docs/guides/prompt-caching) 和 [在指定位置添加工具](https://developers.openai.com/api/docs/guides/tools-tool-search#add-tools-at-a-specific-point-in-the-input)：保持请求级基准，将更新按原位置回放，不把 resume 或缓存 key 当作命中保证。
+
 在 `packages/cli` 下执行 `bun test --timeout 120000 ./test/session/astra.test.ts ./test/session/astra-hosted.test.ts` 可用本机 Responses 测试服务验证两种协议、工具可见性、插话、停止、跨进程恢复、自动压缩和会话隔离，无需外部 API 密钥。环回测试可比较实际请求前缀，线上缓存命中率仍需依据服务端用量统计。
 
 ## DC-PROVIDER-002 — GPT-6.3 Astra on Responses providers
@@ -134,8 +142,20 @@ Validate the reserved Astra variant both in the catalog and before dispatch.
 Keep a disabled-only legacy entry only with the clock plugin's tools, hooks,
 custom transport and request marker. Reject stale selections before sending.
 Only `variants.persistent.astraClock = "local"` opts into local Persistent.
-The pinned SDK filters `disabled`, so the fetch adapter restores that effort
-inside the selected model call. Recheck this adapter when upgrading the SDK.
+`astraConfigurationUpdate` is an optional boolean accepted only in that mode.
+When enabled, preserve the last provable ordinary fixed effort (or the ordinary
+configuration when none exists) and the ordinary top-level tools. Replace a
+stable prompt-only marker with `configuration_update(effort=disabled)` plus
+`additional_tools` for the visible clock functions, and replay those items at
+the same input position on live continuations and retries. Create an anchor
+only before the turn's first assistant response. If hard recovery, a history
+rewrite or compaction cannot prove that position, latch the turn to the legacy
+top-level `disabled` and clock tools; never move declarations after historical
+calls. At the reminder cap retain the anchor and evict only later clock ticks.
+Never silently change wire shape after a gateway rejection; the default remains
+the legacy request. The pinned SDK filters `disabled`, so the fetch adapter
+restores that effort inside the selected model call when no configuration
+update owns it. Recheck this adapter when upgrading the SDK.
 The main loop owns the budget and two permission-checked function tools.
 Include them in preflight and live MaxMode candidates. Keep temporary tools and
 reminders out of frozen Actor prefixes, title generation and auxiliary requests.
