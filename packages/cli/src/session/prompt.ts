@@ -7618,9 +7618,32 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 })
                 const prebuiltSystem = resolvedPrefix.prefix.system
                 const modelMsgs = resolvedPrefix.prefix.inheritedMessages
+                const configurationUpdate = astraReminders?.configurationUpdate ?? (() => {
+                  if (recovery || !clock?.configurationUpdate) return false
+                  // Tool declarations are ordered. Pin only before this turn's
+                  // first assistant; recovered tool tails stay on legacy wire.
+                  const start = msgs.findLastIndex((msg) => msg.info.id === lastUser.id)
+                  if (start < 0 || msgs.slice(start + 1).some((msg) => msg.info.role === "assistant" && msg.info.id !== handle.message.id)) {
+                    return false
+                  }
+                  const previous = msgs.slice(0, start).findLast((msg) =>
+                    msg.info.role === "user" && msg.info.model.providerID === model.providerID &&
+                    msg.info.model.modelID === model.id && msg.info.model.variant !== "persistent",
+                  )
+                  const variant = previous?.info.role === "user" ? previous.info.model.variant : undefined
+                  if (!variant) return true
+                  const effort = model.variants?.[variant]?.reasoningEffort
+                  return typeof effort === "string" && effort !== "disabled" ? effort : false
+                })()
                 const reminders = timing
                   ? yield* Effect.try({
-                      try: () => AstraClock.reminders(modelMsgs, timing, JSON.stringify([model.providerID, model.id, model.api]), astraReminders),
+                      try: () => AstraClock.reminders(
+                        modelMsgs,
+                        timing,
+                        JSON.stringify([model.providerID, model.id, model.api, clock?.configurationUpdate === true]),
+                        astraReminders,
+                        configurationUpdate,
+                      ),
                       catch: (cause) => cause,
                     }).pipe(Effect.orElseSucceed(() => undefined))
                   : undefined

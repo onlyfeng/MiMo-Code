@@ -554,17 +554,24 @@ const live: Layer.Layer<
             sessionID: input.sessionID,
             providerOptions: item.options,
           })
-      const options: Record<string, any> = pipe(
+      const ordinary: Record<string, any> = pipe(
         base,
         mergeDeep(input.model.options),
         mergeDeep(input.agent.options),
-        mergeDeep(variant),
       )
+      const options: Record<string, any> = mergeDeep(ordinary, variant)
+      const configurationUpdate = persistent === "local" && clock?.configurationUpdate === true
       if (persistent) {
         delete options.astraClock
         delete options.astraMaxDurationMs
+        delete options.astraConfigurationUpdate
         delete options.reasoningEffortUpdate
-        if (persistent !== "plugin") delete options.reasoningEffort
+        if (configurationUpdate) {
+          // Preserve the ordinary request baseline; the adapter replays the
+          // Persistent selection and clock tools at their original input position.
+          if (ordinary.reasoningEffort == null) delete options.reasoningEffort
+          else options.reasoningEffort = ordinary.reasoningEffort
+        } else if (persistent !== "plugin") delete options.reasoningEffort
       }
       const isWorkflow = language instanceof GitLabWorkflowLanguageModel
       // Workflow connectors mutate shared session/tool-executor state and may
@@ -936,11 +943,16 @@ const live: Layer.Layer<
                 }
                 const result = await Promise.resolve().then(() =>
                   persistent === "local" || persistent === "hosted"
-                    ? Astra.dispatch(input.model.api.id, send, hosted?.request, () => {
-                        const cutoff = draw?.cutoff ?? input.astraExpiresAt
-                        if (cutoff != null && Date.now() >= cutoff)
-                          throw new MessageV2.ModelError({ message: hosted ? AstraHosted.expired : AstraClock.expired })
-                      })
+                    ? Astra.dispatch(
+                        input.model.api.id,
+                        send,
+                        persistent === "hosted" ? hosted?.request : configurationUpdate ? Astra.applyConfigurationUpdate : undefined,
+                        () => {
+                          const cutoff = draw?.cutoff ?? input.astraExpiresAt
+                          if (cutoff != null && Date.now() >= cutoff)
+                            throw new MessageV2.ModelError({ message: hosted ? AstraHosted.expired : AstraClock.expired })
+                        },
+                      )
                     : send(),
                 ).catch((error: unknown) => {
                   bindHostError(error, { providerID: input.model.providerID })
