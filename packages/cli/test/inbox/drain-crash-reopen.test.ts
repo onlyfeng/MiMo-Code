@@ -119,13 +119,21 @@ for (const window of ["partial-parts", "before-receipt", "after-commit"] as cons
         stdout: Bun.file(path.join(tmp.path, `${phase}.stdout`)),
         stderr,
       })
-      const timer = setTimeout(() => child.kill("SIGKILL"), 15_000)
+      let timedOut = false
+      const timer = setTimeout(() => {
+        timedOut = true
+        child.kill("SIGKILL")
+      }, 15_000)
       try {
         const exit = await child.exited
+        expect(timedOut).toBe(false)
+        // Bun on Windows reports self-SIGKILL as exit 1 without a signal.
+        const killed = process.platform === "win32" ? 1 : 137
         expect({ exit, stderr: exit === 1 ? await stderr.text() : "" }).toEqual({
-          exit: phase === "write" ? 137 : 0,
+          exit: phase === "write" ? killed : 0,
           stderr: "",
         })
+        return child.pid
       } finally {
         clearTimeout(timer)
         if (child.exitCode === null) {
@@ -134,8 +142,9 @@ for (const window of ["partial-parts", "before-receipt", "after-commit"] as cons
         }
       }
     }
-    await run("write")
+    const writer = await run("write")
     const stage = await Bun.file(path.join(tmp.path, "stage.json")).json()
+    expect(stage.pid).toBe(writer)
     expect(stage.window).toBe(window)
     await run("recover")
     const result = await Bun.file(path.join(tmp.path, "result.json")).json()
