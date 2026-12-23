@@ -10,10 +10,10 @@ registry/history commit does not advance either behavior reference below.
 
 ## Current review record
 
-- Last reviewed on 2026-12-21. Audited `58f9aa678a1eb78ddefb1da941b1ecd03adf7b95..0abd213340df2afb32ff97116f1ae16d119469ff`, upstream pull request #2929.
-- Scope covers C01-C07 (N=7). [Synchronization record](upstream-sync-2026-12-21-0abd2133.md).
-- Starting main was `45b862d4de7aaefff81f0c90930a4c882756e1d9`. Starting compat was `d99d4194778d70a134f3ecadca2e713f67b06bcf`. The tested source snapshots are `da96c217abd0d294afce866182ed160236dca390` on main and `4d82322b2d964ad91f9ff8557f6e1add72986ce6` on compat.
-- Compat inherits attachment storage and portable sync. It keeps current-turn attribution, image-aware preflight and ownership-gated delivery (DC-CONTEXT-001, DC-ACTOR-001 and DC-SESSION-001).
+- Last reviewed on 2026-12-24. Audited `0abd213340df2afb32ff97116f1ae16d119469ff..773f08bb8655411e9523db9e99102bf11f2c24cb`, upstream pull request #2930.
+- Scope covers C01-C06 (N=6). [Synchronization record](upstream-sync-2026-12-24-773f08bb.md).
+- Starting main was `936bbdfe6d0088f9a5a8f40168e4bdb06b310e93`. Starting compat was `a2e4df960daa70df00d0e2cfc1de0818a4df8e5f`. The tested source snapshots are `f8069b0f7e809789c5ae73a05c4061eec54f3569` on main and `b6a8bd70f21d5faba344b089f39d606bb8af64e9` on compat.
+- Compat inherits batched writes, index recovery and transactional replay. The process owner still announces another process's accepted input without writing the event again (DC-SESSION-001). Search output and memory context retain their existing limits (DC-CONTEXT-001).
 
 Earlier review records and dated propagation notes (75 sections, dated 2026-09-09 to 2026-11-06) moved verbatim to [the compat history](dev-compat-registry-history.md#2026-11-07-registry-normalization). They record past decisions; the DC entries below and the current review record above are the live contract.
 
