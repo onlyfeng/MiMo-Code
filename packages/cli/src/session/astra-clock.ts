@@ -129,11 +129,13 @@ export type Reminders = {
   deadline: number
   length: number
   digest: string
-  configurationUpdate: boolean
-  entries: { at: number; now: number; content: string; configurationUpdate?: string; deadline?: number }[]
+  configurationUpdate?: { at: number; effort?: Astra.FixedEffort }
+  entries: { at: number; now: number; content: string; deadline?: number }[]
 }
 
-export function reminders(messages: ModelMessage[], time: Timing, route: string, previous?: Reminders, configurationUpdate: boolean | string = false) {
+export function reminders(
+  messages: ModelMessage[], time: Timing, route: string, previous?: Reminders, initial?: Reminders["configurationUpdate"],
+) {
   const last = previous?.entries.at(-1)
   // Rapid tool steps may add messages without a new tick. Compare against
   // the last request length, which can be greater than the last tick index.
@@ -149,17 +151,13 @@ export function reminders(messages: ModelMessage[], time: Timing, route: string,
     previous.digest === (messages.length === previous.length ? current : prefix),
   )
   const renewed = prefixMatch && previous!.deadline !== time.deadline
-  const update = previous?.configurationUpdate === false || (previous && !prefixMatch) ? false : configurationUpdate
+  const update = !previous ? initial : prefixMatch ? previous.configurationUpdate : undefined
   let entries = prefixMatch ? [...previous!.entries] : []
-  const additions = (entry: Reminders["entries"][number]): { role: "system"; content: string }[] => [
-    { role: "system", content: entry.content },
-    ...(entry.configurationUpdate ? [{ role: "system" as const, content: entry.configurationUpdate }] : []),
-  ]
   // Keep one full instruction plus bounded short updates. Retries of the same
   // request (unchanged length and deadline) stay byte-identical.
   if (!prefixMatch || renewed || (messages.length > previous!.length && time.now !== last!.now)) {
     if (entries.length >= MAX_REMINDERS) {
-      if (entries[0]?.configurationUpdate) {
+      if (update) {
         const anchor = entries[0]
         const current = entries.findLast((entry) => entry.deadline === time.deadline)
         entries = [anchor, ...(current && current !== anchor ? [current] : [])]
@@ -172,22 +170,21 @@ export function reminders(messages: ModelMessage[], time: Timing, route: string,
       now: time.now,
       content,
       ...(declaration ? { deadline: time.deadline } : {}),
-      ...(!entries.length && update !== false
-        ? { configurationUpdate: Astra.configurationUpdateMarkerContent(typeof update === "string" ? update : undefined) }
-        : {}),
     })
   }
   const result = [...messages]
-  let offset = 0
-  for (const entry of entries) {
-    const items = additions(entry)
-    result.splice(entry.at + offset, 0, ...items)
-    offset += items.length
+  const added = entries.filter((entry) => entry.at === messages.length).map((entry) => entry.content)
+  for (const [i, entry] of entries.entries()) result.splice(entry.at + i, 0, { role: "system", content: entry.content })
+  // The switch precedes the initiating user, while every time reminder follows it.
+  if (update) {
+    const content = Astra.configurationUpdateMarkerContent(update.effort)
+    result.splice(update.at, 0, { role: "system", content })
+    if (!previous) added.unshift(content)
   }
   return {
-    state: { route, deadline: time.deadline, length: messages.length, digest: current, configurationUpdate: update !== false, entries },
+    state: { route, deadline: time.deadline, length: messages.length, digest: current, configurationUpdate: update, entries },
     messages: result,
-    added: entries.filter((entry) => entry.at === messages.length).flatMap((entry) => additions(entry).map((item) => item.content)),
+    added,
   }
 }
 

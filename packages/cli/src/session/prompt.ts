@@ -6259,6 +6259,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
             throw new Error("No user message found in stream. This should never happen.")
           }
           const currentUserID = lastUser.id
+          // A steer can persist new tool restrictions while the local clock keeps this loop alive.
+          if (astraTime && astraTime.userID !== currentUserID) session.permission = (yield* sessions.get(sessionID)).permission
           const currentTurnIndex = turnMsgs.findIndex((message) => message.info.id === currentUserID)
           runFirstUserID ??= turnMsgs.slice(0, currentTurnIndex + 1).findLast((message) =>
             message.info.role === "user" && !message.parts.every(isSyntheticPart),
@@ -7618,29 +7620,36 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 })
                 const prebuiltSystem = resolvedPrefix.prefix.system
                 const modelMsgs = resolvedPrefix.prefix.inheritedMessages
-                const configurationUpdate = astraReminders?.configurationUpdate ?? (() => {
-                  if (recovery || !clock?.configurationUpdate) return false
-                  // Tool declarations are ordered. Pin only before this turn's
-                  // first assistant; recovered tool tails stay on legacy wire.
+                const configurationUpdate = (() => {
+                  if (astraReminders || recovery || !clock?.configurationUpdate) return undefined
+                  const turn = resolvedPrefix.prefix.currentTurnMessages
+                  // Conversion returns the entire input by reference when it cannot prove the user boundary.
+                  if (turn === modelMsgs || turn[0]?.role !== "user") return undefined
+                  const at = modelMsgs.length - turn.length
+                  // Earlier turns retain their calls but not their request-only tool declarations.
+                  if (modelMsgs.some((msg, i) => i < at && msg.role === "assistant" && Array.isArray(msg.content) &&
+                    msg.content.some((part) => part.type === "tool-call" && Astra.isLocalClock(part.toolName)))) return undefined
                   const start = msgs.findLastIndex((msg) => msg.info.id === lastUser.id)
-                  if (start < 0 || msgs.slice(start + 1).some((msg) => msg.info.role === "assistant" && msg.info.id !== handle.message.id)) {
-                    return false
-                  }
-                  const previous = msgs.slice(0, start).findLast((msg) =>
-                    msg.info.role === "user" && msg.info.model.providerID === model.providerID &&
-                    msg.info.model.modelID === model.id && msg.info.model.variant !== "persistent",
-                  )
-                  const variant = previous?.info.role === "user" ? previous.info.model.variant : undefined
-                  if (!variant) return true
+                  if (start < 0 || msgs.slice(start + 1).some((msg) => msg.info.role === "assistant" && msg.info.id !== handle.message.id)) return undefined
+                  const previous = msgs.slice(0, start).findLast(({ info, parts }) =>
+                    info.role === "assistant" && info.providerID === model.providerID && info.modelID === model.id &&
+                    info.variant !== "persistent" && !info.summary && !info.error &&
+                    parts.some((part) => part.type === "step-finish"),
+                  )?.info
+                  const variant = previous?.role === "assistant" ? previous.variant : undefined
+                  if (!variant) return { at }
                   const effort = model.variants?.[variant]?.reasoningEffort
-                  return typeof effort === "string" && effort !== "disabled" ? effort : false
+                  return Astra.isFixedEffort(effort) ? { at, effort } : undefined
                 })()
                 const reminders = timing
                   ? yield* Effect.try({
                       try: () => AstraClock.reminders(
                         modelMsgs,
                         timing,
-                        JSON.stringify([model.providerID, model.id, model.api, clock?.configurationUpdate === true]),
+                        JSON.stringify([
+                          model.providerID, model.id, model.api,
+                          clock?.configurationUpdate ? [currentToolsHash, resolvedTools.turnToolIDs] : false,
+                        ]),
                         astraReminders,
                         configurationUpdate,
                       ),

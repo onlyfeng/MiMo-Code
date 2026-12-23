@@ -79,9 +79,18 @@ export function rejectsDisabled(input: { statusCode?: number; message: string; r
   return /^(?:unsupported value:\s*)?(["']?)disabled\1\s+is not supported for\s+(["']?)reasoning[. ]effort\2(?=[.,;:]?(?:\s|$))/i.test(text)
 }
 
+export type FixedEffort = (typeof astraEfforts)[number]
+
+export function isFixedEffort(value: unknown): value is FixedEffort {
+  return astraEfforts.some((level) => level === value)
+}
+
 export const configurationUpdateMarker = "<mimocode_astra_configuration_update>"
-export const configurationUpdateMarkerContent = (effort?: string) => effort ? `${configurationUpdateMarker}:${effort}` : configurationUpdateMarker
-const localClockTools = new Set(["clock_curr_time", "clock_sleep"])
+export const configurationUpdateMarkerContent = (effort?: FixedEffort) => effort ? `${configurationUpdateMarker}:${effort}` : configurationUpdateMarker
+
+export function isLocalClock(name: unknown) {
+  return name === "clock_curr_time" || name === "clock_sleep"
+}
 
 function configurationMarker(item: unknown) {
   if (!isRecord(item) || (item.role !== "developer" && item.role !== "system")) return undefined
@@ -91,8 +100,7 @@ function configurationMarker(item: unknown) {
       : undefined
   if (text === configurationUpdateMarker) return { effort: undefined }
   if (!text?.startsWith(configurationUpdateMarker + ":")) return undefined
-  const effort = text.slice(configurationUpdateMarker.length + 1)
-  return astraEfforts.some((level) => level === effort) ? { effort } : undefined
+  return { effort: text.slice(configurationUpdateMarker.length + 1) }
 }
 
 export function applyConfigurationUpdate(body: Record<string, unknown>) {
@@ -101,22 +109,22 @@ export function applyConfigurationUpdate(body: Record<string, unknown>) {
     const marker = configurationMarker(item)
     return marker ? [{ index, ...marker }] : []
   })
-  if (!markers.length) {
-    // Recovery or a rewritten prefix cannot safely move tool declarations.
-    // Keep the whole turn on the legacy wire shape instead.
+  if (markers.length > 1) throw new Error("Astra Persistent received duplicate configuration updates")
+  const marker = markers[0]
+  if (!marker || (marker.effort != null && !isFixedEffort(marker.effort))) {
+    if (marker) body.input.splice(marker.index, 1)
     const reasoning = isRecord(body.reasoning) ? body.reasoning : {}
     body.reasoning = { ...reasoning, effort: "disabled" }
     return
   }
-  if (markers.length !== 1) throw new Error("Astra Persistent received duplicate configuration updates")
   const tools = Array.isArray(body.tools) ? body.tools : []
-  const added = tools.filter((item) => isRecord(item) && typeof item.name === "string" && localClockTools.has(item.name))
-  const retained = tools.filter((item) => !isRecord(item) || typeof item.name !== "string" || !localClockTools.has(item.name))
+  const clock = (item: unknown) => isRecord(item) && item.type === "function" && isLocalClock(item.name)
+  const added = tools.filter(clock)
+  const retained = tools.filter((item) => !clock(item))
   if (Array.isArray(body.tools)) {
     if (retained.length) body.tools = retained
     else delete body.tools
   }
-  const marker = markers[0]
   if (marker.effort) {
     const reasoning = isRecord(body.reasoning) ? body.reasoning : {}
     body.reasoning = { ...reasoning, effort: marker.effort }
