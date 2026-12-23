@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   formatAssistantHeader,
+  formatAssistantText,
   formatMessage,
   formatPart,
   formatTranscript,
@@ -67,6 +68,98 @@ const providers: Provider[] = [
 ]
 
 describe("transcript", () => {
+  describe("formatAssistantText", () => {
+    const marker = "\uE200cite\uE202turn42view2\uE202turn42search3\uE201"
+
+    test("hides full and streaming citations without changing adjacent prose or code samples", () => {
+      for (let i = 1; i <= marker.length; i++) {
+        expect(formatAssistantText({ text: `正文。${marker.slice(0, i)}`, time: { start: 1 } })).toBe("正文。")
+      }
+      const literal = `\`${marker}\`\n\n\`\`\`text\n${marker}\n\`\`\``
+      expect(formatAssistantText({ text: `A.${marker} B.${marker}\n${literal}` })).toBe(`A. B.\n${literal}`)
+      const plain = "turn42view2 \uE200other\uE201 \uE200cite\uE202example\uE201"
+      expect(formatAssistantText({ text: plain })).toBe(plain)
+    })
+
+    test.each([
+      `\`\`literal \` ${marker} text\`\``,
+      `\`first line\n${marker}\nlast line\``,
+      `\`\`first\r\n\` ${marker}\r\nlast\`\``,
+      `\`\`\`literal \`\` ${marker} text\`\`\``,
+    ])("preserves citations within a complete inline code span: %s", (span) => {
+      const text = `Before.${marker} ${span} After.${marker}`
+      expect(formatAssistantText({ text })).toBe(`Before. ${span} After.`)
+    })
+
+    test("keeps code literals but hides prose citations in image descriptions", () => {
+      const text = `![\`${marker}\` sample${marker}](example)${marker}`
+      expect(formatAssistantText({ text })).toBe(`![\`${marker}\` sample](example)`)
+    })
+
+    test("does not bring back a partial first ID after interruption or export", () => {
+      const time = { start: 1, end: 2 }
+      for (let i = marker.indexOf("turn"); i < marker.length; i++) {
+        const text = `Reply.${marker.slice(0, i)}`
+        expect(formatAssistantText({ text, time })).toBe("Reply.")
+      }
+      const part: Part = {
+        id: "part_1",
+        sessionID: "ses_1",
+        messageID: "msg_1",
+        type: "text",
+        text: "Reply.\uE200cite\uE202turn42view",
+        time,
+      }
+      expect(formatPart(part, { thinking: false, toolDetails: false, assistantMetadata: false }, "assistant")).toBe("Reply.\n\n")
+      expect(formatAssistantText({ text: "Literal: \uE200ci", time })).toBe("Literal: \uE200ci")
+    })
+
+    test("does not match unpaired backticks across paragraphs or fenced blocks", () => {
+      const text = `A \` example${marker}\n\nB \` end${marker}\n~~~\n${marker}\n~~~\nC \` end${marker}`
+      expect(formatAssistantText({ text })).toBe(`A \` example\n\nB \` end\n~~~\n${marker}\n~~~\nC \` end`)
+    })
+
+    test("keeps quoted code separate from prose even when both contain identical citations", () => {
+      const block = `> ~~~text\n> ${marker}\n> ~~~`
+      const text = `Start.${marker}\n${block}\nEnd.${marker.slice(0, -1)}`
+      expect(formatAssistantText({ text, time: { start: 1 } })).toBe(`Start.\n${block}\nEnd.`)
+    })
+
+    test("keeps literal IDs in code while hiding a citation cut off by an interrupted stream", () => {
+      const literal = `\`\`${marker}\`\`\n\n    ${marker}\n\n~~~text\n${marker}\n~~~`
+      const text = `${literal}\nReply.${marker.slice(0, -1)}`
+      expect(formatAssistantText({ text, time: { start: 1, end: 2 } })).toBe(`${literal}\nReply.`)
+      const open = `\`\`\`text\n${marker}\n${marker.slice(0, -1)}`
+      expect(formatAssistantText({ text: open, time: { start: 1 } })).toBe(open)
+    })
+
+    test("compares whole source URLs rather than prefixes of other hosts", () => {
+      const text = `https://example.com.other.test${marker}`
+      const annotations = ["https://example.com", "https://example.com.other.test/"].map((url) => ({ type: "url_citation", url }))
+      expect(formatAssistantText({ text, metadata: { openai: { annotations } } }))
+        .toBe("https://example.com.other.test\n\n<https://example.com/>")
+    })
+
+    test.each(["(B)", "(B(C))"])("compares whole Markdown and bare URLs ending in %s", (suffix) => {
+      const shorter = "https://example.com/wiki/A"
+      const url = shorter + suffix
+      const annotations = [url, shorter].map((url) => ({ type: "url_citation", url }))
+      for (const body of [url, `[Read](${url})`, `<${url}>`]) {
+        const part = { text: `${body}${marker}`, metadata: { openai: { annotations } } }
+        expect(formatAssistantText(part)).toBe(`${body}\n\n<${shorter}>`)
+      }
+    })
+
+    test("keeps real source links once and never constructs links from IDs or unsafe annotations", () => {
+      const text = `[Existing](https://example.com/one)${marker}`
+      const annotations = ["https://example.com/one", "https://example.com/two", "https://example.com/two", "javascript:example", "not a URL"]
+        .map((url) => ({ type: "url_citation", url }))
+      const part = { text, metadata: { openai: { annotations } } }
+      expect(formatAssistantText(part)).toBe("[Existing](https://example.com/one)\n\n<https://example.com/two>")
+      expect(part.text).toBe(text)
+    })
+  })
+
   describe("formatAssistantHeader", () => {
     const baseMsg: AssistantMessage = {
       id: "msg_123",
@@ -271,10 +364,11 @@ describe("transcript", () => {
         model: { providerID: "anthropic", modelID: "claude-sonnet-4-20250514" },
         time: { created: 1000000 },
       }
-      const parts: Part[] = [{ id: "p1", sessionID: "ses_123", messageID: "msg_123", type: "text", text: "Hello" }]
+      const text = "Hello \uE200cite\uE202turn1view0\uE201"
+      const parts: Part[] = [{ id: "p1", sessionID: "ses_123", messageID: "msg_123", type: "text", text }]
       const result = formatMessage(msg, parts, options)
       expect(result).toContain("## User")
-      expect(result).toContain("Hello")
+      expect(result).toContain(text)
     })
 
     test("formats assistant message with metadata", () => {
@@ -292,10 +386,11 @@ describe("transcript", () => {
         tokens: { input: 100, output: 50, reasoning: 0, cache: { read: 0, write: 0 } },
         time: { created: 1000000, completed: 1005400 },
       }
-      const parts: Part[] = [{ id: "p1", sessionID: "ses_123", messageID: "msg_123", type: "text", text: "Hi there" }]
+      const parts: Part[] = [{ id: "p1", sessionID: "ses_123", messageID: "msg_123", type: "text", text: "Hi there\uE200cite\uE202turn1view0\uE201" }]
       const result = formatMessage(msg, parts, options)
       expect(result).toContain("## Assistant (Build · Claude Sonnet 4 · 5.4s)")
       expect(result).toContain("Hi there")
+      expect(result).not.toContain("turn1view0")
     })
   })
 
