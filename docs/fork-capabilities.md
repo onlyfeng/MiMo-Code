@@ -2129,7 +2129,7 @@ own source list remains the complete watch surface.
   development environment for the fork. The `install` script runs under
   `set -eo pipefail` so a failed download (e.g. `curl … | bash`) aborts the build
   instead of silently succeeding. On Cursor's default base image it (re)installs
-  the pinned Bun (`bun-v1.3.14`) into `$HOME/.bun` whenever the resolved
+  the pinned Bun (`bun-v1.4.3`) into `$HOME/.bun` whenever the resolved
   `bun --version` is not exactly that pinned version — so an absent, stale, or
   image-provided Bun is replaced — then asserts the pinned version is present
   (failing the build otherwise) and symlinks it into `/usr/local/bin` so
