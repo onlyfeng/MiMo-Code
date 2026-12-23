@@ -402,6 +402,21 @@ describe("orchestrator removal TUI receipt (production paths)", () => {
         expect(copy.mock.calls[0][0]).toBe(clean)
         expect(copy.mock.calls[1][0]).toContain(clean)
         expect(copy.mock.calls[1][0]).not.toContain("turn42")
+
+        const example = `Example: \`\`literal \`\n${marker.replaceAll("turn42", "turn77")}\`\` End.`
+        const text = `${example}${marker}`
+        h.sync.set("part", id, 0, (part) => part.type === "text" ? { ...part, text } : part)
+        await wait(async () => {
+          await h.app.renderOnce()
+          return h.app.captureCharFrame().includes("turn77view2")
+        })
+        expect(h.app.captureCharFrame()).not.toContain("turn42")
+        h.command.trigger("messages.copy")
+        h.command.trigger("session.copy")
+        expect(copy.mock.calls[2][0]).toBe(example)
+        expect(copy.mock.calls[3][0]).toContain(example)
+        expect(copy.mock.calls[3][0]).not.toContain("turn42")
+        expect(h.sync.data.part[id][0]).toMatchObject({ text })
       } finally {
         copy.mockRestore()
       }

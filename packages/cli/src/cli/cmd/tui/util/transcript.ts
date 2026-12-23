@@ -24,25 +24,29 @@ export type MessageWithParts = {
   parts: Part[]
 }
 
+function codeCitationOffsets(text: string) {
+  const offsets = new Set<number>()
+  if (!/`|~~~|\t| {4}/.test(text)) return offsets
+
+  // Markdown normalizes code spans. Tag each opener by source offset so identical citations in prose stay distinct.
+  const tagged = text.replaceAll("\uE200", (_, offset: number) => `\uE200${offset}\uE201`)
+  function collect(code: string) {
+    for (const match of code.matchAll(/\uE200(\d+)\uE201/g)) offsets.add(Number(match[1]))
+    return ""
+  }
+  Bun.markdown.render(tagged, { code: collect, codespan: collect })
+  return offsets
+}
+
 export function formatAssistantText(part: Pick<TextPart, "text" | "metadata" | "time">) {
   if (!part.text.includes("\uE200")) return part.text
   // Interrupted parts also have an end time. Only hide a partial opener while streaming.
   const suffix = part.time && part.time.end == null
     ? /\uE200(?:c|ci|cit|cite(?:\uE202\w*)*)?$/
     : /\uE200cite(?:\uE202turn\d+[a-z]+\d+)+(?:\uE202\w*)?$/
-  let fence = ""
-  const body = part.text.replace(/^.*$/gm, (line: string, offset: number) => {
-    const delimiter = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
-    if (fence) {
-      if (delimiter?.startsWith(fence) && line.trim() === delimiter) fence = ""
-      return line
-    }
-    if (delimiter) fence = delimiter
-    if (fence || !line.includes("\uE200") || /^(?: {4}|\t)/.test(line)) return line
-    if (offset + line.length === part.text.length) line = line.replace(suffix, "")
-    return line.replace(/(?<!`)(`+)[^`]+\1(?!`)|\uE200cite(?:\uE202turn\d+[a-z]+\d+)+\uE201/g,
-      (token) => token.startsWith("\uE200") ? "" : token)
-  })
+  const code = codeCitationOffsets(part.text)
+  const strip = (token: string, offset: number) => code.has(offset) ? token : ""
+  const body = part.text.replace(suffix, strip).replace(/\uE200cite(?:\uE202turn\d+[a-z]+\d+)+\uE201/g, strip)
   const metadata = part.metadata?.openai
   if (body === part.text || !isRecord(metadata) || !Array.isArray(metadata.annotations)) return body
 

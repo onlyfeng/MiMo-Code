@@ -81,6 +81,27 @@ describe("transcript", () => {
       expect(formatAssistantText({ text: plain })).toBe(plain)
     })
 
+    test.each([
+      `\`\`literal \` ${marker} text\`\``,
+      `\`first line\n${marker}\nlast line\``,
+      `\`\`first\r\n\` ${marker}\r\nlast\`\``,
+      `\`\`\`literal \`\` ${marker} text\`\`\``,
+    ])("preserves citations within a complete inline code span: %s", (span) => {
+      const text = `Before.${marker} ${span} After.${marker}`
+      expect(formatAssistantText({ text })).toBe(`Before. ${span} After.`)
+    })
+
+    test("does not match unpaired backticks across paragraphs or fenced blocks", () => {
+      const text = `A \` example${marker}\n\nB \` end${marker}\n~~~\n${marker}\n~~~\nC \` end${marker}`
+      expect(formatAssistantText({ text })).toBe(`A \` example\n\nB \` end\n~~~\n${marker}\n~~~\nC \` end`)
+    })
+
+    test("keeps quoted code separate from prose even when both contain identical citations", () => {
+      const block = `> ~~~text\n> ${marker}\n> ~~~`
+      const text = `Start.${marker}\n${block}\nEnd.${marker.slice(0, -1)}`
+      expect(formatAssistantText({ text, time: { start: 1 } })).toBe(`Start.\n${block}\nEnd.`)
+    })
+
     test("keeps literal IDs in code while hiding a citation cut off by an interrupted stream", () => {
       const literal = `\`\`${marker}\`\`\n\n    ${marker}\n\n~~~text\n${marker}\n~~~`
       const text = `${literal}\nReply.${marker.slice(0, -1)}`
