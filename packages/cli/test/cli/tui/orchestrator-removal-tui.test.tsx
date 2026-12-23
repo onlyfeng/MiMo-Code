@@ -20,7 +20,8 @@ import { ThemeProvider } from "../../../src/cli/cmd/tui/context/theme"
 import { TuiConfigProvider } from "../../../src/cli/cmd/tui/context/tui-config"
 import { ToastProvider, useToast } from "../../../src/cli/cmd/tui/ui/toast"
 import { DialogProvider } from "../../../src/cli/cmd/tui/ui/dialog"
-import { CommandProvider } from "../../../src/cli/cmd/tui/component/dialog-command"
+import { CommandProvider, useCommandDialog } from "../../../src/cli/cmd/tui/component/dialog-command"
+import * as Clipboard from "../../../src/cli/cmd/tui/util/clipboard"
 import { FrecencyProvider } from "../../../src/cli/cmd/tui/component/prompt/frecency"
 import { PromptHistoryProvider } from "../../../src/cli/cmd/tui/component/prompt/history"
 import { PromptRefProvider, usePromptRef } from "../../../src/cli/cmd/tui/context/prompt"
@@ -244,6 +245,7 @@ function Providers(props: {
 }
 
 type AppCtx = {
+  command: ReturnType<typeof useCommandDialog>
   toast: ReturnType<typeof useToast>
   route: ReturnType<typeof useRoute>
   sync: ReturnType<typeof useSync>
@@ -276,8 +278,9 @@ async function mountApp(http: ReturnType<typeof createFetch>, args: Args & { fai
     const local = useLocal()
     const promptRef = usePromptRef()
     const sdk = useSDK()
+    const command = useCommandDialog()
     onMount(() => {
-      ctx = { route, sync, local, promptRef, sdk, toast }
+      ctx = { route, sync, local, promptRef, sdk, toast, command }
       done()
     })
     return <App />
@@ -351,6 +354,66 @@ async function mountUserMessage(parts: Part[]) {
 }
 
 describe("orchestrator removal TUI receipt (production paths)", () => {
+  test("session renders assistant citations without exposing internal IDs during streaming or replay", async () => {
+    const sessionID = "ses_citations"
+    const id = "msg_reply"
+    const marker = "\uE200cite\uE202turn42view2\uE202turn42view3\uE201"
+    const reply = {
+      info: {
+        id, sessionID, role: "assistant", parentID: "msg_hist", agent: "build", mode: "build",
+        providerID: "test", modelID: "test-model", variant: "max", time: { created: 2 },
+        tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }, cost: 0,
+      },
+      parts: [{ id: "prt_reply", messageID: id, sessionID, type: "text", text: `First.${marker} Next.`, time: { start: 2 } }],
+    }
+    const http = createFetch({
+      sessions: { [DIR]: [sessionID] },
+      respond: (url) => {
+        if (url.pathname === `/session/${sessionID}/checkpoint-coverage`) return Response.json([])
+        if (url.pathname === `/session/${sessionID}/message`) return Response.json([historyMessage("msg_hist", sessionID), reply])
+        return undefined
+      },
+    })
+    const h = await mountApp(http, { sessionID })
+    try {
+      const start = reply.parts[0].text
+      const frames = [
+        { label: "First.", text: start },
+        { label: "During.", text: `${start} During.${marker.slice(0, -3)}` },
+        { label: "Done.", text: `${start} During.${marker} Done.` },
+        { label: "Stopped.", text: `${start} During.${marker} Done. Stopped.${marker.slice(0, -1)}`, end: 3 },
+      ]
+      for (const { label, text, end } of frames) {
+        if (text !== start) h.sync.set("part", id, 0, (part) => part.type === "text" ? { ...part, text, time: { start: 2, end } } : part)
+        await wait(async () => {
+          await h.app.renderOnce()
+          return h.app.captureCharFrame().includes(label)
+        })
+        const frame = h.app.captureCharFrame()
+        expect(frame).not.toContain("turn42")
+        expect(frame).not.toContain("\uE200")
+        expect(h.sync.data.part[id][0]).toMatchObject({ text })
+      }
+      const copy = spyOn(Clipboard, "copy").mockResolvedValue(undefined)
+      try {
+        h.command.trigger("messages.copy")
+        h.command.trigger("session.copy")
+        const clean = "First. Next. During. Done. Stopped."
+        expect(copy.mock.calls[0][0]).toBe(clean)
+        expect(copy.mock.calls[1][0]).toContain(clean)
+        expect(copy.mock.calls[1][0]).not.toContain("turn42")
+      } finally {
+        copy.mockRestore()
+      }
+    } finally {
+      try {
+        h.app.renderer.destroy()
+      } finally {
+        h.restore()
+      }
+    }
+  }, 20000)
+
   test("mode list has no orchestrator when disabled; Tab tip does not mention it", async () => {
     const fs = await import("fs/promises")
     const path = await import("path")

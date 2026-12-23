@@ -1,5 +1,6 @@
-import type { AssistantMessage, Part, Provider, UserMessage } from "@mimo-ai/sdk/v2"
+import type { AssistantMessage, Part, Provider, TextPart, UserMessage } from "@mimo-ai/sdk/v2"
 import { Locale } from "@/util"
+import { isRecord } from "@/util/record"
 import * as Model from "./model"
 
 export type TranscriptOptions = {
@@ -21,6 +22,44 @@ export type SessionInfo = {
 export type MessageWithParts = {
   info: UserMessage | AssistantMessage
   parts: Part[]
+}
+
+export function formatAssistantText(part: Pick<TextPart, "text" | "metadata" | "time">) {
+  if (!part.text.includes("\uE200")) return part.text
+  // Interrupted parts also have an end time. Only hide a partial opener while streaming.
+  const suffix = part.time && part.time.end == null
+    ? /\uE200(?:c|ci|cit|cite(?:\uE202\w*)*)?$/
+    : /\uE200cite(?:\uE202turn\d+[a-z]+\d+)+(?:\uE202\w*)?$/
+  let fence = ""
+  const body = part.text.replace(/^.*$/gm, (line: string, offset: number) => {
+    const delimiter = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+    if (fence) {
+      if (delimiter?.startsWith(fence) && line.trim() === delimiter) fence = ""
+      return line
+    }
+    if (delimiter) fence = delimiter
+    if (fence || !line.includes("\uE200") || /^(?: {4}|\t)/.test(line)) return line
+    if (offset + line.length === part.text.length) line = line.replace(suffix, "")
+    return line.replace(/(?<!`)(`+)[^`]+\1(?!`)|\uE200cite(?:\uE202turn\d+[a-z]+\d+)+\uE201/g,
+      (token) => token.startsWith("\uE200") ? "" : token)
+  })
+  const metadata = part.metadata?.openai
+  if (body === part.text || !isRecord(metadata) || !Array.isArray(metadata.annotations)) return body
+
+  // Turn IDs are opaque. List only sources supplied with this part, without guessing an ID-to-URL mapping.
+  const existing = new Set<string>()
+  for (const [url] of body.matchAll(/\bhttps?:\/\/[^\s<>()"`]+/gi)) {
+    if (URL.canParse(url)) existing.add(new URL(url).href)
+  }
+  const links = new Set<string>()
+  for (const item of metadata.annotations) {
+    if (!isRecord(item) || item.type !== "url_citation" || typeof item.url !== "string" || !URL.canParse(item.url)) continue
+    const url = new URL(item.url)
+    if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password && !existing.has(url.href)) {
+      links.add(`<${url.href}>`)
+    }
+  }
+  return links.size ? [body.trimEnd(), ...links].join("\n\n") : body
 }
 
 export function formatTranscript(
@@ -58,7 +97,7 @@ export function formatMessage(
   }
 
   for (const part of parts) {
-    result += formatPart(part, options)
+    result += formatPart(part, options, msg.role)
   }
 
   return result
@@ -81,9 +120,10 @@ export function formatAssistantHeader(
   return `## Assistant (${Locale.titlecase(msg.agent)} · ${modelName}${duration ? ` · ${duration}` : ""})\n\n`
 }
 
-export function formatPart(part: Part, options: TranscriptOptions): string {
+export function formatPart(part: Part, options: TranscriptOptions, role?: MessageWithParts["info"]["role"]): string {
   if (part.type === "text" && !part.synthetic) {
-    return `${part.text}\n\n`
+    const text = role === "assistant" ? formatAssistantText(part) : part.text
+    return `${text}\n\n`
   }
 
   // Cron-fired synthetic prompts: surface in the exported markdown as a

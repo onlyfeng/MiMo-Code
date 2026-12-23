@@ -12,6 +12,8 @@ For a custom base URL, API key, or OpenAI-/Anthropic-compatible model, read @pro
 
 ## TUI rendering, lag & remote use
 
+**Citation markers** — The TUI hides internal `cite` / `turn…view…` markers in assistant prose, including when copying a reply or exporting a Markdown transcript. If the provider supplied URL annotations for that text, the TUI lists missing HTTP(S) links rather than guessing a URL from an ID. This does not rewrite user messages, stored replies, or model history.
+
 **macOS default terminal** — MiMoCode does not support the built-in Terminal.app. For misaligned output, flicker, or other rendering problems, use the VS Code integrated terminal or install iTerm2:
 
 ```bash
