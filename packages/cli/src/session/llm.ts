@@ -669,6 +669,11 @@ const live: Layer.Layer<
       if (persistent && wireOptions.systemMessageMode !== "developer") {
         return yield* Effect.fail(new MessageV2.ModelError({ message: Astra.unavailable }))
       }
+      if (configurationUpdate && (wireOptions.truncation === "auto" || wireOptions.reasoningMode === "pro")) {
+        return yield* Effect.fail(new MessageV2.ModelError({
+          message: 'astraConfigurationUpdate is incompatible with truncation: "auto" or reasoningMode: "pro". Remove the conflicting option or disable astraConfigurationUpdate.',
+        }))
+      }
       if (persistent === "plugin" && (!(Astra.pluginHeader in headers) || !headers[Astra.pluginHeader])) {
         return yield* Effect.fail(new MessageV2.ModelError({ message: Astra.unavailable }))
       }

@@ -317,6 +317,29 @@ it.live("Astra keeps the complete previous request prefix through tools and iden
   }), { config }),
 )
 
+for (const [option, value] of [["truncation", "auto"], ["reasoningMode", "pro"]] as const) {
+  it.live(`Astra rejects incompatible ${option} before sending a configuration update`, () =>
+    provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const sessionID = (yield* sessions.create({ title: "Incompatible update" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      yield* llm.text("unexpected")
+      const result = yield* prompt.prompt({
+        sessionID, model: ref, variant: "persistent", agent: "build", parts: [{ type: "text", text: "Check configuration." }],
+      })
+      expect(yield* llm.hits).toHaveLength(0)
+      expect(result.info).toMatchObject({ error: { name: "ModelError", data: { message: expect.stringContaining(option) } } })
+    }), {
+      config: (url) => {
+        const settings = incremental(url)
+        Object.assign(settings.provider.test.models.alias.options, { [option]: value })
+        return settings
+      },
+    }),
+  )
+}
+
 it.live("Astra configuration updates preserve the ordinary baseline and replay clock tools in place", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
     const sessions = yield* Session.Service
@@ -362,6 +385,10 @@ it.live("Astra configuration updates preserve the ordinary baseline and replay c
       expect(updates).toEqual([{ type: "configuration_update", reasoning: { effort: "disabled" } }])
       const additional = input.filter((item) => item.type === "additional_tools")
       expect(additional).toHaveLength(1)
+      const user = input.findIndex((item) => item.role === "user" && JSON.stringify(item.content).includes("Continue persistently."))
+      expect(input.indexOf(updates[0])).toBeGreaterThan(input.findIndex((item) => item.role === "assistant"))
+      expect(input.indexOf(updates[0])).toBeLessThan(user)
+      expect(input.indexOf(additional[0])).toBeLessThan(user)
       const tools = z.array(z.object({ name: z.string() })).parse(additional[0].tools)
       expect(tools.map((tool) => tool.name)).toEqual(["clock_curr_time", "clock_sleep"])
     }
@@ -375,6 +402,80 @@ it.live("Astra configuration updates preserve the ordinary baseline and replay c
       retry: { rateLimit: { initialDelayMs: 10, maxDelayMs: 10, jitterRatio: 0 } },
     }),
   }),
+)
+
+it.live("Astra falls back without leaking a marker for an unsupported custom effort", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Custom effort" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    for (const variant of ["custom", "persistent"]) {
+      yield* llm.text("done")
+      yield* prompt.prompt({ sessionID, model: ref, agent: "build", variant, parts: [{ type: "text", text: "Continue." }] })
+    }
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(2)
+    const { body } = hits[1]
+    expect(body.reasoning).toMatchObject({ effort: "disabled" })
+    expect(toolNames(body)).toContain("clock_curr_time")
+    expect(JSON.stringify(body.input)).not.toContain(Astra.configurationUpdateMarker)
+    expect(JSON.stringify(body.input)).not.toContain("configuration_update")
+  }), {
+    config: (url) => {
+      const settings = incremental(url)
+      Object.assign(settings.provider.test.models.alias.variants, { custom: { reasoningEffort: "minimal" } })
+      return settings
+    },
+  }),
+)
+
+it.live("Astra uses the last completed ordinary request, not failed or unsent variant selections", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Last ordinary effort" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const input = { sessionID, model: ref, agent: "build", parts: [{ type: "text" as const, text: "Check the request." }] }
+    yield* llm.text("done")
+    yield* prompt.prompt({ ...input, variant: "high" })
+    yield* llm.error(400, { error: { message: "Rejected request", type: "invalid_request_error" } })
+    const failed = yield* prompt.prompt({ ...input, variant: "low" })
+    expect(failed.info).toMatchObject({ error: { name: "APIError" } })
+    yield* prompt.prompt({ ...input, variant: "max", noReply: true })
+    yield* llm.text("done")
+    yield* prompt.prompt({ ...input, variant: "persistent" })
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(3)
+    expect(hits[0].body.reasoning).toMatchObject({ effort: "high" })
+    expect(hits[2].body.reasoning).toEqual(hits[0].body.reasoning)
+    expect(JSON.stringify(hits[2].body.input)).toContain("configuration_update")
+  }), { config: incremental }),
+)
+
+it.live("Astra keeps clock declarations before calls from an earlier Persistent turn", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Separate Persistent turns" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    for (const text of ["Read clock_curr_time.", "Check again."]) {
+      yield* llm.tool("clock_curr_time", {})
+      yield* llm.text("done")
+      yield* prompt.prompt({ sessionID, model: ref, agent: "build", variant: "persistent", parts: [{ type: "text", text }] })
+    }
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(4)
+    expect(JSON.stringify(hits[0].body.input)).toContain("additional_tools")
+    for (const { body } of hits.slice(2)) {
+      const input = z.array(z.record(z.string(), z.unknown())).parse(body.input)
+      expect(input.some((item) => item.type === "function_call" && item.name === "clock_curr_time")).toBe(true)
+      expect(input.some((item) => item.type === "configuration_update" || item.type === "additional_tools")).toBe(false)
+      expect(body.reasoning).toMatchObject({ effort: "disabled" })
+      expect(toolNames(body)).toContain("clock_curr_time")
+      expect(JSON.stringify(input)).not.toContain(Astra.configurationUpdateMarker)
+    }
+  }), { config: incremental }),
 )
 
 for (const when of ["before dispatch", "during the hook"]) {
@@ -588,27 +689,29 @@ test("local reminders preserve prefix across renewal, cap at MAX_REMINDERS, and 
   ]) expect(reset.state.entries).toHaveLength(1)
 
   const pinnedMessages = [{ role: "user" as const, content: "Pinned" }]
-  let pinned = Clock.reminders(pinnedMessages, time, "test/pinned", undefined, "xhigh")
+  const update = { at: 0, effort: "xhigh" } as const
+  let pinned = Clock.reminders(pinnedMessages, time, "test/pinned", undefined, update)
   let pinnedTime = time
   let pinnedNow = start
   const markerIndex = (value: ReturnType<typeof Clock.reminders>) =>
     value.messages.findIndex((message) => typeof message.content === "string" && message.content.startsWith(Astra.configurationUpdateMarker))
   const anchor = markerIndex(pinned)
-  expect(anchor).toBeGreaterThan(0)
+  expect(anchor).toBe(0)
+  expect(pinned.messages[anchor + 1]).toEqual(pinnedMessages[0])
   for (let i = 1; i <= Clock.MAX_REMINDERS + 10; i++) {
     pinnedNow = i === 3 ? start + 12 * 3_600_000 : pinnedNow + 1000
     pinnedTime = Clock.step(pinnedTime, pinnedNow)
     pinnedMessages.push({ role: "user", content: `Pinned step ${i}` })
-    pinned = Clock.reminders(pinnedMessages, pinnedTime, "test/pinned", pinned.state, true)
+    pinned = Clock.reminders(pinnedMessages, pinnedTime, "test/pinned", pinned.state)
     expect(markerIndex(pinned)).toBe(anchor)
     expect(pinned.state.entries.length).toBeLessThanOrEqual(Clock.MAX_REMINDERS)
   }
   expect(pinned.state.entries.some((entry) => entry.deadline === pinnedTime.deadline)).toBe(true)
   expect(JSON.stringify(pinned.messages)).toContain(`The task deadline is ${new Date(pinnedTime.deadline).toISOString()}. This replaces the previous task deadline.`)
-  const rewritten = Clock.reminders([{ role: "user", content: "Rewritten" }], now, "test/pinned", pinned.state, true)
+  const rewritten = Clock.reminders([{ role: "user", content: "Rewritten" }], now, "test/pinned", pinned.state)
   expect(markerIndex(rewritten)).toBe(-1)
-  expect(rewritten.state.configurationUpdate).toBe(false)
-  expect(markerIndex(Clock.reminders([{ role: "user", content: "Still legacy" }], now, "test/pinned", rewritten.state, true))).toBe(-1)
+  expect(rewritten.state.configurationUpdate).toBeUndefined()
+  expect(markerIndex(Clock.reminders([{ role: "user", content: "Still legacy" }], now, "test/pinned", rewritten.state, update))).toBe(-1)
 })
 
 test("a fixed local cap survives renewal, a shorter override and a later clock tick", () => {
@@ -868,7 +971,66 @@ for (const compact of [false, true]) {
   }
 }
 
-for (const action of ["steer", "stop"] as const) {
+const waitForClockSleep = Effect.fnUntraced(function* (sessionID: SessionID, step: number) {
+  const llm = yield* TestLLMServer
+  const sessions = yield* Session.Service
+  yield* llm.wait(step).pipe(Effect.timeout("30 seconds"))
+  yield* sessions.messages({ sessionID }).pipe(
+    Effect.repeat({
+      until: (messages) => {
+        const calls = messages.flatMap((msg) => msg.parts).filter((part) => part.type === "tool" && part.tool === "clock_sleep")
+        const last = calls.at(-1)
+        return calls.length === step && last?.type === "tool" && last.state.status === "running"
+      },
+      schedule: Schedule.spaced("10 millis"),
+    }),
+    Effect.timeout("5 seconds"),
+  )
+})
+
+for (const name of ["clock_curr_time", "read"]) {
+  it.live(`Astra keeps ${name} disabled when a second steer omits tool settings`, () =>
+    provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const sessionID = (yield* sessions.create({ title: "Repeated steering" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      const input = { sessionID, agent: "build", model: ref, variant: "persistent" }
+      yield* llm.tool("clock_sleep", { duration_ms: 60_000 })
+      yield* llm.tool("clock_sleep", { duration_ms: 45_000 })
+      yield* llm.text("done")
+      const run = yield* prompt.prompt({ ...input, parts: [{ type: "text", text: "Wait for input." }] }).pipe(Effect.forkScoped)
+      for (const step of [1, 2]) {
+        yield* waitForClockSleep(sessionID, step)
+        yield* prompt.promptAsync({
+          ...input, parts: [{ type: "text", text: `New direction ${step}.` }],
+          ...(step === 1 ? { tools: { [name]: false } } : {}),
+        })
+      }
+      yield* Fiber.join(run).pipe(Effect.timeout("30 seconds"))
+      const sleeps = (yield* sessions.messages({ sessionID })).flatMap((msg) => msg.parts)
+        .filter((part) => part.type === "tool" && part.tool === "clock_sleep")
+      expect(sleeps).toHaveLength(2)
+      for (const sleep of sleeps) {
+        if (sleep.type !== "tool" || sleep.state.status !== "completed") throw new Error("Missing clock result")
+        expect(JSON.parse(sleep.state.output)).toMatchObject({ reason: "input" })
+      }
+      const hits = yield* llm.hits
+      expect(hits).toHaveLength(3)
+      expect(JSON.stringify(hits[0].body.input)).toContain("additional_tools")
+      if (name === "read") expect(toolNames(hits[0].body)).toContain(name)
+      for (const { body } of hits.slice(1)) {
+        const items = z.array(z.record(z.string(), z.unknown())).parse(body.input)
+        expect(items.some((item) => item.type === "additional_tools" || item.type === "configuration_update")).toBe(false)
+        expect(body.reasoning).toMatchObject({ effort: "disabled" })
+        expect(toolNames(body)).toContain("clock_sleep")
+        expect(toolNames(body)).not.toContain(name)
+      }
+    }), { config: incremental }),
+  )
+}
+
+for (const action of ["steer", "stop", "disable sleep"] as const) {
   it.live(`a running Astra clock wait responds to session ${action}`, () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ llm }) {
@@ -878,20 +1040,13 @@ for (const action of ["steer", "stop"] as const) {
         const sessionID = session.id
         yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
         yield* llm.tool("clock_sleep", { duration_ms: 60_000 })
-        if (action === "steer") yield* llm.text("New input received.")
+        if (action === "disable sleep") yield* llm.tool("clock_curr_time", {})
+        if (action !== "stop") yield* llm.text("New input received.")
         const input = { sessionID, agent: "build", model: ref, variant: "persistent" }
         const run = yield* prompt.prompt({
           ...input, parts: [{ type: "text", text: "Wait for new input." }],
         }).pipe(Effect.forkScoped)
-        yield* Effect.gen(function* () {
-          for (;;) {
-            const messages = yield* sessions.messages({ sessionID })
-            if (messages.some((msg) => msg.parts.some((part) =>
-              part.type === "tool" && part.tool === "clock_sleep" && part.state.status === "running"
-            ))) return
-            yield* Effect.sleep(10)
-          }
-        }).pipe(Effect.timeout("5 seconds"))
+        yield* waitForClockSleep(sessionID, 1)
         if (action === "stop") {
           expect(yield* savedBudget(sessionID)).toBeDefined()
           yield* prompt.cancel(sessionID)
@@ -902,11 +1057,23 @@ for (const action of ["steer", "stop"] as const) {
         }
         yield* prompt.promptAsync({
           ...input, parts: [{ type: "text", text: "Change direction." }],
+          ...(action === "disable sleep" ? { tools: { clock_sleep: false } } : {}),
         })
         yield* Fiber.join(run).pipe(Effect.timeout("5 seconds"))
         const hits = yield* llm.hits
-        expect(hits).toHaveLength(2)
+        expect(hits).toHaveLength(action === "disable sleep" ? 3 : 2)
         const [first, next] = hits.map((hit) => JSON.stringify(hit.body.input))
+        if (action === "disable sleep") {
+          expect(first).toContain("additional_tools")
+          for (const { body } of hits.slice(1)) {
+            const items = z.array(z.record(z.string(), z.unknown())).parse(body.input)
+            expect(items.some((item) => item.type === "function_call" && item.name === "clock_sleep")).toBe(true)
+            expect(items.some((item) => item.type === "additional_tools" || item.type === "configuration_update")).toBe(false)
+            expect(body.reasoning).toMatchObject({ effort: "disabled" })
+            expect(toolNames(body)).toContain("clock_curr_time")
+            expect(toolNames(body)).not.toContain("clock_sleep")
+          }
+        }
         expect(next).toContain("Change direction.")
         const deadline = /The task deadline is (.+?Z)\./.exec(first)?.[1]
         expect(deadline).toBeDefined()
@@ -915,7 +1082,7 @@ for (const action of ["steer", "stop"] as const) {
         const sleep = calls.find((part) => part.type === "tool" && part.tool === "clock_sleep")
         if (sleep?.type !== "tool" || sleep.state.status !== "completed") throw new Error("Missing clock result")
         expect(JSON.parse(sleep.state.output)).toMatchObject({ reason: "input" })
-      }), { config },
+      }), { config: action === "disable sleep" ? incremental : config },
     ),
   )
 }
@@ -1188,13 +1355,13 @@ test("the configuration update adapter moves only visible clocks and uses legacy
     { type: "configuration_update", reasoning: { effort: "disabled" } },
     { type: "additional_tools", role: "developer", tools: [tool("clock_curr_time")] },
   ])
-  const legacy = { ...body, input: [{ role: "user", content: "Recovered" }] }
-  const recovered = Astra.dispatch(apiID, () => Astra.request(url, { body: JSON.stringify(legacy) }), Astra.applyConfigurationUpdate)
-  expect(JSON.parse(recovered.body)).toMatchObject({
-    reasoning: { effort: "disabled", summary: "auto" },
-    tools: legacy.tools,
-    input: legacy.input,
-  })
+  const user = { role: "user", content: `${Astra.configurationUpdateMarker}:minimal` }
+  const invalid = { role: "developer", content: [{ type: "input_text", text: user.content }] }
+  for (const input of [[user], [invalid, user]]) {
+    const legacy = { ...body, input }
+    const recovered = Astra.dispatch(apiID, () => Astra.request(url, { body: JSON.stringify(legacy) }), Astra.applyConfigurationUpdate)
+    expect(JSON.parse(recovered.body)).toEqual({ ...body, reasoning: { effort: "disabled", summary: "auto" }, input: [user] })
+  }
 })
 
 test("Astra renews a 24 hour budget after 12 hours and coalesces rapid time readings", () => {
