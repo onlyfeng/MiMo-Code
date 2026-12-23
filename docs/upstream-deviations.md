@@ -17,14 +17,14 @@ This record covers both this registry and
 
 - Status: active
 - Canonical owner: fork `main`; inherited unchanged by `dev/compat`
-- Last reviewed: 2026-12-21
-- Upstream: `0abd213340df2afb32ff97116f1ae16d119469ff`
-- Prior reviewed upstream: `58f9aa678a1eb78ddefb1da941b1ecd03adf7b95` ([2026-12-19 record](upstream-sync-2026-12-19-58f9aa67.md))
-- Review completion: C01-C07 cover attachment storage, migration, model and plugin input, bounded history, import and export, workspace sync and client replay. [Synchronization record](upstream-sync-2026-12-21-0abd2133.md).
-- Main behavior (runtime/tests): `da96c217abd0d294afce866182ed160236dca390`
-- Inherited compat behavior: `4d82322b2d964ad91f9ff8557f6e1add72986ce6`
+- Last reviewed: 2026-12-24
+- Upstream: `773f08bb8655411e9523db9e99102bf11f2c24cb`
+- Prior reviewed upstream: `0abd213340df2afb32ff97116f1ae16d119469ff` ([2026-12-21 record](upstream-sync-2026-12-21-0abd2133.md))
+- Review completion: C01-C06 cover SQLite transaction handling, batched writes, history and memory index recovery, imports and sync replay. [Synchronization record](upstream-sync-2026-12-24-773f08bb.md).
+- Main behavior (runtime/tests): `f8069b0f7e809789c5ae73a05c4061eec54f3569`
+- Inherited compat behavior: `b6a8bd70f21d5faba344b089f39d606bb8af64e9`
 - Bundled guidance content: `771f8f56993e47a822b7498a002723231a9f4994` (Python, DOCX and PPTX skills).
-- Prior fork `main` tip is `45b862d4de7aaefff81f0c90930a4c882756e1d9`. Prior fork `dev/compat` tip is `d99d4194778d70a134f3ecadca2e713f67b06bcf`.
+- Prior fork `main` tip is `936bbdfe6d0088f9a5a8f40168e4bdb06b310e93`. Prior fork `dev/compat` tip is `a2e4df960daa70df00d0e2cfc1de0818a4df8e5f`.
 - Complete code-difference audit: [2026-09-15 implementation closure](fork-difference-closure-2026-09-15.md), with fixed Git trees, per-file ownership, completed F01–F11 decisions and retained boundaries.
 - Original audit baseline: [2026-09-15 findings](fork-difference-audit-2026-09-15.md); its 529 file pairs, source snapshots and pre-implementation findings remain historical.
 - History: [fork-registry-history.md](fork-registry-history.md)
