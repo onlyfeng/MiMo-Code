@@ -34,8 +34,29 @@ function codeCitationOffsets(text: string) {
     for (const match of code.matchAll(/\uE200(\d+)\uE201/g)) offsets.add(Number(match[1]))
     return ""
   }
-  Bun.markdown.render(tagged, { code: collect, codespan: collect })
+  // Bun flattens image descriptions before calling codespan. Parse them as link labels in this copy only.
+  Bun.markdown.render(tagged.replaceAll("![", "["), { code: collect, codespan: collect })
   return offsets
+}
+
+function existingSourceUrls(text: string) {
+  const urls = new Set<string>()
+  function remember(url: string) {
+    if (URL.canParse(url)) urls.add(new URL(url).href)
+    return ""
+  }
+  function plain(value: string) {
+    for (const [url] of value.matchAll(/\bhttps?:\/\/[^\s<>"`]+/gi)) remember(url)
+    return ""
+  }
+  Bun.markdown.render(text, {
+    link: (_, { href }) => remember(href),
+    image: (_, { src }) => remember(src),
+    text: plain,
+    code: plain,
+    codespan: plain,
+  }, { autolinks: true })
+  return urls
 }
 
 export function formatAssistantText(part: Pick<TextPart, "text" | "metadata" | "time">) {
@@ -43,18 +64,15 @@ export function formatAssistantText(part: Pick<TextPart, "text" | "metadata" | "
   // Interrupted parts also have an end time. Only hide a partial opener while streaming.
   const suffix = part.time && part.time.end == null
     ? /\uE200(?:c|ci|cit|cite(?:\uE202\w*)*)?$/
-    : /\uE200cite(?:\uE202turn\d+[a-z]+\d+)+(?:\uE202\w*)?$/
+    : /\uE200cite\uE202(?:t|tu|tur|turn(?:\d\w*)?(?:\uE202\w*)*)?$/
   const code = codeCitationOffsets(part.text)
   const strip = (token: string, offset: number) => code.has(offset) ? token : ""
   const body = part.text.replace(suffix, strip).replace(/\uE200cite(?:\uE202turn\d+[a-z]+\d+)+\uE201/g, strip)
   const metadata = part.metadata?.openai
-  if (body === part.text || !isRecord(metadata) || !Array.isArray(metadata.annotations)) return body
+  if (body === part.text || !isRecord(metadata) || !Array.isArray(metadata.annotations) || !metadata.annotations.length) return body
 
   // Turn IDs are opaque. List only sources supplied with this part, without guessing an ID-to-URL mapping.
-  const existing = new Set<string>()
-  for (const [url] of body.matchAll(/\bhttps?:\/\/[^\s<>()"`]+/gi)) {
-    if (URL.canParse(url)) existing.add(new URL(url).href)
-  }
+  const existing = existingSourceUrls(body)
   const links = new Set<string>()
   for (const item of metadata.annotations) {
     if (!isRecord(item) || item.type !== "url_citation" || typeof item.url !== "string" || !URL.canParse(item.url)) continue

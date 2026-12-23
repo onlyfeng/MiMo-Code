@@ -91,6 +91,29 @@ describe("transcript", () => {
       expect(formatAssistantText({ text })).toBe(`Before. ${span} After.`)
     })
 
+    test("keeps code literals but hides prose citations in image descriptions", () => {
+      const text = `![\`${marker}\` sample${marker}](example)${marker}`
+      expect(formatAssistantText({ text })).toBe(`![\`${marker}\` sample](example)`)
+    })
+
+    test("does not bring back a partial first ID after interruption or export", () => {
+      const time = { start: 1, end: 2 }
+      for (let i = marker.indexOf("turn"); i < marker.length; i++) {
+        const text = `Reply.${marker.slice(0, i)}`
+        expect(formatAssistantText({ text, time })).toBe("Reply.")
+      }
+      const part: Part = {
+        id: "part_1",
+        sessionID: "ses_1",
+        messageID: "msg_1",
+        type: "text",
+        text: "Reply.\uE200cite\uE202turn42view",
+        time,
+      }
+      expect(formatPart(part, { thinking: false, toolDetails: false, assistantMetadata: false }, "assistant")).toBe("Reply.\n\n")
+      expect(formatAssistantText({ text: "Literal: \uE200ci", time })).toBe("Literal: \uE200ci")
+    })
+
     test("does not match unpaired backticks across paragraphs or fenced blocks", () => {
       const text = `A \` example${marker}\n\nB \` end${marker}\n~~~\n${marker}\n~~~\nC \` end${marker}`
       expect(formatAssistantText({ text })).toBe(`A \` example\n\nB \` end\n~~~\n${marker}\n~~~\nC \` end`)
@@ -115,6 +138,16 @@ describe("transcript", () => {
       const annotations = ["https://example.com", "https://example.com.other.test/"].map((url) => ({ type: "url_citation", url }))
       expect(formatAssistantText({ text, metadata: { openai: { annotations } } }))
         .toBe("https://example.com.other.test\n\n<https://example.com/>")
+    })
+
+    test.each(["(B)", "(B(C))"])("compares whole Markdown and bare URLs ending in %s", (suffix) => {
+      const shorter = "https://example.com/wiki/A"
+      const url = shorter + suffix
+      const annotations = [url, shorter].map((url) => ({ type: "url_citation", url }))
+      for (const body of [url, `[Read](${url})`, `<${url}>`]) {
+        const part = { text: `${body}${marker}`, metadata: { openai: { annotations } } }
+        expect(formatAssistantText(part)).toBe(`${body}\n\n<${shorter}>`)
+      }
     })
 
     test("keeps real source links once and never constructs links from IDs or unsafe annotations", () => {

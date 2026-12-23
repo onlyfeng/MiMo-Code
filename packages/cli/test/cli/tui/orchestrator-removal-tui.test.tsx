@@ -381,7 +381,7 @@ describe("orchestrator removal TUI receipt (production paths)", () => {
         { label: "First.", text: start },
         { label: "During.", text: `${start} During.${marker.slice(0, -3)}` },
         { label: "Done.", text: `${start} During.${marker} Done.` },
-        { label: "Stopped.", text: `${start} During.${marker} Done. Stopped.${marker.slice(0, -1)}`, end: 3 },
+        { label: "Stopped.", text: `${start} During.${marker} Done. Stopped.\uE200cite\uE202turn42view`, end: 3 },
       ]
       for (const { label, text, end } of frames) {
         if (text !== start) h.sync.set("part", id, 0, (part) => part.type === "text" ? { ...part, text, time: { start: 2, end } } : part)
