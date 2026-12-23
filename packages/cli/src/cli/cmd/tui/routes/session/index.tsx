@@ -105,7 +105,7 @@ import { PermissionPrompt } from "./permission"
 import { QuestionPrompt } from "./question"
 import { DialogExportOptions } from "../../ui/dialog-export-options"
 import * as Model from "../../util/model"
-import { formatTranscript } from "../../util/transcript"
+import { formatAssistantText, formatTranscript } from "../../util/transcript"
 import { UI } from "@/cli/ui.ts"
 import { useTuiConfig } from "../../context/tui-config"
 import { getScrollAcceleration } from "../../util/scroll"
@@ -1064,7 +1064,7 @@ export function Session() {
         }
 
         const text = textParts
-          .map((part) => part.text)
+          .map(formatAssistantText)
           .join("\n")
           .trim()
         if (!text) {
@@ -1816,7 +1816,7 @@ function AssistantMessage(props: {
     if (renderer.getSelection()?.getSelectedText()) return
     const text = props.parts
       .filter((p) => p.type === "text")
-      .map((p) => (p as TextPart).text)
+      .map(formatAssistantText)
       .join("\n")
       .trim()
     if (!text) return
@@ -2186,15 +2186,16 @@ function ReasoningHeader(props: {
 function TextPart(props: { last: boolean; part: TextPart; message: AssistantMessage }) {
   const ctx = use()
   const { theme, syntax } = useTheme()
+  const text = createMemo(() => formatAssistantText(props.part).trim())
   return (
-    <Show when={props.part.text.trim()}>
+    <Show when={text()}>
       <box id={"text-" + props.part.id} paddingLeft={3} marginTop={1} flexShrink={0}>
         <Switch>
           <Match when={Flag.MIMOCODE_EXPERIMENTAL_MARKDOWN}>
             <markdown
               syntaxStyle={syntax()}
               streaming={true}
-              content={props.part.text.trim()}
+              content={text()}
               conceal={ctx.conceal()}
               fg={theme.markdownText}
               bg={theme.background}
@@ -2206,7 +2207,7 @@ function TextPart(props: { last: boolean; part: TextPart; message: AssistantMess
               drawUnstyledText={false}
               streaming={true}
               syntaxStyle={syntax()}
-              content={props.part.text.trim()}
+              content={text()}
               conceal={ctx.conceal()}
               fg={theme.text}
             />
