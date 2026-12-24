@@ -258,6 +258,8 @@ export type StreamInput = {
   small?: boolean
   /** Set only for the owning main turn and its live candidates. */
   astraPersistent?: "local" | "hosted" | "plugin"
+  astraUpdate?: Astra.ConfigurationUpdate & { route: string }
+  onAstraBaseline?: (baseline: Astra.Baseline) => void
   astraExpiresAt?: number
   astraHosted?: AstraHosted.Step
   astraDraw?: ReturnType<AstraHosted.Step["draw"]>
@@ -561,6 +563,13 @@ const live: Layer.Layer<
       )
       const options: Record<string, any> = mergeDeep(ordinary, variant)
       const configurationUpdate = persistent === "local" && clock?.configurationUpdate === true
+      const ordinaryRoute = input.onAstraBaseline && Provider.languageCacheKey(input.model, item.options)
+      const checkUpdate = () => {
+        if (input.astraUpdate && (
+          !configurationUpdate || !Astra.selection(input.model, input.user.model.variant)?.configurationUpdate ||
+          Provider.languageCacheKey(input.model, item.options) !== input.astraUpdate.route
+        )) throw new MessageV2.ModelError({ message: "Astra Persistent route changed. Check the model and start a new request." })
+      }
       if (persistent) {
         delete options.astraClock
         delete options.astraMaxDurationMs
@@ -933,12 +942,14 @@ const live: Layer.Layer<
                 agent: input.agent.name, ephemeral: !!input.ephemeral, format: input.user.format?.type,
               }, async () => {
                 // Plugin hooks and request preparation can consume the remaining budget.
+                checkUpdate()
                 if (input.astraExpiresAt != null && Date.now() >= input.astraExpiresAt)
                   throw new MessageV2.ModelError({ message: input.astraHosted ? AstraHosted.expired : AstraClock.expired })
                 const forwardRaw = params.includeRawChunks === true
                 params.includeRawChunks = true
                 const draw = input.astraDraw ?? input.astraHosted?.draw(false)
                 const hosted = draw?.attempt(native.route?.replay === "native")
+                const update = input.astraUpdate && Astra.configurationAttempt(input.astraUpdate)
                 let requestStartedAt = 0
                 let firstTokenAt: number | undefined
                 let timingReported = false
@@ -951,8 +962,9 @@ const live: Layer.Layer<
                     ? Astra.dispatch(
                         input.model.api.id,
                         send,
-                        persistent === "hosted" ? hosted?.request : configurationUpdate ? Astra.applyConfigurationUpdate : undefined,
+                        persistent === "hosted" ? hosted?.request : update?.request,
                         () => {
+                          checkUpdate()
                           const cutoff = draw?.cutoff ?? input.astraExpiresAt
                           if (cutoff != null && Date.now() >= cutoff)
                             throw new MessageV2.ModelError({ message: hosted ? AstraHosted.expired : AstraClock.expired })
@@ -960,9 +972,11 @@ const live: Layer.Layer<
                       )
                     : send(),
                 ).catch((error: unknown) => {
+                  update?.failed(error)
                   bindHostError(error, { providerID: input.model.providerID })
                   throw error
                 })
+                if (ordinaryRoute) input.onAstraBaseline?.(Astra.baseline(ordinaryRoute, result.request?.body, wireOptions.reasoningEffort))
                 const reader = result.stream.getReader()
                 let cancelled = false
                 let pendingRaw: ReturnType<typeof ProviderError.rawStreamError>

@@ -835,6 +835,9 @@ export const layer = Layer.effect(
     // Track sessions that have already shown the "loaded instructions" toast so we
     // surface it once per primary session rather than on every run-loop turn.
     const instructionsNotified = new Set<SessionID>()
+    // A configured variant can differ from the actual effort after chat.params.
+    // Bound this process-local optimization and look up only accepted steps.
+    const astraBaselines = new Map<MessageID, Astra.Baseline>()
     // Bumped by SessionPrompt.cancel so remaining cascade items that have not
     // yet acquired ActorExecution are not started after Stop.
     const cascadeEpochBySession = new Map<SessionID, number>()
@@ -7620,6 +7623,9 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 })
                 const prebuiltSystem = resolvedPrefix.prefix.system
                 const modelMsgs = resolvedPrefix.prefix.inheritedMessages
+                const astraRoute = clock?.configurationUpdate
+                  ? Provider.languageCacheKey(model, (yield* provider.getProvider(model.providerID)).options)
+                  : undefined
                 const configurationUpdate = (() => {
                   if (astraReminders || recovery || !clock?.configurationUpdate) return undefined
                   const turn = resolvedPrefix.prefix.currentTurnMessages
@@ -7633,13 +7639,14 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   if (start < 0 || msgs.slice(start + 1).some((msg) => msg.info.role === "assistant" && msg.info.id !== handle.message.id)) return undefined
                   const previous = msgs.slice(0, start).findLast(({ info, parts }) =>
                     info.role === "assistant" && info.providerID === model.providerID && info.modelID === model.id &&
-                    info.variant !== "persistent" && !info.summary && !info.error &&
+                    info.variant !== "persistent" && !info.summary && !info.error && info.time.completed != null &&
                     parts.some((part) => part.type === "step-finish"),
                   )?.info
-                  const variant = previous?.role === "assistant" ? previous.variant : undefined
-                  if (!variant) return { at }
-                  const effort = model.variants?.[variant]?.reasoningEffort
-                  return Astra.isFixedEffort(effort) ? { at, effort } : undefined
+                  const sent = previous && astraBaselines.get(previous.id)
+                  // A stored variant cannot establish which endpoint or effort a
+                  // plugin actually used before a restart or a settings change.
+                  if (!sent || sent.route !== astraRoute) return { at }
+                  return sent.effort === "unsupported" ? undefined : { at, effort: sent.effort }
                 })()
                 const reminders = timing
                   ? yield* Effect.try({
@@ -7648,7 +7655,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                         timing,
                         JSON.stringify([
                           model.providerID, model.id, model.api,
-                          clock?.configurationUpdate ? [currentToolsHash, resolvedTools.turnToolIDs] : false,
+                          astraRoute ? [astraRoute, currentToolsHash, resolvedTools.turnToolIDs] : false,
                         ]),
                         astraReminders,
                         configurationUpdate,
@@ -7662,6 +7669,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 }
                 astraReminders = reminders?.state
                 lastSystemPrompt = prebuiltSystem
+                let baseline: Astra.Baseline | undefined
                 const processArgs = {
                   user: lastUser,
                   agent,
@@ -7675,6 +7683,14 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   tools,
                   activeTools: [...activeTools, ...resolvedTools.turnToolIDs],
                   astraPersistent: clock?.mode,
+                  onAstraBaseline: primary && !clock && Astra.selection(model, "persistent")?.configurationUpdate
+                    ? (value: Astra.Baseline) => { baseline = value }
+                    : undefined,
+                  astraUpdate: astraRoute && reminders?.state.configurationUpdate ? {
+                    route: astraRoute,
+                    effort: reminders.state.configurationUpdate.effort,
+                    clocks: resolvedTools.turnToolIDs,
+                  } : undefined,
                   astraExpiresAt: timing?.expiresAt ?? hosted?.cutoff,
                   astraHosted: hosted,
                   model,
@@ -7770,6 +7786,13 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 }
 
                 if (handle.message.time.completed && !handle.message.error) {
+                  if (baseline) {
+                    astraBaselines.set(handle.message.id, baseline)
+                    if (astraBaselines.size > 512) {
+                      const oldest = astraBaselines.keys().next().value
+                      if (oldest) astraBaselines.delete(oldest)
+                    }
+                  }
                   yield* SessionPrefixSnapshot.advance({
                     sessionID,
                     profileKey: prefixProfileKey,

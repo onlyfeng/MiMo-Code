@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks"
+import { randomUUID } from "node:crypto"
 import { astraEfforts, isAstra63 } from "./openai-responses"
 import type { Model } from "./provider"
 import { isRecord } from "@/util/record"
@@ -48,34 +49,45 @@ const badRequest = /^(?:\S+ )?API error \(400\):\s*/i
 
 // Gateways can wrap a diagnostic in an HTTP prefix, a JSON string or an
 // OpenAI error envelope. Never search arbitrary fields containing echoed input.
-function diagnostic(raw: string) {
-  const text = raw.trim().replace(badRequest, "").replace(/^(?:400\s+|Bad Request:\s*)+/i, "")
-  if (!text.startsWith("{") && !text.startsWith('"')) return text
-  let body: unknown
-  try {
-    body = JSON.parse(text)
-  } catch {
-    // A plain diagnostic can start with the quoted value "disabled".
-    return text
+function diagnostic(raw: string, at?: number) {
+  let detail: unknown = raw
+  let param: string | undefined
+  for (let depth = 0; depth <= 4; depth++) {
+    if (typeof detail === "string") {
+      const text = detail.trim().replace(badRequest, "").replace(/^(?:400\s+|Bad Request:\s*)+/i, "")
+      if (!text.startsWith("{") && !text.startsWith('"')) return { text, param }
+      try {
+        detail = JSON.parse(text)
+      } catch {
+        // A plain diagnostic can start with the quoted value "disabled".
+        return { text, param }
+      }
+      if (typeof detail === "string") continue
+    }
+    if (depth === 4 || !isRecord(detail)) break
+    if (detail.param != null && detail.param !== "") {
+      if (param && param !== detail.param) return undefined
+      if (detail.param !== "reasoning.effort" && (at == null || detail.param !== `input[${at}].reasoning.effort`)) return undefined
+      param = detail.param
+    }
+    if (isRecord(detail.error)) detail = detail.error
+    else {
+      const generic = typeof detail.message === "string" && /^bad request:?$/i.test(detail.message.trim())
+      detail = generic ? detail.error : detail.message ?? detail.error
+      if (typeof detail !== "string") return undefined
+    }
   }
-  if (typeof body === "string") return body
-  if (!isRecord(body)) return undefined
-  const error = body.error
-  for (const entry of [body, error]) {
-    if (isRecord(entry) && entry.param != null && entry.param !== "" && entry.param !== "reasoning.effort") return undefined
-  }
-  const detail = (isRecord(error) ? error.message : undefined) ?? body.message ?? error
-  return typeof detail === "string" ? detail : undefined
+  return undefined
 }
 
-export function rejectsDisabled(input: { statusCode?: number; message: string; responseBody?: string }) {
+export function rejectsDisabled(input: { statusCode?: number; message: string; responseBody?: string }, at?: number) {
   if (input.statusCode !== 400 && !(input.statusCode == null && badRequest.test(input.message.trim()))) return false
-  const detail = input.responseBody?.trim() ? diagnostic(input.responseBody) : input.message
+  const detail = diagnostic(input.responseBody?.trim() || input.message, at)
   if (!detail) return false
-  const text = diagnostic(detail)?.trim().replaceAll('\\"', '"')
-  if (!text) return false
+  const text = detail.text.replaceAll('\\"', '"')
   const rejected = /^(?:unsupported|invalid value for)\s+(["']?)reasoning[. ]effort\1(?:\s*:\s*|\s+)(.*)/i.exec(text)
   if (rejected) return /^(["']?)disabled\1(?=[.,;:]?(?:\s|$))/i.test(rejected[2])
+  if (detail.param && /^unsupported value:\s*(["']?)disabled\1[.,;:]?(?:$|\s+(?:supported|allowed) values(?: are)?\s*:\s*\S)/i.test(text)) return true
   return /^(?:unsupported value:\s*)?(["']?)disabled\1\s+is not supported for\s+(["']?)reasoning[. ]effort\2(?=[.,;:]?(?:\s|$))/i.test(text)
 }
 
@@ -85,8 +97,24 @@ export function isFixedEffort(value: unknown): value is FixedEffort {
   return astraEfforts.some((level) => level === value)
 }
 
-export const configurationUpdateMarker = "<mimocode_astra_configuration_update>"
-export const configurationUpdateMarkerContent = (effort?: FixedEffort) => effort ? `${configurationUpdateMarker}:${effort}` : configurationUpdateMarker
+export type Baseline = { route: string; effort: FixedEffort | "omitted" | "unsupported" }
+
+// Read the serialized ordinary request after plugin and SDK normalization.
+// Keep only the effort and route digest, never the request body.
+export function baseline(route: string, body: unknown, requested: unknown): Baseline {
+  // The SDK also drops some unsupported values. Only a genuine omission
+  // should be reproduced as an absent effort.
+  if (requested != null && !isFixedEffort(requested)) return { route, effort: "unsupported" }
+  if (!isRecord(body) || (body.reasoning != null && !isRecord(body.reasoning))) return { route, effort: "unsupported" }
+  const effort = body.reasoning?.effort
+  if (effort == null && requested == null) return { route, effort: "omitted" }
+  return { route, effort: isFixedEffort(effort) ? effort : "unsupported" }
+}
+
+// Only a process-unique placeholder crosses the SDK. Ordinary history cannot
+// select an effort or claim ownership of a tool by spelling a control string.
+export const configurationUpdateMarker = `<mimocode_astra_configuration_update:${randomUUID()}>`
+export type ConfigurationUpdate = { effort?: FixedEffort | "omitted"; clocks: readonly string[] }
 
 export function isLocalClock(name: unknown) {
   return name === "clock_curr_time" || name === "clock_sleep"
@@ -98,40 +126,58 @@ function configurationMarker(item: unknown) {
     : Array.isArray(item.content) && item.content.length === 1 && isRecord(item.content[0]) && typeof item.content[0].text === "string"
       ? item.content[0].text
       : undefined
-  if (text === configurationUpdateMarker) return { effort: undefined }
-  if (!text?.startsWith(configurationUpdateMarker + ":")) return undefined
-  return { effort: text.slice(configurationUpdateMarker.length + 1) }
+  return text === configurationUpdateMarker
 }
 
-export function applyConfigurationUpdate(body: Record<string, unknown>) {
+function applyConfigurationUpdate(body: Record<string, unknown>, update: ConfigurationUpdate) {
   if (!Array.isArray(body.input)) throw new Error("Astra Persistent received an unexpected Responses payload")
-  const markers = body.input.flatMap((item, index) => {
-    const marker = configurationMarker(item)
-    return marker ? [{ index, ...marker }] : []
-  })
-  if (markers.length > 1) throw new Error("Astra Persistent received duplicate configuration updates")
-  const marker = markers[0]
-  if (!marker || (marker.effort != null && !isFixedEffort(marker.effort))) {
-    if (marker) body.input.splice(marker.index, 1)
-    const reasoning = isRecord(body.reasoning) ? body.reasoning : {}
-    body.reasoning = { ...reasoning, effort: "disabled" }
-    return
+  const at = body.input.findIndex(configurationMarker)
+  if (at < 0 || at !== body.input.findLastIndex(configurationMarker) || body.input[at + 1]?.role !== "user") {
+    throw new Error("Astra Persistent lost its configuration update position")
   }
   const tools = Array.isArray(body.tools) ? body.tools : []
-  const clock = (item: unknown) => isRecord(item) && item.type === "function" && isLocalClock(item.name)
+  const clock = (item: unknown) => isRecord(item) && item.type === "function" &&
+    typeof item.name === "string" && update.clocks.includes(item.name)
   const added = tools.filter(clock)
   const retained = tools.filter((item) => !clock(item))
   if (Array.isArray(body.tools)) {
     if (retained.length) body.tools = retained
     else delete body.tools
   }
-  if (marker.effort) {
+  if (update.effort === "omitted") {
+    if (isRecord(body.reasoning)) {
+      delete body.reasoning.effort
+      if (!Object.keys(body.reasoning).length) delete body.reasoning
+    }
+  } else if (update.effort) {
     const reasoning = isRecord(body.reasoning) ? body.reasoning : {}
-    body.reasoning = { ...reasoning, effort: marker.effort }
+    body.reasoning = { ...reasoning, effort: update.effort }
   }
-  const update = { type: "configuration_update", reasoning: { effort: "disabled" } }
+  const change = { type: "configuration_update", reasoning: { effort: "disabled" } }
   const additional = added.length ? [{ type: "additional_tools", role: "developer", tools: added }] : []
-  body.input.splice(marker.index, 1, update, ...additional)
+  body.input.splice(at, 1, change, ...additional)
+  return at
+}
+
+// The SDK error's requestBodyValues precede the fetch rewrite. Bind the final
+// index to this attempt's failure without retaining any conversation content.
+const rejectedUpdates = new WeakMap<object, number>()
+
+export function rejectedUpdatePosition(error: unknown) {
+  return isRecord(error) ? rejectedUpdates.get(error) : undefined
+}
+
+export function configurationAttempt(update: ConfigurationUpdate) {
+  let at: number | undefined
+  return {
+    request: (body: Record<string, unknown>) => {
+      at = undefined
+      at = applyConfigurationUpdate(body, update)
+    },
+    failed(error: unknown) {
+      if (at != null && isRecord(error)) rejectedUpdates.set(error, at)
+    },
+  }
 }
 
 // The pinned OpenAI SDK removes "disabled" from GPT-6 requests. Carry the selection

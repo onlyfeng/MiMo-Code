@@ -129,7 +129,7 @@ export type Reminders = {
   deadline: number
   length: number
   digest: string
-  configurationUpdate?: { at: number; effort?: Astra.FixedEffort }
+  configurationUpdate?: { at: number; effort?: Astra.ConfigurationUpdate["effort"] }
   entries: { at: number; now: number; content: string; deadline?: number }[]
 }
 
@@ -177,7 +177,7 @@ export function reminders(
   for (const [i, entry] of entries.entries()) result.splice(entry.at + i, 0, { role: "system", content: entry.content })
   // The switch precedes the initiating user, while every time reminder follows it.
   if (update) {
-    const content = Astra.configurationUpdateMarkerContent(update.effort)
+    const content = Astra.configurationUpdateMarker
     result.splice(update.at, 0, { role: "system", content })
     if (!previous) added.unshift(content)
   }

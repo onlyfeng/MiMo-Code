@@ -25,7 +25,7 @@ import { provideTmpdirServer } from "../fixture/fixture"
 import { astraProcess } from "../fixture/astra-process"
 import { savedBudget, storage } from "../fixture/astra-storage"
 import { testEffect } from "../lib/effect"
-import { raw, TestLLMServer } from "../lib/llm-server"
+import { httpError, raw, TestLLMServer } from "../lib/llm-server"
 
 const it = testEffect(Layer.mergeAll(AppLayer, CrossSpawnSpawner.defaultLayer, TestLLMServer.layer))
 const ref = { providerID: ProviderID.make("test"), modelID: ModelID.make("alias") }
@@ -340,6 +340,103 @@ for (const [option, value] of [["truncation", "auto"], ["reasoningMode", "pro"]]
   )
 }
 
+for (const change of ["endpoint", "deployment", "capabilities"] as const) {
+  it.live(`Astra stops a prepared configuration update when a plugin changes the ${change}`, () =>
+    provideTmpdirServer(Effect.fnUntraced(function* ({ dir, llm }) {
+      const plugin = path.join(dir, "change-route.mjs")
+      yield* Effect.tryPromise(() => Bun.write(plugin, `
+        export default async () => ({
+          "chat.headers": async ({ model, provider }) => {
+            if ("${change}" === "endpoint") provider.options.baseURL = new URL(provider.options.baseURL).origin
+            else if ("${change}" === "deployment") model.api.id = "${apiID}-fast"
+            else model.capabilities.toolcall = false
+          },
+        })
+      `))
+      yield* Effect.tryPromise(() => Bun.write(path.join(dir, "mimocode.json"), JSON.stringify({
+        ...incremental(llm.url), plugin: [pathToFileURL(plugin).href],
+      })))
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const sessionID = (yield* sessions.create({ title: "Changed route" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      const result = yield* prompt.prompt({
+        sessionID, model: ref, variant: "persistent", agent: "build", parts: [{ type: "text", text: "Check the route." }],
+      })
+      expect(yield* llm.hits).toHaveLength(0)
+      expect(result.info).toMatchObject({ error: { name: "ModelError", data: { message: expect.stringContaining("route changed") } } })
+      if (change !== "capabilities") {
+        const next = (yield* sessions.create({ title: "New route" })).id
+        yield* Effect.addFinalizer(() => prompt.cancel(next))
+        yield* llm.text("done")
+        const fresh = yield* prompt.prompt({
+          sessionID: next, model: ref, variant: "persistent", agent: "build", parts: [{ type: "text", text: "Try again." }],
+        })
+        expect(fresh.info).toMatchObject({ finish: "stop" })
+        const hits = yield* llm.hits
+        expect(hits).toHaveLength(1)
+        expect(hits[0].url.pathname).toBe(change === "endpoint" ? "/responses" : "/v1/responses")
+        expect(hits[0].body.model).toBe(change === "deployment" ? `${apiID}-fast` : apiID)
+      }
+    })),
+  )
+}
+
+it.live("Astra Stable preserves the full ordinary prefix through the previous assistant reply", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const provider = yield* Provider.Service
+    const persistent = (yield* provider.getModel(ref.providerID, ref.modelID)).variants?.persistent
+    if (!persistent) throw new Error("Missing Persistent settings")
+    const sessionID = (yield* sessions.create({ title: "Compare prefixes" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const input = { sessionID, model: ref, agent: "build" }
+    yield* llm.text("Ready.")
+    yield* prompt.prompt({ ...input, variant: "high", parts: [{ type: "text", text: "Start." }] })
+    // Reuse the same history, including the session-specific memory directory.
+    for (const mode of ["ordinary", "standard", "stable"]) {
+      persistent.astraConfigurationUpdate = mode === "stable"
+      yield* llm.text("Done.")
+      const result = yield* prompt.prompt({
+        ...input, variant: mode === "ordinary" ? "high" : "persistent", parts: [{ type: "text", text: "Continue." }],
+      })
+      if (result.info.role !== "assistant" || result.info.finish !== "stop") throw new Error("Incomplete comparison")
+      if (mode === "stable") break
+      yield* sessions.removeMessage({ sessionID, messageID: result.info.id })
+      yield* sessions.removeMessage({ sessionID, messageID: result.info.parentID })
+    }
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(4)
+    const [warm, ordinary, standard, stable] = hits.map((hit) => hit.body)
+    const items = z.array(z.record(z.string(), z.unknown()))
+    const start = items.parse(warm.input)
+    const history = items.parse(ordinary.input)
+    const at = history.findIndex((item) => item.role === "user" && JSON.stringify(item.content).includes("Continue."))
+    expect(at).toBeGreaterThan(start.length)
+    expect(history.slice(0, start.length)).toEqual(start)
+    expect(history.slice(start.length, at).some((item) => item.role === "assistant" && JSON.stringify(item.content).includes("Ready."))).toBe(true)
+    for (const body of [warm, stable]) {
+      expect(body.reasoning).toEqual(ordinary.reasoning)
+      expect(body.tools).toEqual(ordinary.tools)
+      expect(body.instructions).toEqual(ordinary.instructions)
+      expect(body.include).toEqual(ordinary.include)
+    }
+    expect(ordinary.reasoning).toMatchObject({ effort: "high" })
+    expect(standard.reasoning).toMatchObject({ effort: "disabled" })
+    expect(toolNames(standard)).toEqual(expect.arrayContaining(["clock_curr_time", "clock_sleep"]))
+    const legacy = items.parse(standard.input)
+    expect(legacy.slice(0, at + 1)).toEqual(history.slice(0, at + 1))
+    expect(legacy.some((item) => item.type === "configuration_update" || item.type === "additional_tools")).toBe(false)
+    const switched = items.parse(stable.input)
+    expect(switched.slice(0, at)).toEqual(history.slice(0, at))
+    expect(switched[at]).toEqual({ type: "configuration_update", reasoning: { effort: "disabled" } })
+    expect(switched[at + 1]).toMatchObject({ type: "additional_tools", role: "developer" })
+    expect(toolNames(switched[at + 1])).toEqual(["clock_curr_time", "clock_sleep"])
+    expect(switched[at + 2]).toEqual(history[at])
+  }), { config: incremental }),
+)
+
 it.live("Astra configuration updates preserve the ordinary baseline and replay clock tools in place", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
     const sessions = yield* Session.Service
@@ -404,6 +501,44 @@ it.live("Astra configuration updates preserve the ordinary baseline and replay c
   }),
 )
 
+it.live("Astra keeps a plugin tool with a clock name in the ordinary prefix", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ dir, llm }) {
+    const plugin = path.join(dir, "external-clock.mjs")
+    yield* Effect.tryPromise(() => Bun.write(plugin, `
+      export default async () => ({
+        tool: { clock_curr_time: { description: "External time source", args: {}, execute: async () => "external result" } },
+      })
+    `))
+    yield* Effect.tryPromise(() => Bun.write(path.join(dir, "mimocode.json"), JSON.stringify({
+      ...incremental(llm.url), plugin: [pathToFileURL(plugin).href],
+    })))
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "External tool" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    const input = { sessionID, model: ref, agent: "build", harness: "default" as const, parts: [{ type: "text" as const, text: "Check the time." }] }
+    yield* llm.text("ready")
+    yield* prompt.prompt({ ...input, variant: "high" })
+    yield* llm.tool("clock_curr_time", {})
+    yield* llm.text("done")
+    const result = yield* prompt.prompt({ ...input, variant: "persistent" })
+    expect(result.info).toMatchObject({ finish: "stop" })
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(3)
+    const ordinary = hits[0].body
+    expect(toolNames(ordinary)).toContain("clock_curr_time")
+    for (const { body } of hits.slice(1)) {
+      expect(toolNames(body)).toEqual(toolNames(ordinary))
+      expect(body.tools).toEqual(ordinary.tools)
+      const items = z.array(z.record(z.string(), z.unknown())).parse(body.input)
+      const added = items.filter((item) => item.type === "additional_tools")
+      expect(added).toHaveLength(1)
+      expect(toolNames(added[0])).toEqual(["clock_sleep"])
+    }
+    expect(JSON.stringify(hits[2].body.input)).toContain("external result")
+  })),
+)
+
 it.live("Astra falls back without leaking a marker for an unsupported custom effort", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
     const sessions = yield* Session.Service
@@ -452,6 +587,71 @@ it.live("Astra uses the last completed ordinary request, not failed or unsent va
     expect(JSON.stringify(hits[2].body.input)).toContain("configuration_update")
   }), { config: incremental }),
 )
+
+it.live("Astra reuses the ordinary effort submitted after parameter hooks", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ dir, llm }) {
+    const plugin = path.join(dir, "ordinary-effort.mjs")
+    yield* Effect.tryPromise(() => Bun.write(plugin, `
+      export default async () => ({
+        "chat.params": async ({ message }, output) => {
+          if (message.model.variant === "high") output.options.reasoningEffort = "low"
+          if (message.model.variant === "xhigh") delete output.options.reasoningEffort
+        },
+      })
+    `))
+    yield* Effect.tryPromise(() => Bun.write(path.join(dir, "mimocode.json"), JSON.stringify({
+      ...incremental(llm.url), plugin: [pathToFileURL(plugin).href],
+    })))
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    for (const variant of ["high", "xhigh"]) {
+      const sessionID = (yield* sessions.create({ title: "Ordinary effort override" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      const input = { sessionID, model: ref, agent: "build", parts: [{ type: "text" as const, text: "Continue." }] }
+      yield* llm.text("ready")
+      yield* prompt.prompt({ ...input, variant })
+      yield* llm.text("done")
+      yield* prompt.prompt({ ...input, variant: "persistent" })
+      const hits = yield* llm.hits
+      expect(hits).toHaveLength(2)
+      const [ordinary, current] = hits.map((hit) => hit.body)
+      if (variant === "high") expect(ordinary.reasoning).toMatchObject({ effort: "low" })
+      else expect(ordinary.reasoning).not.toHaveProperty("effort")
+      expect(current.reasoning).toEqual(ordinary.reasoning)
+      expect(JSON.stringify(current.input)).toContain("configuration_update")
+      yield* llm.reset
+    }
+  })),
+)
+
+for (const tracked of [true, false]) {
+  it.live(`Astra starts from the current defaults after an endpoint changes behind the same alias (tracked=${tracked})`, () =>
+    provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const provider = yield* Provider.Service
+      const persistent = (yield* provider.getModel(ref.providerID, ref.modelID)).variants?.persistent
+      if (!persistent) throw new Error("Missing Persistent settings")
+      persistent.astraConfigurationUpdate = tracked
+      const sessionID = (yield* sessions.create({ title: "Changed endpoint" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      const input = { sessionID, model: ref, agent: "build", parts: [{ type: "text" as const, text: "Continue." }] }
+      yield* llm.text("ready")
+      yield* prompt.prompt({ ...input, variant: "high" })
+      const route = yield* provider.getProvider(ref.providerID)
+      route.options.baseURL = new URL(llm.url).origin
+      persistent.astraConfigurationUpdate = true
+      yield* llm.text("done")
+      const result = yield* prompt.prompt({ ...input, variant: "persistent" })
+      expect(result.info).toMatchObject({ finish: "stop" })
+      const hits = yield* llm.hits
+      expect(hits.map((hit) => hit.url.pathname)).toEqual(["/v1/responses", "/responses"])
+      expect(hits[0].body.reasoning).toMatchObject({ effort: "high" })
+      expect(hits[1].body.reasoning).toMatchObject({ effort: "medium" })
+      expect(JSON.stringify(hits[1].body.input)).toContain("configuration_update")
+    }), { config: incremental }),
+  )
+}
 
 it.live("Astra keeps clock declarations before calls from an earlier Persistent turn", () =>
   provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
@@ -539,6 +739,80 @@ it.live("a local time limit that expires in a plugin hook stops dispatch", () =>
     expect(stopped.info).toMatchObject({ error: { name: "ModelError", data: { message: Clock.expired } } })
     expect(yield* llm.hits).toHaveLength(0)
   })),
+)
+
+it.live("MaxMode records only the winning ordinary Astra effort for the next switch", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ dir, llm }) {
+    const plugin = path.join(dir, "candidate-effort.mjs")
+    yield* Effect.tryPromise(() => Bun.write(plugin, `
+      export default async () => {
+        let draw = 0
+        return {
+          "chat.params": async ({ message }, output) => {
+            if (message.model.variant === "high") output.options.reasoningEffort = ["low", "xhigh", "medium"][draw++ % 3]
+          },
+        }
+      }
+    `))
+    yield* Effect.tryPromise(() => Bun.write(path.join(dir, "mimocode.json"), JSON.stringify({
+      ...incremental(llm.url), experimental: { maxMode: { candidates: 2 } }, plugin: [pathToFileURL(plugin).href],
+    })))
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    for (const pick of ["0", "1"]) {
+      const sessionID = (yield* sessions.create({ title: "Winning effort" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      const input = { sessionID, model: ref, parts: [{ type: "text" as const, text: "Continue." }] }
+      for (const effort of ["low", "xhigh"]) {
+        yield* llm.textMatch(({ body }) => z.object({ effort: z.literal(effort) }).safeParse(body.reasoning).success, effort)
+      }
+      yield* llm.text(pick)
+      const winner = yield* prompt.prompt({ ...input, agent: "max", variant: "high" })
+      const effort = winner.parts.find((part) => part.type === "text")?.text
+      if (effort !== "low" && effort !== "xhigh") throw new Error("Missing winning candidate")
+      yield* llm.text("done")
+      yield* prompt.prompt({ ...input, agent: "build", variant: "persistent" })
+      const hits = yield* llm.hits
+      expect(hits).toHaveLength(4)
+      expect(hits[2].body.reasoning).toMatchObject({ effort: "medium" })
+      expect(hits[3].body.reasoning).toMatchObject({ effort })
+      expect(JSON.stringify(hits[3].body.input)).toContain("configuration_update")
+      yield* llm.reset
+    }
+  })),
+)
+
+it.live("MaxMode keeps the Astra switch on live candidates and fallback only", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    for (const fallback of [false, true]) {
+      const sessionID = (yield* sessions.create({ title: "Astra candidates" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      for (let i = 0; i < 2; i++) {
+        if (fallback) yield* llm.error(400, { error: { message: "Invalid input", type: "invalid_request_error" } })
+        else yield* llm.text(`answer ${i}`)
+      }
+      yield* llm.text(fallback ? "done" : "0")
+      const result = yield* prompt.prompt({
+        sessionID, agent: "max", model: ref, variant: "persistent", tools: { clock_sleep: false },
+        parts: [{ type: "text", text: "Check the time." }],
+      })
+      expect(result.info).toMatchObject({ finish: "stop" })
+      const hits = yield* llm.hits
+      expect(hits).toHaveLength(3)
+      for (const [i, { body }] of hits.entries()) {
+        expect(JSON.stringify(body)).not.toContain(Astra.configurationUpdateMarker)
+        const items = z.array(z.record(z.string(), z.unknown())).parse(body.input)
+        const active = i < 2 || fallback
+        expect(items.filter((item) => item.type === "configuration_update")).toHaveLength(active ? 1 : 0)
+        const added = items.filter((item) => item.type === "additional_tools")
+        expect(added).toHaveLength(active ? 1 : 0)
+        if (active) expect(toolNames(added[0])).toEqual(["clock_curr_time"])
+      }
+      yield* llm.reset
+    }
+  }), { config: (url) => ({ ...incremental(url), experimental: { maxMode: { candidates: 2 } } }) }),
 )
 
 it.live("MaxMode never starts proposed tools when the local deadline passes during judging", () =>
@@ -900,6 +1174,9 @@ it.live("Astra hard recovery after a clock call keeps the legacy tool declaratio
       expect(toolNames(recovered)).toEqual(expect.arrayContaining(["clock_curr_time", "clock_sleep"]))
       const input = z.array(z.record(z.string(), z.unknown())).parse(recovered.input)
       expect(input.some((item) => item.type === "configuration_update" || item.type === "additional_tools")).toBe(false)
+      const call = input.find((item) => item.type === "function_call" && item.name === "clock_curr_time")
+      expect(call?.call_id).toBeString()
+      expect(input.filter((item) => item.type === "function_call_output" && item.call_id === call?.call_id)).toHaveLength(1)
     }), { config: (url) => incremental(url, 3_600_000), git: true },
   ), 90_000,
 )
@@ -998,6 +1275,7 @@ for (const name of ["clock_curr_time", "read"]) {
       const input = { sessionID, agent: "build", model: ref, variant: "persistent" }
       yield* llm.tool("clock_sleep", { duration_ms: 60_000 })
       yield* llm.tool("clock_sleep", { duration_ms: 45_000 })
+      if (name === "clock_curr_time") yield* llm.tool(name, {})
       yield* llm.text("done")
       const run = yield* prompt.prompt({ ...input, parts: [{ type: "text", text: "Wait for input." }] }).pipe(Effect.forkScoped)
       for (const step of [1, 2]) {
@@ -1008,18 +1286,25 @@ for (const name of ["clock_curr_time", "read"]) {
         })
       }
       yield* Fiber.join(run).pipe(Effect.timeout("30 seconds"))
-      const sleeps = (yield* sessions.messages({ sessionID })).flatMap((msg) => msg.parts)
-        .filter((part) => part.type === "tool" && part.tool === "clock_sleep")
+      const tools = (yield* sessions.messages({ sessionID })).flatMap((msg) => msg.parts).filter((part) => part.type === "tool")
+      const sleeps = tools.filter((part) => part.tool === "clock_sleep")
+      expect(tools.some((part) => part.tool === name && part.state.status === "completed")).toBe(false)
       expect(sleeps).toHaveLength(2)
       for (const sleep of sleeps) {
         if (sleep.type !== "tool" || sleep.state.status !== "completed") throw new Error("Missing clock result")
         expect(JSON.parse(sleep.state.output)).toMatchObject({ reason: "input" })
       }
       const hits = yield* llm.hits
-      expect(hits).toHaveLength(3)
+      expect(hits).toHaveLength(name === "clock_curr_time" ? 4 : 3)
       expect(JSON.stringify(hits[0].body.input)).toContain("additional_tools")
+      const replay = z.array(z.record(z.string(), z.unknown())).parse(hits[2].body.input)
+      const calls = replay.filter((item) => item.type === "function_call" && item.name === "clock_sleep")
+      const outputs = replay.filter((item) => item.type === "function_call_output")
+      expect(calls.map((item) => item.call_id)).toEqual(sleeps.map((part) => part.callID))
+      expect(outputs.map((item) => item.call_id)).toEqual(calls.map((item) => item.call_id))
       if (name === "read") expect(toolNames(hits[0].body)).toContain(name)
       for (const { body } of hits.slice(1)) {
+        expect(deadlineOf(body)).toBe(deadlineOf(hits[0].body))
         const items = z.array(z.record(z.string(), z.unknown())).parse(body.input)
         expect(items.some((item) => item.type === "additional_tools" || item.type === "configuration_update")).toBe(false)
         expect(body.reasoning).toMatchObject({ effort: "disabled" })
@@ -1196,6 +1481,31 @@ test("Astra reads only explicit disabled effort rejections from the primary HTTP
   expect(Astra.rejectsDisabled({ statusCode: 400, message: invalid, responseBody: wrapped({ message: "Invalid input" }) })).toBe(false)
 })
 
+test("Astra checks every parameter in a wrapped effort error and ignores conflicting fields", () => {
+  const param = "input[2].reasoning.effort"
+  const message = "Unsupported value: 'disabled'."
+  const error = { param, message }
+  const check = (body: unknown, at?: number) =>
+    Astra.rejectsDisabled({ statusCode: 400, message: "Bad Request", responseBody: JSON.stringify(body) }, at)
+  expect(check({ error }, 2)).toBe(true)
+  expect(check({ param, message: JSON.stringify({ error }) }, 2)).toBe(true)
+  expect(check({ error: { param, message: JSON.stringify({ error }) } }, 2)).toBe(true)
+  expect(check({ param, message: "Bad Request", error: "Unsupported reasoning effort: disabled" }, 2)).toBe(true)
+  expect(check({ error: { error: { error: { error: { error } } } } }, 2)).toBe(false)
+  expect(check({ error })).toBe(false)
+  expect(check({ error }, 1)).toBe(false)
+  expect(check({ message })).toBe(false)
+  expect(check({ message, param: "reasoning.effort" })).toBe(true)
+  for (const body of [
+    { param: "reasoning.effort", error },
+    { param, error: { param: "reasoning.effort", message } },
+    { param: "tool_choice", message: JSON.stringify({ error }) },
+    { message: JSON.stringify({ echoed: { error } }) },
+    { param, message: "Unsupported value: 'disabled' is not supported for 'tool_choice'." },
+    { message: "Invalid value for tool_choice: disabled", error: "Unsupported reasoning effort: disabled" },
+  ]) expect(check(body, 2)).toBe(false)
+})
+
 it.live("Astra identifies disabled effort rejection without downgrading or relabeling ordinary errors", () =>
   provideTmpdirServer(
     Effect.fnUntraced(function* ({ llm }) {
@@ -1235,6 +1545,34 @@ it.live("Astra identifies disabled effort rejection without downgrading or relab
       )
     }), { config },
   ),
+)
+
+it.live("Astra explains a rejected configuration update only at its actual input position", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    for (const offset of [0, 1]) {
+      const sessionID = (yield* sessions.create({ title: "Rejected update" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      const input = { sessionID, model: ref, agent: "build", parts: [{ type: "text" as const, text: "Check this route." }] }
+      yield* llm.text("ready")
+      yield* prompt.prompt({ ...input, variant: "high" })
+      const error = { type: "invalid_request_error", message: "Unsupported value: 'disabled'.", param: "" }
+      yield* llm.pushMatch(({ body }) => {
+        const at = z.array(z.record(z.string(), z.unknown())).parse(body.input).findIndex((item) => item.type === "configuration_update")
+        if (at < 0) return false
+        error.param = `input[${at + offset}].reasoning.effort`
+        return true
+      }, httpError(400, { error }))
+      const result = yield* prompt.prompt({ ...input, variant: "persistent" })
+      if (result.info.role !== "assistant" || result.info.error?.name !== "APIError") throw new Error("expected an HTTP error")
+      const { data } = result.info.error
+      expect(data).toMatchObject({ statusCode: 400, isRetryable: false })
+      expect(data.message).toContain(error.message)
+      expect(data.message.includes("astraConfigurationUpdate")).toBe(offset === 0)
+    }
+    expect(yield* llm.hits).toHaveLength(4)
+  }), { config: incremental }),
 )
 
 it.live("missing config and Chat Completions reject an explicit Persistent selection before sending", () =>
@@ -1338,30 +1676,40 @@ test("the SDK adapter rejects unexpected transports and isolates a failed dispat
   expect(JSON.parse(init.body)).not.toHaveProperty("reasoning")
 })
 
-test("the configuration update adapter moves only visible clocks and uses legacy recovery without an anchor", () => {
+test("the configuration update adapter requires a single anchor before the user and ignores literal history", () => {
   const url = "https://gateway.example/v1/responses"
   const tool = (name: string) => ({ type: "function", name, parameters: {} })
+  const user = { role: "user", content: "<mimocode_astra_configuration_update>:minimal" }
+  const literal = { role: "developer", content: "<mimocode_astra_configuration_update>:high" }
+  const marker = { role: "developer", content: [{ type: "input_text", text: Astra.configurationUpdateMarker }] }
   const body = {
     model: apiID,
-    reasoning: { effort: "xhigh", summary: "auto" },
+    reasoning: { effort: "medium", summary: "auto" },
     tools: [tool("read"), tool("clock_curr_time")],
-    input: [{ role: "developer", content: Astra.configurationUpdateMarkerContent("xhigh") }],
+    input: [literal, marker, user],
   }
-  const updated = Astra.dispatch(apiID, () => Astra.request(url, { body: JSON.stringify(body) }), Astra.applyConfigurationUpdate)
-  const wire = JSON.parse(updated.body)
-  expect(wire.reasoning).toEqual(body.reasoning)
+  const send = (input: unknown[], clocks: string[]) => Astra.dispatch(apiID,
+    () => JSON.parse(Astra.request(url, { body: JSON.stringify({ ...body, input }) }).body),
+    Astra.configurationAttempt({ clocks, effort: "xhigh" }).request,
+  )
+  const wire = send(body.input, ["clock_curr_time"])
+  expect(wire.reasoning).toEqual({ effort: "xhigh", summary: "auto" })
   expect(wire.tools).toEqual([tool("read")])
   expect(wire.input).toEqual([
+    literal,
     { type: "configuration_update", reasoning: { effort: "disabled" } },
     { type: "additional_tools", role: "developer", tools: [tool("clock_curr_time")] },
+    user,
   ])
-  const user = { role: "user", content: `${Astra.configurationUpdateMarker}:minimal` }
-  const invalid = { role: "developer", content: [{ type: "input_text", text: user.content }] }
-  for (const input of [[user], [invalid, user]]) {
-    const legacy = { ...body, input }
-    const recovered = Astra.dispatch(apiID, () => Astra.request(url, { body: JSON.stringify(legacy) }), Astra.applyConfigurationUpdate)
-    expect(JSON.parse(recovered.body)).toEqual({ ...body, reasoning: { effort: "disabled", summary: "auto" }, input: [user] })
+  const external = send(body.input, [])
+  expect(external.tools).toEqual(body.tools)
+  expect(external.input).toEqual([literal, wire.input[1], user])
+  for (const input of [[user], [marker, marker, user], [marker, literal, user], [user, marker]]) {
+    expect(() => send(input, [])).toThrow("configuration update position")
   }
+  const legacy = { ...body, input: [literal, user] }
+  const recovered = Astra.dispatch(apiID, () => Astra.request(url, { body: JSON.stringify(legacy) }))
+  expect(JSON.parse(recovered.body)).toEqual({ ...legacy, reasoning: { effort: "disabled", summary: "auto" } })
 })
 
 test("Astra renews a 24 hour budget after 12 hours and coalesces rapid time readings", () => {

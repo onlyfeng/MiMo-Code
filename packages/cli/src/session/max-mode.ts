@@ -6,6 +6,7 @@ import { SessionProcessor } from "./processor"
 import * as Session from "./session"
 import { ProviderError } from "@/provider"
 import type { Provider } from "@/provider"
+import type { Baseline } from "@/provider/astra"
 import type { Agent } from "@/agent/agent"
 import { MessageV2 } from "./message-v2"
 import * as SessionRetry from "./retry"
@@ -41,6 +42,7 @@ export function shouldRunMaxModeStep(input: {
 /** One candidate's collected output from a propose-only stream. */
 export type Candidate = {
   astraDraw?: LLM.StreamInput["astraDraw"]
+  astraBaseline?: Baseline
   index: number
   reasoning: string
   reasoningMetadata?: Record<string, any>
@@ -68,6 +70,8 @@ export type MaxStepInput = {
   sessionID: string
   parentSessionID?: string
   astraPersistent?: LLM.StreamInput["astraPersistent"]
+  astraUpdate?: LLM.StreamInput["astraUpdate"]
+  onAstraBaseline?: LLM.StreamInput["onAstraBaseline"]
   astraExpiresAt?: number
   astraHosted?: LLM.StreamInput["astraHosted"]
   permission?: Permission.Ruleset
@@ -173,6 +177,8 @@ export const runCandidate = (input: MaxStepInput, index: number): Effect.Effect<
     const stream = input.llm.stream({
       user: input.user,
       astraPersistent: input.astraPersistent,
+      astraUpdate: input.astraUpdate,
+      onAstraBaseline: input.onAstraBaseline && ((baseline) => { candidate.astraBaseline = baseline }),
       astraHosted: input.astraHosted,
       astraDraw: candidate.astraDraw,
       astraExpiresAt: input.astraExpiresAt,
@@ -432,6 +438,8 @@ export const runMaxStep = (input: MaxStepInput): Effect.Effect<SessionProcessor.
       return yield* input.handle.process({
         user: input.user,
         astraPersistent: input.astraPersistent,
+        astraUpdate: input.astraUpdate,
+        onAstraBaseline: input.onAstraBaseline,
         astraHosted: input.astraHosted,
         astraExpiresAt: input.astraExpiresAt,
         agent: input.agent,
@@ -459,6 +467,7 @@ export const runMaxStep = (input: MaxStepInput): Effect.Effect<SessionProcessor.
       Number.isFinite(deadline) ? { ...input, astraExpiresAt: deadline } : input, choices,
     )
     const winner = choices[selected]
+    if (winner.astraBaseline) input.onAstraBaseline?.(winner.astraBaseline)
     const pick = survivors.indexOf(winner)
     log.info("max step", {
       candidates: n,

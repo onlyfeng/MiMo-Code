@@ -1105,6 +1105,13 @@ export function effectiveBaseURL(
   return typeof fromModel === "string" && fromModel !== "" ? fromModel : undefined
 }
 
+// An Astra alias can survive a provider reload. Its prepared language model
+// closes over the deployment and endpoint that produced the Responses client.
+export function languageCacheKey(model: Model, options?: Record<string, unknown>) {
+  if (!Astra.matches(model.api)) return `${model.providerID}/${model.id}`
+  return Hash.fast(JSON.stringify([model.providerID, model.id, model.api.id, effectiveBaseURL(model, options)]))
+}
+
 export const Info = Schema.Struct({
   id: ProviderID,
   name: Schema.String,
@@ -1877,11 +1884,11 @@ const layer: Layer.Layer<
     const getLanguage = Effect.fn("Provider.getLanguage")(function* (model: Model) {
       const s = yield* getState()
       const envs = yield* env.all()
-      const key = `${model.providerID}/${model.id}`
+      const provider = s.providers[model.providerID]
+      const key = languageCacheKey(model, provider?.options)
       if (s.models.has(key)) return s.models.get(key)!
 
       return yield* Effect.promise(async () => {
-        const provider = s.providers[model.providerID]
         const sdk = await resolveSDK(model, s, envs)
 
         try {

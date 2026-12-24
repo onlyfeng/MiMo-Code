@@ -1089,13 +1089,13 @@ export const layer: Layer.Layer<
         }
         // Explain a route mismatch only after the retry decision. Keep the original
         // response and the selected variant so a later turn can use the same route.
-        if (
-          stream?.astraPersistent === "local" &&
-          MessageV2.APIError.isInstance(error) &&
-          Astra.rejectsDisabled(error.data)
-        ) {
-          error.data.message +=
-            '\nAstra Persistent requires a Responses route that accepts reasoning.effort="disabled". Check the gateway route or choose a fixed effort in /variants.'
+        if (stream?.astraPersistent === "local" && MessageV2.APIError.isInstance(error)) {
+          const at = Astra.rejectedUpdatePosition(e)
+          if (Astra.rejectsDisabled(error.data, at)) {
+            error.data.message += at == null
+              ? '\nAstra Persistent requires a Responses route that accepts reasoning.effort="disabled". Check the gateway route or choose a fixed effort in /variants.'
+              : '\nAstra Persistent requires a route that accepts reasoning.effort="disabled" in configuration_update and supports additional_tools. Check the gateway route or disable astraConfigurationUpdate.'
+          }
         }
         if (stream?.astraHosted && MessageV2.APIError.isInstance(error) && error.data.statusCode === 400 &&
           /reasoning_deadline_exceeded|(?:reasoning |persistent )?deadline (?:has )?(?:expired|exceeded|passed)/i.test(
