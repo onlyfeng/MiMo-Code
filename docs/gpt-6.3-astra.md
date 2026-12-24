@@ -26,14 +26,23 @@
 | --- | --- | --- |
 | 支持 `disabled` 的第三方 Responses 网关 | `"persistent": { "astraClock": "local" }` | 本机读时和等待。默认从开始算 24 小时，经过 12 小时后在下一步续期 |
 | 同一类网关，单轮最多一小时 | `"persistent": { "astraClock": "local", "astraMaxDurationMs": 3600000 }` | 限制续期、时钟等待和请求重试。到期后不再启动下一步 |
-| 还支持 Codex 风格 `configuration_update` 与 `additional_tools` 的上述网关 | `"persistent": { "astraClock": "local", "astraConfigurationUpdate": true }` | 保持普通档的顶层 effort 和工具列表，在原位置回放切档更新和时钟工具，减少前缀缓存失效 |
+| 还支持 `configuration_update` 与 `additional_tools` 的上述网关 | `"persistent": { "astraClock": "local", "astraConfigurationUpdate": true }` | 实验性稳定前缀。在原位置回放切档和时钟声明，让普通档前缀有机会被缓存复用 |
 | 明确支持 [OpenAI 托管持续推理](https://developers.openai.com/api/docs/guides/persistent-reasoning) 的 Responses 线路 | `"persistent": { "astraClock": "hosted" }` | 服务端提供 `clock`，截止参数为 `24h`，省略 `reasoning.effort` |
 
-`astraConfigurationUpdate` 仅适用于本机模式，默认为 `false`。网关必须同时支持 `configuration_update`、`additional_tools` 和 `disabled`。开启后不能同时设置 `truncation: "auto"` 或 `reasoningMode: "pro"`，否则 MiMo 会在发送前报错。网关拒绝请求时，MiMo 会显示原始错误，不会静默改发另一种请求。
+### 什么时候启用稳定前缀
 
-- **切档位置**：MiMo 在启动持续模式的用户消息之前插入 `configuration_update`（选择 `disabled`），再用 `additional_tools` 声明当前允许使用的时钟工具。时间提醒仍在用户消息之后。后续步骤和重试按原位置回放；提醒达到上限时保留切档位置和当前截止时间声明。
-- **普通档基准**：顶层推理强度沿用同一提供方、同一模型最近成功完成普通推理步骤的固定档位，忽略失败请求和未发送的选择。没有指定档位时使用普通配置。自定义档位的推理强度不在支持列表内时，改用下述顶层配置。
-- **安全回退**：若历史中已有前一轮的本机时钟调用，或硬恢复、历史改写、压缩使原位置无法确认，MiMo 会在本轮剩余请求中使用顶层 `disabled` 和当前可用的顶层时钟工具。运行中工具列表或可见性变化时也这样处理。插话禁用的工具不会因下一条插话省略工具设置而重新开放。
+`astraConfigurationUpdate` 仅适用于本机模式，**默认关闭**。建议只在已验证的提供方、端点和模型上开启。[提示缓存指南](https://developers.openai.com/api/docs/guides/prompt-caching)说明了如何追加推理档位和工具，但[公开 Responses 参数](https://developers.openai.com/api/reference/resources/responses/methods/create)列出的档位没有本机协议使用的 `disabled`。即使网关接受顶层 `disabled`，仍须确认它会在指定位置应用 `configuration_update`，并允许调用 `additional_tools` 中的时钟。
+
+本地回归用同一段历史分别请求普通续聊、标准 Persistent 和稳定前缀。三个请求都保留上一条助手回复。标准模式在顶层改变推理强度和工具列表，稳定前缀保留这两项，在下一条用户消息前插入更新。跨会话比较时，记忆目录等会话信息也可能改变前缀。
+
+评估真实线路时，固定模型、历史、工具和缓存条件，交替测试两种模式，避免一组为另一组预热。核对实际发出的协议、切档是否生效和时钟返回值。把切档后的**首条响应**与后续工具步骤分开统计，比较服务端缓存读取和写入 token、实际费用、首字延迟及错误率。单看 HTTP 200 或长任务中的缓存读取，无法判断切档带来的增益。
+
+- **切档位置**　MiMo 在启动持续模式的用户消息前插入 `configuration_update`，再用 `additional_tools` 声明当前获准的内置时钟。外部同名工具保留在普通工具列表中。时间提醒跟在用户消息后，后续步骤和重试按原位置回放。提醒达到上限时保留切档位置和当前截止时间声明。
+- **普通档基准**　MiMo 记录本进程内最近成功的普通主请求在插件和 SDK 处理后的推理强度。相同会话、提供方、端点和模型才会复用。普通请求省略强度时，切档时也省略。MaxMode 只采用获胜候选。失败请求和未发送的选择不会覆盖记录。重启、记录被淘汰或线路变化后使用当前普通配置。
+- **回退条件**　普通档强度不受支持、历史已有前一轮的时钟调用、无法确认原位置或工具可见性变化时，本轮剩余请求改用顶层 `disabled` 和当前允许的顶层工具。插话撤销的工具不会因下一条插话省略工具设置而重新开放。
+- **发送检查**　启用稳定前缀时，`truncation: "auto"` 和 `reasoningMode: "pro"` 会触发发送前错误。已准备的切档请求若遇端点、部署或必要能力变化，MiMo 会停止发送。确认新配置后再发起请求。网关返回 HTTP 400 时会保留原始错误。若错误带有 `input[n].reasoning.effort`，只有索引指向这次请求的切档项且明确拒绝 `disabled` 时才追加线路提示。MiMo 不会换协议重发。
+
+### 时限和托管模式
 
 `astraMaxDurationMs` 仅适用于本机模式，填写正整数毫秒。从主任务第一次进入持续模式开始计时。工具回传、插话、自动压缩和重启都不会重置上限。独立新任务重新计时。`clock_sleep` 与请求/流重试等待（含首次静默重试）均按不超过 60 秒的切片重查真实挂钟，避免系统休眠或时钟跳变后越过截止时间继续派发；当本地上限不可续期时，提醒文本会提示模型在到期前收尾并留下明确交接。时限约束后续调度，已发出的推理请求和正在运行的普通工具可能晚于截止时间返回。需要马上终止时使用会话停止操作。
 
@@ -146,10 +155,13 @@ custom transport and request marker. Reject stale selections before sending.
 Only `variants.persistent.astraClock = "local"` opts into local Persistent.
 `astraConfigurationUpdate` is an optional boolean accepted only in that mode.
 When enabled, reject `truncation: "auto"` and `reasoningMode: "pro"` after
-parameter hooks and before dispatch. Preserve the ordinary top-level tools and
-use the last successful non-summary ordinary assistant step for the same
-provider and model, not failed or unsent selections. Use ordinary options when
-no variant was selected. Only recognize fixed efforts from `astraEfforts`.
+parameter hooks and before dispatch. Preserve ordinary top-level tools, including
+external tools that share a clock name. Capture the SDK's ordinary effort or
+its omission after parameter hooks. Keep up to 512 accepted step records in
+memory. Only a successful main step or winning MaxMode candidate can supply
+the baseline for the same route. Use current ordinary options when the record
+is unavailable or the endpoint or deployment changed. Recheck prepared updates
+before sending. Only recognize fixed efforts from `astraEfforts`.
 Insert `configuration_update(effort=disabled)` and `additional_tools` for visible
 clock functions **before the initiating user message**, independently of time
 reminders. Replay them in place on live continuations and retries. Keep the
@@ -169,7 +181,8 @@ Child sessions, subagents and `/btw` side queries never implicitly inherit an
 agent-configured Persistent variant. The stateless proxy cannot execute this
 variant. For a live local request, the session processor explains explicit HTTP
 400 rejections of `reasoning.effort="disabled"` after retry handling. Read the
-primary diagnostic, respect an explicit parameter and ignore echoed input.
+primary diagnostic, check every enclosing parameter and ignore echoed input.
+Match indexed rejections against the final position in the failed attempt.
 Preserve the gateway error and the user's variant. Streamed Responses frames
 (`error` and `response.failed`) with an exact `gateway_concurrency_limit` code
 use the rate-limit budget within the active turn cutoff. Accept a leading code
