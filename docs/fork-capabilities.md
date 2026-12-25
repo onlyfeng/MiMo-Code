@@ -1173,6 +1173,13 @@ own source list remains the complete watch surface.
 
 - Status: active
 - Canonical owner: fork `main` MCP runtime
+- [Native OAuth integration](upstream-sync-2026-12-25-44ba96d6.md) uses one runtime for
+  CLI, HTTP and Node hosts. A configured Authorization header takes precedence.
+  Both login paths validate the remote URL before a probe. OAuth discovery
+  requires HTTPS outside loopback. Only dynamic client registration may pick
+  a fallback callback port. Refresh never automatically replays a tool call.
+  Keep the literal `mcp auth --no-browser` option and the optional server
+  filter on session incident dismissal in sync with their callers.
 - Observable contract: remote MCP URLs must parse as HTTP(S); malformed or
   unsupported values produce a stable failed status before client creation.
   Claude-imported entries remain pending unless MiMoCode configuration explicitly
@@ -1232,7 +1239,8 @@ own source list remains the complete watch surface.
 - Watch surfaces: `packages/cli/src/mcp/index.ts`,
   `packages/cli/src/config/mcp.ts`, `packages/cli/src/config/config.ts`,
   `packages/cli/src/mcp/oauth-callback.ts`,
-  `packages/cli/src/mcp/oauth-provider.ts`,
+  `packages/cli/src/mcp/remote-oauth.ts`, `packages/cli/src/mcp/host.ts`,
+  `packages/cli/src/cli/cmd/mcp.ts`, `packages/cli/src/server/routes/instance/mcp.ts`,
   `packages/cli/src/mcp/stdio-transport.ts`, plus request-local MCP
   propagation in session prefix and tool-registry code.
 - Tests/evidence: `packages/cli/test/mcp/lifecycle.test.ts`,
@@ -1253,8 +1261,10 @@ own source list remains the complete watch surface.
   `test/mcp/elicitation-form.test.ts` cover call association;
   `test/config/config.test.ts` covers project sources and the pending Claude
   import, with real Node plugin-host tests.
-- Review basis: upstream `6203ea2e292b86e0f45d2ff2043f19bcfdcfbc85`;
-  main behavior `aa2dbe494fb5903f918d8d7cd8b6d04404acb031`.
+- OAuth regressions include `packages/cli/test/mcp/{remote-oauth,oauth-lifecycle}.test.ts`,
+  `packages/cli/test/cli/mcp-auth.test.ts` and `packages/cli/test/server/openapi-refs.test.ts`.
+- Review basis: upstream `44ba96d6c4eb6d15a79889995be752dda9499f2a`;
+  main behavior `1cd54642a80a0ea0c99362564ad120159394255e`.
 - Retirement condition: upstream matches URL validation, explicit import auto-connect and pending-import
   lifecycle, request isolation, and frozen membership; model identity and tool
   authority still satisfy FD-005 and FD-006.
@@ -2335,6 +2345,11 @@ own source list remains the complete watch surface.
 
 - Status: active; explicit owner added by the 2026-09-15 code audit for already accepted fixes.
 - Canonical owner: fork `main` history projection; inherited unchanged by `dev/compat`.
+- [Empty v8 startup](upstream-sync-2026-12-25-44ba96d6.md) checks the clean phase,
+  both zero end markers and all three history triggers under the same
+  immediate transaction. Missing triggers still require repair. Keep the
+  startup and batch checks in `packages/cli/src/history/{migration,migration-batch}.ts`
+  aligned with `packages/cli/test/history/backfill.test.ts`.
 - History writer progress. When a busy batch exhausts its retry budget, the
   writer schedules any remaining entries without requiring a new part event.
   Close and disposal still suppress retries. Covered by
