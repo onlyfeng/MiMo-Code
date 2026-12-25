@@ -110,3 +110,11 @@ test("concurrent OpenAPI generation resolves every reference", async () => {
   const docs = await Promise.all([Server.openapi(), Server.openapi()])
   for (const doc of docs) expectResolvedRefs(doc)
 })
+
+test("MCP login registration and per-server incident dismissal reach SDK consumers", async () => {
+  const doc = await Server.openapi()
+  for (const route of ["/mcp/{name}/auth", "/mcp/{name}/auth/authenticate"]) {
+    expect(parameterNames(operation(doc, route, "post"))).toContain("registration")
+  }
+  expect(parameterNames(operation(doc, "/mcp/oauth/incident/{session}", "delete"))).toContain("name")
+})

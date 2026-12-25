@@ -926,6 +926,14 @@ export type EventMcpBrowserOpenFailed = {
   }
 }
 
+export type EventMcpOauthExpired = {
+  type: "mcp.oauth.expired"
+  properties: {
+    sessionId: string
+    server: string
+  }
+}
+
 export type EventCommandExecuted = {
   type: "command.executed"
   properties: {
@@ -2013,6 +2021,7 @@ export type GlobalEvent = {
     | EventVcsBranchUpdated
     | EventMcpToolsChanged
     | EventMcpBrowserOpenFailed
+    | EventMcpOauthExpired
     | EventCommandExecuted
     | EventCommandUpdated
     | EventSessionCompacted
@@ -3700,6 +3709,7 @@ export type Event =
   | EventVcsBranchUpdated
   | EventMcpToolsChanged
   | EventMcpBrowserOpenFailed
+  | EventMcpOauthExpired
   | EventCommandExecuted
   | EventCommandUpdated
   | EventSessionCompacted
@@ -3727,6 +3737,7 @@ export type Event =
 
 export type McpStatusConnected = {
   status: "connected"
+  oauth?: boolean
 }
 
 export type McpStatusDisabled = {
@@ -3744,6 +3755,7 @@ export type McpStatusFailed = {
 
 export type McpStatusNeedsAuth = {
   status: "needs_auth"
+  expired?: boolean
 }
 
 export type McpStatusNeedsClientRegistration = {
@@ -7593,6 +7605,7 @@ export type McpAuthStartData = {
   query?: {
     directory?: string
     workspace?: string
+    registration?: "auto" | "cimd" | "dcr"
   }
   url: "/mcp/{name}/auth"
 }
@@ -7663,6 +7676,187 @@ export type McpAuthCallbackResponses = {
 
 export type McpAuthCallbackResponse = McpAuthCallbackResponses[keyof McpAuthCallbackResponses]
 
+export type McpToolsData = {
+  body?: never
+  path: {
+    name: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/mcp/{name}/tools"
+}
+
+export type McpToolsResponses = {
+  /**
+   * Tool list or unavailability
+   */
+  200:
+    | {
+        ok: true
+        tools: Array<{
+          name: string
+          description?: string
+        }>
+      }
+    | {
+        ok: false
+        error: string
+      }
+}
+
+export type McpToolsResponse = McpToolsResponses[keyof McpToolsResponses]
+
+export type McpAuthPendingData = {
+  body?: never
+  path: {
+    name: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/mcp/{name}/auth/pending"
+}
+
+export type McpAuthPendingResponses = {
+  /**
+   * Pending OAuth phase
+   */
+  200: {
+    phase: "starting" | "waiting" | null
+  }
+}
+
+export type McpAuthPendingResponse = McpAuthPendingResponses[keyof McpAuthPendingResponses]
+
+export type McpAuthReopenData = {
+  body?: never
+  path: {
+    name: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/mcp/{name}/auth/reopen"
+}
+
+export type McpAuthReopenResponses = {
+  /**
+   * Whether the browser URL was reopened
+   */
+  200: {
+    ok: boolean
+  }
+}
+
+export type McpAuthReopenResponse = McpAuthReopenResponses[keyof McpAuthReopenResponses]
+
+export type McpAuthCancelData = {
+  body?: never
+  path: {
+    name: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/mcp/{name}/auth/cancel"
+}
+
+export type McpAuthCancelResponses = {
+  /**
+   * OAuth login cancelled
+   */
+  200: {
+    ok: true
+  }
+}
+
+export type McpAuthCancelResponse = McpAuthCancelResponses[keyof McpAuthCancelResponses]
+
+export type McpAuthToolsData = {
+  body?: never
+  path: {
+    name: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/mcp/{name}/auth/tools"
+}
+
+export type McpAuthToolsResponses = {
+  /**
+   * Tool list or unavailability
+   */
+  200:
+    | {
+        ok: true
+        tools: Array<{
+          name: string
+          description?: string
+        }>
+      }
+    | {
+        ok: false
+        error: string
+      }
+}
+
+export type McpAuthToolsResponse = McpAuthToolsResponses[keyof McpAuthToolsResponses]
+
+export type McpOauthIncidentDismissData = {
+  body?: never
+  path: {
+    session: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+    name?: string
+  }
+  url: "/mcp/oauth/incident/{session}"
+}
+
+export type McpOauthIncidentDismissResponses = {
+  /**
+   * Incident dismissed
+   */
+  200: {
+    ok: true
+  }
+}
+
+export type McpOauthIncidentDismissResponse = McpOauthIncidentDismissResponses[keyof McpOauthIncidentDismissResponses]
+
+export type McpOauthIncidentGetData = {
+  body?: never
+  path: {
+    session: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/mcp/oauth/incident/{session}"
+}
+
+export type McpOauthIncidentGetResponses = {
+  /**
+   * Affected MCP server name(s) if any
+   */
+  200: {
+    name?: string
+    names?: Array<string>
+  }
+}
+
+export type McpOauthIncidentGetResponse = McpOauthIncidentGetResponses[keyof McpOauthIncidentGetResponses]
+
 export type McpAuthAuthenticateData = {
   body?: never
   path: {
@@ -7671,6 +7865,7 @@ export type McpAuthAuthenticateData = {
   query?: {
     directory?: string
     workspace?: string
+    registration?: "auto" | "cimd" | "dcr"
   }
   url: "/mcp/{name}/auth/authenticate"
 }

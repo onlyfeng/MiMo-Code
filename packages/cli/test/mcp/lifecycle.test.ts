@@ -358,6 +358,20 @@ test(
 )
 
 test(
+  "both MCP login paths reject invalid remote URLs before probing or opening a browser",
+  withInstance({ example: { type: "remote", url: "file:///tmp/example", auto_connect: false } }, (mcp) =>
+    Effect.gen(function* () {
+      const error = 'Invalid MCP URL for "example"'
+      const probe = yield* mcp.startAuth("example").pipe(Effect.catchDefect((cause) => Effect.succeed(cause)))
+      expect(probe).toEqual(new Error(error))
+      expect(yield* mcp.authenticate("example")).toEqual({ status: "failed", error })
+      expect(MCP.pendingAuth("example")).toBeUndefined()
+      expect(clientCreateCount).toBe(0)
+    }),
+  ),
+)
+
+test(
   "remote MCP rejects invalid URLs before creating a client",
   withInstance({}, (mcp) =>
     Effect.gen(function* () {
