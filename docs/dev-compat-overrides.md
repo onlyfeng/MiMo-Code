@@ -10,10 +10,10 @@ registry/history commit does not advance either behavior reference below.
 
 ## Current review record
 
-- Last reviewed on 2026-12-24. Audited `0abd213340df2afb32ff97116f1ae16d119469ff..773f08bb8655411e9523db9e99102bf11f2c24cb`, upstream pull request #2930.
-- Scope covers C01-C06 (N=6). [Synchronization record](upstream-sync-2026-12-24-773f08bb.md).
-- Starting main was `936bbdfe6d0088f9a5a8f40168e4bdb06b310e93`. Starting compat was `a2e4df960daa70df00d0e2cfc1de0818a4df8e5f`. The tested source snapshots are `f8069b0f7e809789c5ae73a05c4061eec54f3569` on main and `b6a8bd70f21d5faba344b089f39d606bb8af64e9` on compat.
-- Compat inherits batched writes, index recovery and transactional replay. The process owner still announces another process's accepted input without writing the event again (DC-SESSION-001). Search output and memory context retain their existing limits (DC-CONTEXT-001).
+- Last reviewed on 2026-12-25. Audited `773f08bb8655411e9523db9e99102bf11f2c24cb..44ba96d6c4eb6d15a79889995be752dda9499f2a`, upstream pull requests #2934 and #2937.
+- Scope covers C01-C05 (N=5). [Synchronization record](upstream-sync-2026-12-25-44ba96d6.md).
+- Starting main was `40ef5e74d22981d4b9d493b791b58def4f694c3f`. Starting compat was `fbb4f4475ed2658ad58c978b87f73981ebb36c5a`. The tested source snapshots are `1cd54642a80a0ea0c99362564ad120159394255e` on main and `9dcf68d292f815939a6c4a88345732402fd24e75` on compat.
+- Compat inherits native OAuth, the CLI and SDK changes and the empty v8 migration. The RFC1918 MCP admission test remains local (DC-NET-002). SDK regeneration preserved compat extensions (DC-MODEL-001 and DC-CONTEXT-001). Session ownership is unchanged (DC-SESSION-001).
 
 Earlier review records and dated propagation notes (75 sections, dated 2026-09-09 to 2026-11-06) moved verbatim to [the compat history](dev-compat-registry-history.md#2026-11-07-registry-normalization). They record past decisions; the DC entries below and the current review record above are the live contract.
 
@@ -204,21 +204,22 @@ behavior inherited from main.
 - Status: active
 - Canonical owner: `dev/compat` remote-MCP compatibility guarantee
 - Base: inherited main behavior
-  `37bbc8229ca70a92b5eaaa7bafd725d070f3f271` and FC-004 validate that remote
+  `1cd54642a80a0ea0c99362564ad120159394255e` and FC-004 validate that remote
   MCP URLs parse as HTTP(S), but deliberately make no fork-wide private-network
   promise.
 - Overrides: compat behavior
   `ec963d93abcc41a41aff9a65a6fd8f4b5aabfdef` adds a compat-owned guarantee and
   characterization test. There is no MCP production-source fork.
-- Delta: RFC1918 HTTP(S) MCP 地址不会仅因私网属性被拒绝，保留 compat 的客户端准入保证。现有 lifecycle sentinel 使用 mock client 且 `oauth: false`，其证明仍限定为准入政策；本轮新增真实协议和本机接口证据来自继承的隔离 MCP/OAuth 夹具。该实验不将 compat 产品保证扩展为 main 的契约，也不构成企业服务器互操作保证。
+- Delta: RFC1918 HTTP(S) MCP 地址不会仅因私网属性被拒绝。该保证覆盖客户端准入。OAuth 发现只允许回环地址使用明文 HTTP，内网 OAuth 仍需 HTTPS。
 - Source surfaces: inherited
-  `packages/cli/src/mcp/index.ts`, which must remain byte-identical to
+  `packages/cli/src/mcp/index.ts` and `packages/cli/src/mcp/remote-oauth.ts`, which must remain byte-identical to
   `main` until a real compat override is required.
 - Test surfaces: `packages/cli/test/mcp/lifecycle.test.ts` 中的 `compat permits an RFC1918 remote MCP endpoint` 是 compat 准入 sentinel；共享实际协议入口为 `packages/cli/test/mcp/real-transport-oauth.test.ts` 和 `packages/cli/test/fixture/mcp-real-transport-child.ts`。后者由实际 MCP.Service/SDK、隔离 issuer 与生产 callback 完成验证，默认 loopback，私网模式要求 bind 地址属于本机。
 - Review basis: inherited main
-  `37bbc8229ca70a92b5eaaa7bafd725d070f3f271`; compat behavior
-  `ec963d93abcc41a41aff9a65a6fd8f4b5aabfdef`.
-- Evidence: MCP 生产源码沿用已接受 main，compat 自有准入 sentinel 不改变该生产路径。`289f6316` 的独立 sentinel 为 1 pass / 2 assertions；同源码 loopback MCP 通过，自有 RFC1918 接口实际 OAuth/MCP 为 1 pass / 2 wrapper assertions。用户选定本机隔离服务，不接企业环境；企业 IdP、代理、DNS/TLS 和企业 MCP 不在本轮范围。协议步骤、取消边界和固定执行来源见 [RV02](compat-runtime-validation-2026-09-15.md#rv02本机隔离-mcpoauth-与私网接口)。历史条目中的 mock-only 说明保留其原日期范围。Status 与既有 exit condition 均不变。
+  `1cd54642a80a0ea0c99362564ad120159394255e`; compat behavior
+  `9dcf68d292f815939a6c4a88345732402fd24e75`.
+- [2026-12-25 验证](upstream-sync-2026-12-25-44ba96d6.md)覆盖 `oauth: false` 的 HTTP 准入断言、回环 HTTP 和本机 RFC1918 接口上的 HTTPS OAuth。私网测试通过 OpenSSL 签发临时证书，仅由隔离子进程信任。刷新后必须显式重试工具调用。两支共用 MCP 源码，未连接企业服务。
+- Historical evidence: MCP 生产源码沿用已接受 main，compat 自有准入 sentinel 不改变该生产路径。`289f6316` 的独立 sentinel 为 1 pass / 2 assertions；同源码 loopback MCP 通过，自有 RFC1918 接口实际 OAuth/MCP 为 1 pass / 2 wrapper assertions。用户选定本机隔离服务，不接企业环境；企业 IdP、代理、DNS/TLS 和企业 MCP 不在本轮范围。协议步骤、取消边界和固定执行来源见 [RV02](compat-runtime-validation-2026-09-15.md#rv02本机隔离-mcpoauth-与私网接口)。历史条目中的 mock-only 说明保留其原日期范围。Status 与既有 exit condition 均不变。
 - Exit condition: any future `main` private-address MCP classifier triggers a
   fresh policy review and, if intranet access remains required, a minimal
   compat-only production override. Retire the test owner only when the shared

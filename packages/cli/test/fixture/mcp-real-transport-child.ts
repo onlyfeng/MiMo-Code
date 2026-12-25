@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { createHash, randomUUID } from "node:crypto"
 import { networkInterfaces } from "node:os"
+import path from "node:path"
 import { Effect, ManagedRuntime } from "effect"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js"
@@ -47,6 +48,10 @@ const sessions = new Map<string, { server: McpServer; transport: WebStandardStre
 const failures: unknown[] = []
 const http = Bun.serve({
   hostname: bind,
+  tls:
+    bind === "127.0.0.1"
+      ? undefined
+      : { cert: Bun.file(path.join(directory, "issuer.pem")), key: Bun.file(path.join(directory, "issuer.key")) },
   port: 0,
   async fetch(request) {
     try {
@@ -179,7 +184,7 @@ const reservation = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new
 const redirectUri = `http://127.0.0.1:${reservation.port}/mcp/oauth/callback`
 assert.ok(bind !== "127.0.0.1" || reservation.port !== http.port)
 await reservation.stop(true)
-evidence.origin = `http://${bind}:${http.port}`
+evidence.origin = http.url.origin
 process.env.MIMOCODE_CONFIG_CONTENT = JSON.stringify({
   mcp: {
     laboratory: {
@@ -207,7 +212,7 @@ try {
       assert.equal((await runtime.runPromise(mcp.status())).laboratory.status, "pending")
       const started = await runtime.runPromise(mcp.startAuth("laboratory"))
       assert.ok(started.authorizationUrl)
-      const pending = McpOAuthCallback.waitForCallback(started.oauthState, "laboratory")
+      assert.equal(MCP.pendingAuth("laboratory"), "waiting")
       // An unrelated state must not settle the real pending flow or reach /token.
       const invalid = await fetch(`${redirectUri}?state=wrong-laboratory-state&code=wrong-code`)
       assert.equal(invalid.status, 400)
@@ -218,7 +223,13 @@ try {
       assert.ok(callback)
       assert.equal(new URL(callback).searchParams.get("state"), started.oauthState)
       assert.equal((await fetch(callback)).status, 200)
-      assert.equal((await runtime.runPromise(mcp.finishAuth("laboratory", await pending))).status, "connected")
+      // The service owns the callback and exchanges the code after the HTTP response is flushed.
+      const deadline = Date.now() + 5000
+      while ((await runtime.runPromise(mcp.status())).laboratory.status !== "connected") {
+        assert.ok(Date.now() < deadline, "OAuth callback did not connect the laboratory server")
+        await Bun.sleep(10)
+      }
+      assert.equal(MCP.pendingAuth("laboratory"), undefined)
       assert.equal(await runtime.runPromise(mcp.getAuthStatus("laboratory")), "authenticated")
       const tools = await runtime.runPromise(mcp.tools())
       assert.deepEqual(Object.keys(tools), ["laboratory_read_value"])
@@ -232,6 +243,9 @@ try {
       }
       await call()
       evidence.accessToken = "lab-access-revoked"
+      await assert.rejects(call(), /OAuth refreshed\. Retry the tool explicitly\./)
+      assert.equal(evidence.calls, 1)
+      assert.deepEqual(evidence.grants, ["authorization_code", "refresh_token"])
       await call()
       assert.deepEqual(evidence.grants, ["authorization_code", "refresh_token"])
       assert.equal(evidence.calls, 2)
@@ -241,13 +255,18 @@ try {
       await runtime.runPromise(mcp.disconnect("laboratory"))
       await runtime.runPromise(mcp.removeAuth("laboratory"))
       const cancelled = await runtime.runPromise(mcp.startAuth("laboratory"))
-      const cancelledResult = McpOAuthCallback.waitForCallback(cancelled.oauthState, "laboratory").then(
-        () => "unexpected success",
-        (error) => (error instanceof Error ? error.message : String(error)),
-      )
+      assert.equal(MCP.pendingAuth("laboratory"), "waiting")
       await runtime.runPromise(mcp.removeAuth("laboratory"))
-      assert.equal(await cancelledResult, "Authorization cancelled")
+      assert.equal(MCP.pendingAuth("laboratory"), undefined)
+      assert.equal(McpOAuthCallback.hasPending(), false)
+      assert.equal(McpOAuthCallback.isRunning(), false)
+      // A subsequent login can reuse the port, but must reject the cancelled state.
+      const next = await runtime.runPromise(mcp.startAuth("laboratory"))
+      assert.notEqual(next.oauthState, cancelled.oauthState)
       assert.equal((await fetch(`${redirectUri}?state=${cancelled.oauthState}&code=late-code`)).status, 400)
+      assert.equal(MCP.pendingAuth("laboratory"), "waiting")
+      await MCP.cancelAuth("laboratory")
+      assert.equal(McpOAuthCallback.hasPending(), false)
       assert.equal(await runtime.runPromise(mcp.getAuthStatus("laboratory")), "not_authenticated")
       assert.deepEqual(evidence.grants, ["authorization_code", "refresh_token"])
       assert.deepEqual(failures, [])

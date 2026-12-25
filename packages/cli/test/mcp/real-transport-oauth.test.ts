@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { isIPv4 } from "node:net"
 import path from "node:path"
 import { mkdir } from "node:fs/promises"
 import { tmpdir } from "../fixture/fixture"
@@ -9,12 +10,20 @@ test("real MCP HTTP transport completes isolated OAuth discovery, PKCE, refresh 
   await mkdir(home)
   const stderr = Bun.file(path.join(tmp.path, "child.stderr"))
   const bind = process.env.MIMOCODE_TEST_MCP_LAB_BIND ?? "127.0.0.1"
+  // OAuth permits plain HTTP only on loopback. Give the opt-in private-interface
+  // issuer its own short-lived certificate, trusted only by the isolated child.
+  const cert = path.join(tmp.path, "issuer.pem")
+  if (bind !== "127.0.0.1") {
+    expect(isIPv4(bind)).toBe(true)
+    await Bun.$`openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=example.test -addext ${"subjectAltName=IP:" + bind} -keyout ${path.join(tmp.path, "issuer.key")} -out ${cert}`.quiet()
+  }
   const child = Bun.spawn(
     [process.execPath, path.resolve(import.meta.dirname, "../fixture/mcp-real-transport-child.ts")],
     {
       cwd: path.resolve(import.meta.dirname, "../.."),
       env: {
         ...process.env,
+        NODE_EXTRA_CA_CERTS: bind === "127.0.0.1" ? undefined : cert,
         HOME: home,
         USERPROFILE: home,
         MIMOCODE_HOME: path.join(tmp.path, "application"),
