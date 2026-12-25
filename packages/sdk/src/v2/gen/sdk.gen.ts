@@ -76,15 +76,22 @@ import type {
   McpAuthAuthenticateResponses,
   McpAuthCallbackErrors,
   McpAuthCallbackResponses,
+  McpAuthCancelResponses,
+  McpAuthPendingResponses,
   McpAuthRemoveErrors,
   McpAuthRemoveResponses,
+  McpAuthReopenResponses,
   McpAuthStartErrors,
   McpAuthStartResponses,
+  McpAuthToolsResponses,
   McpConnectResponses,
   McpDisconnectResponses,
   McpLocalConfig,
+  McpOauthIncidentDismissResponses,
+  McpOauthIncidentGetResponses,
   McpRemoteConfig,
   McpStatusResponses,
+  McpToolsResponses,
   OutputFormat,
   Part as Part2,
   PartDeleteErrors,
@@ -4606,6 +4613,7 @@ export class Auth2 extends HeyApiClient {
       name: string
       directory?: string
       workspace?: string
+      registration?: "auto" | "cimd" | "dcr"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -4617,6 +4625,7 @@ export class Auth2 extends HeyApiClient {
             { in: "path", key: "name" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "query", key: "registration" },
           ],
         },
       ],
@@ -4668,11 +4677,11 @@ export class Auth2 extends HeyApiClient {
   }
 
   /**
-   * Authenticate MCP OAuth
+   * Get pending MCP OAuth phase
    *
-   * Start OAuth flow and wait for callback (opens browser)
+   * Check whether an OAuth login is currently starting or waiting for callback.
    */
-  public authenticate<ThrowOnError extends boolean = false>(
+  public pending<ThrowOnError extends boolean = false>(
     parameters: {
       name: string
       directory?: string
@@ -4692,6 +4701,136 @@ export class Auth2 extends HeyApiClient {
         },
       ],
     )
+    return (options?.client ?? this.client).get<McpAuthPendingResponses, unknown, ThrowOnError>({
+      url: "/mcp/{name}/auth/pending",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Reopen pending MCP OAuth browser URL
+   *
+   * Reopen the active authorization URL for an in-flight MCP OAuth login.
+   */
+  public reopen<ThrowOnError extends boolean = false>(
+    parameters: {
+      name: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "name" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<McpAuthReopenResponses, unknown, ThrowOnError>({
+      url: "/mcp/{name}/auth/reopen",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Cancel pending MCP OAuth login
+   *
+   * Abort an in-flight OAuth login for an MCP server.
+   */
+  public cancel<ThrowOnError extends boolean = false>(
+    parameters: {
+      name: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "name" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<McpAuthCancelResponses, unknown, ThrowOnError>({
+      url: "/mcp/{name}/auth/cancel",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * List tools for an OAuth-authenticated MCP server
+   *
+   * Compatibility alias for GET /:name/tools restricted to OAuth-authenticated remote MCP servers.
+   */
+  public tools<ThrowOnError extends boolean = false>(
+    parameters: {
+      name: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "name" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<McpAuthToolsResponses, unknown, ThrowOnError>({
+      url: "/mcp/{name}/auth/tools",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Authenticate MCP OAuth
+   *
+   * Start OAuth flow and wait for callback (opens browser)
+   */
+  public authenticate<ThrowOnError extends boolean = false>(
+    parameters: {
+      name: string
+      directory?: string
+      workspace?: string
+      registration?: "auto" | "cimd" | "dcr"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "name" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "registration" },
+          ],
+        },
+      ],
+    )
     return (options?.client ?? this.client).post<McpAuthAuthenticateResponses, McpAuthAuthenticateErrors, ThrowOnError>(
       {
         url: "/mcp/{name}/auth/authenticate",
@@ -4699,6 +4838,81 @@ export class Auth2 extends HeyApiClient {
         ...params,
       },
     )
+  }
+}
+
+export class Incident extends HeyApiClient {
+  /**
+   * Dismiss OAuth expiry incident for a session
+   *
+   * Clear the OAuth expiry incident for a session (all or matching optional server name).
+   */
+  public dismiss<ThrowOnError extends boolean = false>(
+    parameters: {
+      session: string
+      directory?: string
+      workspace?: string
+      name?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "session" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "name" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).delete<McpOauthIncidentDismissResponses, unknown, ThrowOnError>({
+      url: "/mcp/oauth/incident/{session}",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Get OAuth expiry incident(s) for a session
+   *
+   * Return MCP server name(s) whose expired OAuth grant failed a tool call in this session.
+   */
+  public get<ThrowOnError extends boolean = false>(
+    parameters: {
+      session: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "session" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<McpOauthIncidentGetResponses, unknown, ThrowOnError>({
+      url: "/mcp/oauth/incident/{session}",
+      ...options,
+      ...params,
+    })
+  }
+}
+
+export class Oauth2 extends HeyApiClient {
+  private _incident?: Incident
+  get incident(): Incident {
+    return (this._incident ??= new Incident({ client: this.client }))
   }
 }
 
@@ -4773,6 +4987,38 @@ export class Mcp extends HeyApiClient {
   }
 
   /**
+   * List MCP server tools
+   *
+   * List cached tool names and descriptions for a connected MCP server.
+   */
+  public tools<ThrowOnError extends boolean = false>(
+    parameters: {
+      name: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "name" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<McpToolsResponses, unknown, ThrowOnError>({
+      url: "/mcp/{name}/tools",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * Connect an MCP server
    */
   public connect<ThrowOnError extends boolean = false>(
@@ -4835,6 +5081,11 @@ export class Mcp extends HeyApiClient {
   private _auth?: Auth2
   get auth(): Auth2 {
     return (this._auth ??= new Auth2({ client: this.client }))
+  }
+
+  private _oauth?: Oauth2
+  get oauth(): Oauth2 {
+    return (this._oauth ??= new Oauth2({ client: this.client }))
   }
 }
 
