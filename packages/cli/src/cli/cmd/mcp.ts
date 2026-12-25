@@ -190,6 +190,8 @@ export const McpAuthCommand = cmd({
   describe: "authenticate with an OAuth-enabled MCP server",
   builder: (yargs) =>
     yargs
+      // Parse the literal --no-browser flag without creating an unknown "browser" option.
+      .parserConfiguration({ "populate--": true, "boolean-negation": false })
       .positional("name", {
         describe: "name of the MCP server",
         type: "string",
