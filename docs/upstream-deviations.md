@@ -17,14 +17,14 @@ This record covers both this registry and
 
 - Status: active
 - Canonical owner: fork `main`; inherited unchanged by `dev/compat`
-- Last reviewed: 2026-12-24
-- Upstream: `773f08bb8655411e9523db9e99102bf11f2c24cb`
-- Prior reviewed upstream: `0abd213340df2afb32ff97116f1ae16d119469ff` ([2026-12-21 record](upstream-sync-2026-12-21-0abd2133.md))
-- Review completion: C01-C06 cover SQLite transaction handling, batched writes, history and memory index recovery, imports and sync replay. [Synchronization record](upstream-sync-2026-12-24-773f08bb.md).
-- Main behavior (runtime/tests): `f8069b0f7e809789c5ae73a05c4061eec54f3569`
-- Inherited compat behavior: `b6a8bd70f21d5faba344b089f39d606bb8af64e9`
+- Last reviewed: 2026-12-25
+- Upstream: `44ba96d6c4eb6d15a79889995be752dda9499f2a`
+- Prior reviewed upstream: `773f08bb8655411e9523db9e99102bf11f2c24cb` ([2026-12-24 record](upstream-sync-2026-12-24-773f08bb.md))
+- Review completion: C01-C05 cover native MCP OAuth, login and transport lifecycle, HTTP and SDK callers, and atomic startup of empty history indexes. [Synchronization record](upstream-sync-2026-12-25-44ba96d6.md).
+- Main behavior (runtime/tests): `1cd54642a80a0ea0c99362564ad120159394255e`
+- Inherited compat behavior: `9dcf68d292f815939a6c4a88345732402fd24e75`
 - Bundled guidance content: `771f8f56993e47a822b7498a002723231a9f4994` (Python, DOCX and PPTX skills).
-- Prior fork `main` tip is `936bbdfe6d0088f9a5a8f40168e4bdb06b310e93`. Prior fork `dev/compat` tip is `a2e4df960daa70df00d0e2cfc1de0818a4df8e5f`.
+- Prior fork `main` tip is `40ef5e74d22981d4b9d493b791b58def4f694c3f`. Prior fork `dev/compat` tip is `fbb4f4475ed2658ad58c978b87f73981ebb36c5a`.
 - Complete code-difference audit: [2026-09-15 implementation closure](fork-difference-closure-2026-09-15.md), with fixed Git trees, per-file ownership, completed F01–F11 decisions and retained boundaries.
 - Original audit baseline: [2026-09-15 findings](fork-difference-audit-2026-09-15.md); its 529 file pairs, source snapshots and pre-implementation findings remain historical.
 - History: [fork-registry-history.md](fork-registry-history.md)
