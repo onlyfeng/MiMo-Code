@@ -30,6 +30,7 @@ import { BashTool } from "../../tool/bash"
 import { Locale } from "../../util"
 import { trimDiff } from "../../util/trim-diff"
 import { AppRuntime } from "@/effect/app-runtime"
+import { AttachmentBlob } from "../../session/attachment-blob"
 import { createCompletionTracker, type CompletionTracker } from "./run-completion"
 
 type ToolProps<T> = {
@@ -128,7 +129,9 @@ function write(info: ToolProps<typeof WriteTool>) {
       icon: "←",
       title: `Write ${normalizePath(info.input.file_path)}`,
     },
-    info.part.state.status === "completed" ? info.part.state.output : undefined,
+    info.part.state.status === "completed"
+      ? AttachmentBlob.resolveDisplayOutput(info.part.state.output, info.part.state.metadata)
+      : undefined,
   )
 }
 
@@ -184,12 +187,15 @@ function task(info: ToolProps<typeof ActorTool>) {
 function skill(info: ToolProps<typeof SkillTool>) {
   inline({
     icon: "→",
-    title: `Skill "${info.input.name}"`,
+    title: `Skill "${info.input.skill ?? info.metadata.name}"`,
   })
 }
 
 function bash(info: ToolProps<typeof BashTool>) {
-  const output = info.part.state.status === "completed" ? info.part.state.output?.trim() : undefined
+  const output =
+    info.part.state.status === "completed"
+      ? AttachmentBlob.resolveDisplayOutput(info.part.state.output, info.part.state.metadata).trim()
+      : undefined
   block(
     {
       icon: "$",
@@ -401,9 +407,11 @@ export const RunCommand = cmd({
         }
       }
 
-      function emit(type: string, data: Record<string, unknown>) {
+      const actors = new Map<string, string>()
+      function emit(type: string, data: { part: { messageID: string } } | { error: unknown }) {
         if (args.format === "json") {
-          process.stdout.write(JSON.stringify({ type, timestamp: Date.now(), sessionID, ...data }) + EOL)
+          const actorID = "part" in data ? actors.get(data.part.messageID) : undefined
+          process.stdout.write(JSON.stringify({ type, timestamp: Date.now(), sessionID, actorID, ...data }) + EOL)
           return true
         }
         return false
@@ -413,7 +421,8 @@ export const RunCommand = cmd({
       const eventAbort = new AbortController()
       const requestAbort = new AbortController()
       const events = await sdk.event.subscribe(undefined, { signal: eventAbort.signal })
-      let error: string | undefined
+      let sawSessionError = false
+      let autoRejected = false
 
       async function loop(tracker: CompletionTracker) {
         const toggles = new Map<string, boolean>()
@@ -436,6 +445,10 @@ export const RunCommand = cmd({
             log.debug("event received", {
               type: event.type,
             })
+            if (event.type === "message.updated" && args.format === "json") {
+              const info = event.properties.info
+              if (info.sessionID === sessionID) actors.set(info.id, info.agentID ?? "main")
+            }
             if (
               event.type === "message.updated" &&
               event.properties.info.role === "assistant" &&
@@ -519,7 +532,7 @@ export const RunCommand = cmd({
               if ("data" in props.error && props.error.data && "message" in props.error.data) {
                 err = String(props.error.data.message)
               }
-              error = error ? error + EOL + err : err
+              sawSessionError = true
               if (emit("error", { error: props.error })) continue
               UI.error(err)
             }
@@ -529,6 +542,7 @@ export const RunCommand = cmd({
               const reply = tracker.done ? undefined : approval.reply(permission)
               if (!reply) continue
               if (reply === "reject") {
+                autoRejected = true
                 UI.println(
                   UI.Style.TEXT_WARNING_BOLD + "!",
                   UI.Style.TEXT_NORMAL +
@@ -645,8 +659,17 @@ export const RunCommand = cmd({
 
       approval.start()
       try {
-        if (args.command) {
-          await sdk.session.command({
+        const params = {
+          sessionID,
+          runID: approval.runID,
+          agent,
+          model: args.model ? Provider.parseModel(args.model) : undefined,
+          variant: args.variant,
+          role: args.role as "user" | "assistant" | undefined,
+          parts: [...files, { type: "text" as const, text: message }],
+        }
+        const response = args.command
+          ? await sdk.session.command({
             sessionID,
             runID: approval.runID,
             agent,
@@ -655,23 +678,14 @@ export const RunCommand = cmd({
             arguments: message,
             variant: args.variant,
           }, { signal: requestAbort.signal, throwOnError: true })
-        } else {
-          const model = args.model ? Provider.parseModel(args.model) : undefined
-          const params = {
-            sessionID,
-            runID: approval.runID,
-            agent,
-            model,
-            variant: args.variant,
-            role: args.role as "user" | "assistant" | undefined,
-            parts: [...files, { type: "text" as const, text: message }],
-          }
-          await sdk.session.prompt(params as typeof params & Record<string, unknown>, { signal: requestAbort.signal, throwOnError: true })
-        }
+          : await sdk.session.prompt(params, { signal: requestAbort.signal, throwOnError: true })
         // Permission replies end with this request, even while output drains.
         approval.stop()
         tracker.markStarted()
         await listening
+        const info = response.data?.info
+        if (info?.role === "assistant" ? info.error || (autoRejected && !info.finish) : sawSessionError || autoRejected)
+          process.exitCode = 1
       } finally {
         approval.stop()
         tracker.stop()

@@ -35,16 +35,24 @@ export function bindToolScriptRef<T>(ref: LateBoundRef<T>, value: T) {
   }
 }
 
+export type ToolSelection = {
+  providerID: ProviderID
+  modelID: ModelID
+  apiModelID?: string
+  family?: string
+  agent: Agent.Info
+  harness?: HarnessMode
+  compactContext?: boolean
+  permission?: Agent.Info["permission"]
+  preserveMembership?: boolean
+  tools?: Record<string, boolean>
+  additionalTools?: readonly string[]
+  /** The current user message explicitly names an agent. */
+  mentionedAgents?: readonly string[]
+}
+
 export const toolScriptRegistry: {
-  current:
-    | ((input?: {
-        providerID: ProviderID
-        modelID: ModelID
-        agent: Agent.Info
-        harness?: HarnessMode
-        compactContext?: boolean
-      }) => Effect.Effect<Tool.Def[]>)
-    | undefined
+  current: ((input?: ToolSelection) => Effect.Effect<Tool.Def[]>) | undefined
 } = { current: undefined }
 
 // Compact Codex requests advertise exec plus the fork's direct actor and

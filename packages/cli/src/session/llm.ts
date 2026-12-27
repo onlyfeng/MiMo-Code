@@ -9,7 +9,7 @@ import { Log } from "@/util"
 import { errorMessage } from "@/util/error"
 import { Context, Duration, Effect, Layer, Record, Cause } from "effect"
 import * as Stream from "effect/Stream"
-import { streamText, wrapLanguageModel, type ModelMessage, type Tool, tool, jsonSchema, NoSuchToolError } from "ai"
+import { streamText, wrapLanguageModel, type ModelMessage, type Tool, tool, NoSuchToolError } from "ai"
 import { mergeDeep, pipe } from "remeda"
 import { GitLabWorkflowLanguageModel } from "gitlab-ai-provider"
 import { ProviderTransform } from "@/provider"
@@ -45,6 +45,7 @@ import * as NativeWebSearch from "@/tool/websearch/native"
 import { SYSTEM_SPAWNED_AGENT_TYPES } from "@/agent/config"
 import { TOOL_SCRIPT_EXCLUDED } from "@/tool/tool-script-ref"
 import { Flag } from "@/flag/flag"
+import { isValidInlineBase64 } from "./tool-attachment"
 
 const log = Log.create({ service: "llm" })
 
@@ -74,7 +75,7 @@ export function isTransientCapacityError(error: unknown): boolean {
 /**
  * Memory-system instructions appended to the main agent's system prompt.
  *
- * Always injected for main/peer actors (`servesCheckpoint`); memory ownership
+ * When enabled, injected for main/peer actors (`servesCheckpoint`); memory ownership
  * is not gated on checkpoint. `MIMOCODE_DISABLE_CHECKPOINT` only drops the
  * checkpoint-write subsections:
  * - Always: project MEMORY.md + when the agent may Edit; global MEMORY.md;
@@ -94,7 +95,7 @@ function buildMemoryInstructions(memoryRoot: string, compact: boolean): string {
   const sessionMemoryDir = path.join(memoryRoot, "sessions", "<session_id>")
   const globalMemoryFile = path.join(memoryRoot, "global", "MEMORY.md")
   const notesFile = path.join(sessionMemoryDir, "notes.md")
-  const checkpointEnabled = !Flag.MIMOCODE_DISABLE_CHECKPOINT
+  const checkpointEnabled = Flag.checkpointEnabled
 
   if (compact) {
     const files = [
@@ -129,7 +130,7 @@ function buildMemoryInstructions(memoryRoot: string, compact: boolean): string {
     ...(checkpointEnabled
       ? [
           `- Session checkpoint at \`${path.join(sessionMemoryDir, "checkpoint.md")}\` — current session's structured state, written ONLY by the checkpoint-writer subagent. 11 sections covering active intent, next action, directives, task tree, current work, files, learnings, errors, live resources, design decisions, and open notes. Task content lives inside §4 Task tree and §5 Current work.`,
-          `- Per-task progress at \`${path.join(sessionMemoryDir, "tasks", "<id>", "progress.md")}\` — writer-derived splitover from session-level progress.md (not LLM-written). When you spawn a subagent on a task, the subagent may be handed this path for reading; you do not maintain it.`,
+          `- Per-task progress at \`${path.join(sessionMemoryDir, "tasks", "<id>", "progress.md")}\` — automatically recorded by the runtime. You do not maintain it.`,
         ]
       : []),
     `- Global memory at \`${globalMemoryFile}\` — user-level preferences and cross-project feedback that persist across all projects.${checkpointEnabled ? ` Auto-injected into rebuild context under the "# Global memory" header when present.` : ""}`,
@@ -179,7 +180,7 @@ This is your ONLY legal scratchpad — don't create \`learning.md\`, \`scratch.m
 ${[
   ...(checkpointEnabled ? ["- Don't edit checkpoint.md — that's the writer's domain."] : []),
   "- Don't create memory files other than notes.md (no learning.md, no scratch.md). Use notes.md for any free-form entry.",
-  "- Don't ask the user about something memory may already record — search first via the Grep and Read tools.",
+  "- Don't ask the user about something memory may already record — search first, then read matching sections.",
 ].join("\n")}`,
     ...(checkpointEnabled
       ? [
@@ -195,7 +196,7 @@ After a checkpoint rebuild, the following dumps may be already in your context (
 If these dumps are visible in your context:
 
 - Do NOT read them again as whole files. The bytes are already in front of you.
-- For specific past details (a particular turn's content, a specific tool output, an old command), use the Grep tool with a keyword pattern to target the exact item — do not pull a whole file.
+- For specific past details (a particular turn's content, a specific tool output, an old command), search by keyword with an available search tool or shell command to target the exact item — do not pull a whole file.
 - For files NOT in the rebuild dump (per-task splitover progress.md files for tasks you don't actively need, spillover files, older session checkpoints in other sessions), read on demand.
 
 If a dump is budget-truncated, retrieve only the missing section when you need it: use the Read tool with offset/limit.
@@ -418,7 +419,7 @@ const live: Layer.Layer<
           .join("\n"),
       )
 
-      // Memory-instructions section. Always injected for main/peer actors —
+      // Memory-instructions section. When enabled, injected for main/peer actors —
       // memory paths/ownership are independent of checkpoint. The checkpoint
       // flag only narrows which subsections buildMemoryInstructions emits
       // (writer/ckpt/Active-recall extras). Project ID is resolved from the
@@ -426,7 +427,7 @@ const live: Layer.Layer<
       // (mirrors session/checkpoint.ts) for the MEMORY.md migration only; the
       // block itself names no project. system-spawned actors
       // (checkpoint-writer et al.) stay out via servesCheckpoint.
-      if (servesCheckpoint) {
+      if (Flag.MIMOCODE_ENABLE_MEMORY && servesCheckpoint) {
         const projectID =
           (yield* Effect.try({
             try: () => Instance.current?.project?.id as ProjectID | undefined,
@@ -654,7 +655,7 @@ const live: Layer.Layer<
       ) {
         tools["_noop"] = tool({
           description: "Do not call this tool. It exists only for API compatibility and must never be invoked.",
-          inputSchema: jsonSchema({
+          inputSchema: ToolCompat.toolJsonSchema({
             type: "object",
             properties: {
               reason: { type: "string", description: "Unused" },
@@ -683,7 +684,15 @@ const live: Layer.Layer<
           }
           try {
             const schema = await Promise.resolve(asSchema(t.inputSchema).jsonSchema)
-            const args = ToolCompat.normalizeInput(ToolCompat.parseToolInput(argsJson), schema)
+            const parsed = ToolCompat.parseToolInput(argsJson)
+            if (ToolCompat.hasForbiddenPrototypeKey(parsed)) {
+              return { result: "", error: "Tool input contains a forbidden prototype property" }
+            }
+            const args = ToolCompat.normalizeInput(parsed, schema)
+            if (ToolCompat.schemaExpectsObject(schema)) {
+              const checked = ToolCompat.validateObjectToolInput(args)
+              if (!checked.success) return { result: "", error: checked.error.message }
+            }
             const result = await t.execute!(args, {
               toolCallId: _requestID,
               messages: input.messages,
@@ -830,6 +839,7 @@ const live: Layer.Layer<
               input: repaired.input,
             }
           }
+          if (!tools["invalid"]) return null
           return {
             ...failed.toolCall,
             input: JSON.stringify({
@@ -868,7 +878,7 @@ const live: Layer.Layer<
         // Keep one SDK-level retry for a failure before response headers. The
         // processor owns the persistent stream retry budget below this layer.
         maxRetries: input.retries ?? 0,
-        messages: wireMessages,
+        messages: unwrapInlineDataUrls(wireMessages),
         model: wrapLanguageModel({
           model: language,
           middleware: [
@@ -1295,6 +1305,54 @@ export async function materializeWireToolDescriptors(tools: Record<string, Tool>
       }
     }),
   )
+}
+
+const SIMPLE_DATA_URL_MIME = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i
+
+export function unwrapInlineDataUrl(value: unknown): { data: string; mediaType: string } | undefined {
+  if (typeof value !== "string" || value.length < 14) return undefined
+  if (value.slice(0, 5).toLowerCase() !== "data:") return undefined
+  const comma = value.indexOf(",")
+  if (comma < 13 || comma > 256 || comma + 1 >= value.length) return undefined
+  const header = value.slice(5, comma)
+  if (header.slice(-7).toLowerCase() !== ";base64") return undefined
+  const mediaType = header.slice(0, -7)
+  if (!SIMPLE_DATA_URL_MIME.test(mediaType)) return undefined
+  if (!isValidInlineBase64(value, comma + 1)) return undefined
+  return { data: value.slice(comma + 1), mediaType: mediaType.toLowerCase() }
+}
+
+/**
+ * Strip `data:<mime>;base64,` prefixes from inline user file/image parts before
+ * handing messages to AI SDK `streamText`. Passing raw base64 strings skips
+ * `downloadAssets` → `fetch(data:...)` → undici `dataURLProcessor` decode and
+ * the provider adapter's subsequent re-encode back to base64.
+ */
+export function unwrapInlineDataUrls(messages: ModelMessage[]): ModelMessage[] {
+  let changed = false
+  const next = messages.map((message) => {
+    if (message.role !== "user" || !Array.isArray(message.content)) return message
+    let partChanged = false
+    const content = message.content.map((part) => {
+      if (part.type === "file") {
+        const parsed = unwrapInlineDataUrl(part.data)
+        if (!parsed) return part
+        partChanged = true
+        return { ...part, data: parsed.data, mediaType: parsed.mediaType || part.mediaType }
+      }
+      if (part.type === "image") {
+        const parsed = unwrapInlineDataUrl(part.image)
+        if (!parsed) return part
+        partChanged = true
+        return { ...part, image: parsed.data, mediaType: parsed.mediaType || part.mediaType }
+      }
+      return part
+    })
+    if (!partChanged) return message
+    changed = true
+    return { ...message, content }
+  })
+  return changed ? next : messages
 }
 
 // Check if messages contain any tool-call content

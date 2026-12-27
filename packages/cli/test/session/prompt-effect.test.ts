@@ -5193,11 +5193,17 @@ it.live(
   () =>
     withoutDynamicSystemPrompt(() =>
       provideTmpdirServer(
-        Effect.fnUntraced(function* ({ llm }) {
+        Effect.fnUntraced(function* ({ dir, llm }) {
+          yield* Effect.promise(() =>
+            Bun.write(
+              path.join(dir, ".mimocode", "skill", "example", "SKILL.md"),
+              "---\nname: example\ndescription: Example project skill.\n---\n\n# Example\n",
+            ),
+          )
           const prompt = yield* SessionPrompt.Service
           const sessions = yield* Session.Service
           const marker = "dynamic-instruction-marker"
-          yield* Effect.promise(() => Bun.write(path.join(Instance.directory, "AGENTS.md"), marker))
+          yield* Effect.promise(() => Bun.write(path.join(dir, "AGENTS.md"), marker))
           const chat = yield* sessions.create({
             title: "No cwd",
             permission: [{ permission: "*", pattern: "*", action: "allow" }],
@@ -5221,7 +5227,7 @@ it.live(
           // [skill-catalog-live S2.3] The skill catalog is a user-turn reminder, not system text.
           expect(system).not.toContain("Skills available in this session:")
           expect(system).not.toContain("<available_skills>")
-          expect(system.trim().endsWith(marker)).toBe(true)
+          expect(system).toContain(`Instructions from: ${path.join(dir, "AGENTS.md")}\n${marker}`)
           expect(JSON.stringify(inputs[0].messages)).toContain("<system-reminder>\\nSkill catalog for this conversation.")
         }),
         { git: true, config: providerCfg },
@@ -7634,6 +7640,7 @@ mcpIt.live("rejects direct deferred calls and returns recoverable mcp_tool_use e
       yield* llm.tool("mcp_success", {})
       yield* llm.tool("mcp_tool_use", { name: "mcp_missing", arguments: {} })
       yield* llm.tool("mcp_tool_use", { name: "mcp_success", arguments: [] })
+      yield* llm.tool("mcp_tool_use", { name: "mcp_success", arguments: null })
       yield* llm.text("done")
       yield* prompt.loop({ sessionID: session.id })
 
@@ -7649,12 +7656,15 @@ mcpIt.live("rejects direct deferred calls and returns recoverable mcp_tool_use e
           (item): item is ErrorToolPart =>
             item.type === "tool" && item.tool === "mcp_tool_use" && item.state.status === "error",
         )
-      expect(errors).toHaveLength(2)
+      expect(errors).toHaveLength(3)
       expect(errors[0].state.error).toContain("mcp_tool_search")
       expect(errors[0].state.metadata?.recoverable).toBe(true)
       expect(errors[1].state.error).toContain("must be an object")
       expect(errors[1].state.error).toContain("<functions>")
       expect(errors[1].state.metadata?.recoverable).toBe(true)
+      expect(errors[2].state.error).toContain("must be an object")
+      expect(errors[2].state.error).toContain("<functions>")
+      expect(errors[2].state.metadata?.recoverable).toBe(true)
     }),
     { git: true, config: providerCfg },
   ),
@@ -9325,7 +9335,7 @@ it.live("recoverable tool failure flags the error tool state for muted display",
       expect(tool.state.metadata?.recoverable).toBe(true)
       expect(tool.state.error).toContain("task list")
     }),
-    { git: true, config: providerCfg },
+    { git: true, config: (url) => ({ ...providerCfg(url), experimental: { enable_task_tool: true } }) },
   ),
 )
 
@@ -11370,7 +11380,6 @@ it.live.skip(
             command: `head -c 200000 /dev/zero | tr '\\0' x; touch ${ready}; sleep 30`,
             description: "Print large output",
             timeout: 30_000,
-            workdir: path.resolve(dir),
           })
 
           const run = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)

@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { afterEach, describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import fs from "node:fs/promises"
@@ -662,3 +663,5 @@ function seedCheckpoint(sessionID: SessionID, watermark: string) {
     )
   })
 }
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

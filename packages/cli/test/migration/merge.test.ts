@@ -6,7 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { buildSearchIndexText, extract } from "../../src/history/extract"
 import { migrateIndexBatch } from "../../src/history/migration-batch"
-import { migrateBatch } from "../../src/session/attachment-blob-migration"
+import { migrateBatch, VERSION as BLOB_MIGRATION_VERSION } from "../../src/session/attachment-blob-migration"
 import { AttachmentBlob } from "../../src/session/attachment-blob"
 import { MessageV2 } from "../../src/session/message-v2"
 import { Database } from "../../src/storage"
@@ -677,13 +677,14 @@ for (const cursor of [undefined, 0, 99]) {
     const file = { type: "file", mime: "image/png", url: "data:image/png;base64,YWJj" }
     const tool = { type: "tool", tool: "read", state: { status: "error", error: "failed", attachments: [file] } }
     incoming.prepare("UPDATE part SET data = ?").run(JSON.stringify(tool))
-    incoming.exec("INSERT INTO attachment_blob_migration VALUES (1, 123)")
-    if (cursor != null) local.prepare("INSERT INTO attachment_blob_migration VALUES (1, ?)").run(cursor)
+    incoming.prepare("INSERT OR REPLACE INTO attachment_blob_migration VALUES (?, 123)").run(BLOB_MIGRATION_VERSION)
+    if (cursor != null)
+      local.prepare("INSERT OR REPLACE INTO attachment_blob_migration VALUES (?, ?)").run(BLOB_MIGRATION_VERSION, cursor)
     incoming.close()
     local.prepare("ATTACH DATABASE ? AS incoming").run(incomingPath)
     try {
       Migration.merge(local, { overwrite: [] })
-      const pending = () => local.prepare("SELECT cursor FROM attachment_blob_migration WHERE version = 1").get()
+      const pending = () => local.prepare("SELECT cursor FROM attachment_blob_migration WHERE version = ?").get(BLOB_MIGRATION_VERSION)
       expect(pending()).toEqual({ cursor: cursor === 0 ? 0 : 2 })
       const before = Migration.sessionInfos(local)
       const db = drizzle({ client: local })

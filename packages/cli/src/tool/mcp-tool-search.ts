@@ -3,6 +3,7 @@ import type { JSONObject } from "@ai-sdk/provider"
 import { Effect } from "effect"
 import z from "zod"
 import { Token } from "../util"
+import { isPlainRecord } from "../util/record"
 import * as Tool from "./tool"
 import type { MessageV2 } from "../session/message-v2"
 
@@ -641,11 +642,8 @@ export const MCP_TOOL_USE_DESCRIPTION = [
 ].join("\n")
 
 export const McpToolUseParameters = z.object({
-  name: z.string().describe("Exact name of the deferred MCP tool to call"),
-  arguments: z
-    .record(z.string(), z.unknown())
-    .optional()
-    .describe("Arguments for the MCP tool, matching its parameters schema"),
+  name: z.string(),
+  arguments: z.record(z.string(), z.unknown()).optional(),
 })
 
 /**
@@ -655,7 +653,7 @@ export const McpToolUseParameters = z.object({
  * problem, or undefined when the call may proceed.
  */
 export function checkMcpToolArguments(entry: McpToolSearchEntry, args: unknown) {
-  if (!args || typeof args !== "object" || Array.isArray(args)) {
+  if (!isPlainRecord(args)) {
     return `arguments for "${entry.name}" must be an object`
   }
   const required = Array.isArray(entry.parameters.required)
@@ -673,9 +671,7 @@ function catalog(input: unknown): McpToolSearchCatalog | undefined {
 }
 
 const Parameters = z.object({
-  query: z
-    .string()
-    .describe('Query to find deferred tools. Use "select:<tool_name>" for direct selection, or keywords to search.'),
+  query: z.string(),
   max_results: z
     .number()
     .int()

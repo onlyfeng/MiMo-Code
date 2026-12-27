@@ -10,6 +10,7 @@ import z from "zod"
 import { Session } from "../session"
 import { SessionID, MessageID, PartID } from "../session/schema"
 import { MessageV2 } from "../session/message-v2"
+import { SYSTEM_SPAWNED_AGENT_TYPES } from "@/agent/config"
 import { Agent } from "../agent/agent"
 import { Provider } from "../provider"
 import { sortVisionModels } from "../provider/provider"
@@ -38,6 +39,17 @@ const log = Log.create({ service: "tool.actor" })
 
 /** FC-043: how long `actor cancel` waits for the actor to stop. Mutable for tests. */
 export const actorCancelWait = { ms: 30_000 }
+
+export const subagentMessaging = {
+  description: 'Send a text message to another subagent in this session or to "main". Use an ID supplied by the parent or an inbox sender. Do not delegate work or reply just to acknowledge a message.',
+  parameters: z.strictObject({
+    operation: z.strictObject({
+      action: z.literal("send"),
+      to_actor_id: z.string().min(1),
+      content: z.string().min(1),
+    }),
+  }),
+}
 
 export interface ActorPromptOps {
   cancel(sessionID: SessionID): void
@@ -115,6 +127,259 @@ function capStateContext(text: string, maxTokens: number) {
   return takeUtf8PrefixByBytes(text, head) + marker + (tail > 0 ? takeUtf8SuffixByBytes(text, tail) : "")
 }
 
+export function spawnableAgent(agent: Agent.Info) {
+  return agent.mode === "subagent" && !agent.hidden
+}
+
+export function actorParameters(names: string[], compact = false) {
+  const subagentTypeEnum = z.enum(names)
+
+  const field = Tool.fieldDescriptions(compact)
+  const actorIdRequiredField = z
+    .string()
+    .min(1)
+    .meta(
+      field(
+        "Actor session id to operate on. Distinct from the user-task IDs (T1, T2, ...) used by the `task` tool.",
+      ),
+    )
+  const statusSchema = z.strictObject({
+    action: z.literal("status"),
+    actor_id: actorIdRequiredField,
+  })
+  const sendSchema = z.strictObject({
+    action: z.literal("send"),
+    to_session_id: z
+      .string()
+      .min(1)
+      .optional()
+      .meta(
+        field(
+          "(optional) Target session ID. Defaults to the current session — useful for sending to subagents in this session.",
+          "Target session. Defaults to the current session.",
+        ),
+      ),
+    to_actor_id: z
+      .string()
+      .min(1)
+      .meta(
+        field(
+          "Target actor ID. Use 'main' to send to a session's main agent, or a subagent ID like 'explore-1'.",
+          "Target actor ID or main for the session’s primary agent.",
+        ),
+      ),
+    content: z
+      .string()
+      .min(1)
+      .meta(field("Message content (plain text). Wrapped in <inbox> for the receiver.", "Message text.")),
+    type: z
+      .string()
+      .optional()
+      .meta(
+        field(
+          "(optional) Message type. Default 'text' is wrapped in <inbox>...</inbox>. 'actor_notification' is passed through verbatim (sender pre-renders).",
+          "Default text. Pre-rendered actor_notification passes through.",
+        ),
+      ),
+    idempotency_key: z
+      .string()
+      .min(1)
+      .optional()
+      .meta(
+        field(
+          "(optional) Your key for this message, e.g. a task key. Sending again with the same key is a no-op while the earlier message is queued, running or was consumed; it is sent anew only if the earlier one ended unseen (never_ran, cancelled, rejected).",
+          "Deduplicates retries. A message that ended unseen can be sent again.",
+        ),
+      ),
+  })
+
+  const receiptSchema = z.strictObject({
+    action: z.literal("receipt"),
+    inbox_id: z
+      .string()
+      .min(1)
+      .optional()
+      .meta(
+        field(
+          "(optional) inboxID returned by `send`. Omit to list the 20 newest messages this session sent.",
+          "inboxID from send. Omit for the last 20 sent messages.",
+        ),
+      ),
+  })
+
+  const timeoutField = z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .meta(
+      field(
+        "(optional) Milliseconds to wait before returning { status: 'timeout' }. Default 600000 (10 min).",
+      ),
+    )
+
+  const contextField = z
+    .enum(["none", "state", "full"])
+    .optional()
+    .describe(
+      withCheckpointClause(
+        compact
+          ? "Default none: prompt only. Full: parent conversation."
+          : "(optional) Context inheritance. 'none' (default): child sees only prompt. 'full': child sees parent conversation (prefix cache sharing).",
+        compact ? "State: checkpoint summary." : "'state': child gets checkpoint summary.",
+      ),
+    )
+
+  const runSchema = z.strictObject({
+    action: z
+      .literal("run")
+      .meta(
+        field(
+          "RARE EXCEPTION — launches a subagent and waits for its inline result until completion, user input, or timeout. Interruption and timeout release the wait without cancelling the subagent. Use it only when you cannot make your very next decision without the result in THIS turn and the work is a tiny, fast lookup. For ordinary analysis, review, or implementation work use `spawn` instead.",
+          "Wait inline for a tiny lookup that blocks this turn.",
+        ),
+      ),
+    description: z.string().min(1).meta(field("A short (3-5 words) description of the task.")),
+    prompt: z.string().min(1).meta(field("The task for the agent to perform.")),
+    subagent_type: subagentTypeEnum.meta(field("The type of specialized agent to use for this task.")),
+    model: z.string().min(1).optional().meta(field(MODEL_PARAM_DESCRIPTION)),
+    variant: z
+      .string()
+      .min(1)
+      .optional()
+      .meta(field(VARIANT_PARAM_DESCRIPTION)),
+    timeout_ms: timeoutField,
+    command: z
+      .string()
+      .min(1)
+      .optional()
+      .meta(field("(optional) The command that triggered this task.")),
+    context: contextField,
+    task_id: z
+      .string()
+      .min(1)
+      .optional()
+      .meta(
+        field(
+          "(optional) If this subagent is doing work for a specific task in the `task` tool, pass that task's ID (e.g. T4, T2.1) here — only an ID the `task` tool returned this session. After completion, the actor.postStop hook validates that tasks/<task_id>/progress.md exists with the required sections. If the ID is malformed or names no existing task, the binding is silently dropped and the subagent's findings are NOT captured to that task. Leave omitted only for work that isn't tied to a task.",
+        ),
+      ),
+    output_schema: z
+      .record(z.string(), z.any())
+      .optional()
+      .meta(
+        field(
+          "(optional) A JSON Schema. When set, the subagent is forced to return a single structured object matching this schema (via the StructuredOutput tool) instead of free text; the validated object is returned in <actor_result>.",
+        ),
+      ),
+  })
+
+  const spawnSchema = z.strictObject({
+    action: z
+      .literal("spawn")
+      .meta(
+        field(
+          "THE DEFAULT — launches a subagent in the BACKGROUND and returns its actor_id immediately, so subagents run in PARALLEL and you keep responding to the user. The result arrives as a notification, or collect it with `wait`/`status`.",
+          "Default. Start in background and return actor_id.",
+        ),
+      ),
+    description: z.string().min(1).meta(field("A short (3-5 words) description of the task.")),
+    prompt: z.string().min(1).meta(field("The task for the agent to perform.")),
+    subagent_type: subagentTypeEnum.meta(field("The type of specialized agent to use for this task.")),
+    model: z.string().min(1).optional().meta(field(MODEL_PARAM_DESCRIPTION)),
+    variant: z
+      .string()
+      .min(1)
+      .optional()
+      .meta(field(VARIANT_PARAM_DESCRIPTION)),
+    command: z
+      .string()
+      .min(1)
+      .optional()
+      .meta(field("(optional) The command that triggered this task.")),
+    context: contextField,
+    lifecycle: z
+      .literal("persistent")
+      .optional()
+      .meta(
+        field(
+          'Only when interrupted-work recovery is needed: requires context="full" and retains frozen context until cancelled. Omit for the normal ephemeral lifecycle.',
+          "Retain full context for interrupted-turn recovery.",
+        ),
+      ),
+    task_id: z
+      .string()
+      .min(1)
+      .optional()
+      .meta(
+        field(
+          "(optional) If this subagent is doing work for a specific task in the `task` tool, pass that task's ID (e.g. T4, T2.1) here — only an ID the `task` tool returned this session. After completion, the actor.postStop hook validates that tasks/<task_id>/progress.md exists with the required sections. If the ID is malformed or names no existing task, the binding is silently dropped and the subagent's findings are NOT captured to that task. Leave omitted only for work that isn't tied to a task.",
+        ),
+      ),
+    output_schema: z
+      .record(z.string(), z.any())
+      .optional()
+      .meta(
+        field(
+          "(optional) A JSON Schema. When set, the subagent is forced to return a single structured object matching this schema (via the StructuredOutput tool) instead of free text.",
+        ),
+      ),
+  })
+
+  const waitSchema = z.strictObject({
+    action: z.literal("wait"),
+    actor_id: actorIdRequiredField,
+    timeout_ms: timeoutField,
+  })
+
+  const resumeSchema = z.strictObject({
+    action: z.literal("resume"),
+    actor_id: actorIdRequiredField,
+    task_id: TaskID.optional().meta(
+      field(
+        "(optional) Validate the original task, or bind an unbound interrupted user to an eligible task in the actor's original task session. An existing task binding cannot be replaced.",
+        "Validate original task or bind an unbound turn to an eligible task.",
+      ),
+    ),
+  })
+
+  const cancelSchema = z.strictObject({
+    action: z.literal("cancel"),
+    actor_id: actorIdRequiredField,
+  })
+
+  const modelsSchema = z.strictObject({
+    action: z.literal("models").describe("List configured models."),
+    vision: z
+      .boolean()
+      .optional()
+      .meta(
+        field(
+          "(optional) If true, list only vision-capable models (models that accept image input).",
+          "Only list models that accept images.",
+        ),
+      ),
+    limit: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .meta(field("(optional) Max number of models to return. Default 50.", "Maximum results. Default 50.")),
+  })
+
+  const controls = [
+    statusSchema, waitSchema, cancelSchema, resumeSchema, sendSchema, receiptSchema, modelsSchema,
+    ...(compact ? [z.strictObject({ action: z.literal("help") })] : []),
+  ] as const
+  return z.strictObject({
+    operation: z
+      .discriminatedUnion("action", names.length ? [spawnSchema, runSchema, ...controls] : controls)
+      .meta({ type: "object" }),
+  })
+}
+
+export const actorControls = actorParameters([])
+
 export const ActorTool = Tool.define(
   id,
   Effect.gen(function* () {
@@ -150,280 +415,9 @@ export const ActorTool = Tool.define(
     // (per-invocation), not at service-resolution time when ActorTool is
     // wired into ToolRegistry's layer.
     return Effect.fn("ActorTool.init")(function* (compact: boolean) {
-      // F36a: build subagent_type as a dynamic z.enum from the agent registry,
-      // filtered to spawnable agents (mode === "subagent" && !hidden). Excludes
-      // hidden internals (title, summary, checkpoint-writer per F24) and
-      // includes both native registry agents (general/explore) and
-      // user-config-defined subagents. This gives the LLM a discoverable,
-      // validated list of agent types — replaces the prior bare z.string()
-      // that the model couldn't introspect (root cause of three harness runs
-      // with zero subagent spawns).
-      const allAgents = yield* agent.list()
-      const spawnable = allAgents.filter((a) => a.mode === "subagent" && !a.hidden)
-      const spawnableNames = spawnable.map((a) => a.name)
-      if (spawnableNames.length === 0) {
-        return yield* Effect.die(new Error("No spawnable subagent types"))
-      }
-      const subagentTypeEnum = z.enum(spawnableNames as [string, ...string[]])
-
-      const field = Tool.fieldDescriptions(compact)
-      const actorIdRequiredField = z
-        .string()
-        .min(1)
-        .meta(
-          field(
-            "Actor session id to operate on. Distinct from the user-task IDs (T1, T2, ...) used by the `task` tool.",
-          ),
-        )
-      const statusSchema = z.strictObject({
-        action: z.literal("status"),
-        actor_id: actorIdRequiredField,
-      })
-      const sendSchema = z.strictObject({
-        action: z.literal("send"),
-        to_session_id: z
-          .string()
-          .min(1)
-          .optional()
-          .meta(
-            field(
-              "(optional) Target session ID. Defaults to the current session — useful for sending to subagents in this session.",
-              "Target session. Defaults to the current session.",
-            ),
-          ),
-        to_actor_id: z
-          .string()
-          .min(1)
-          .meta(
-            field(
-              "Target actor ID. Use 'main' to send to a session's main agent, or a subagent ID like 'explore-1'.",
-              "Target actor ID or main for the session’s primary agent.",
-            ),
-          ),
-        content: z
-          .string()
-          .min(1)
-          .meta(field("Message content (plain text). Wrapped in <inbox> for the receiver.", "Message text.")),
-        type: z
-          .string()
-          .optional()
-          .meta(
-            field(
-              "(optional) Message type. Default 'text' is wrapped in <inbox>...</inbox>. 'actor_notification' is passed through verbatim (sender pre-renders).",
-              "Default text. Pre-rendered actor_notification passes through.",
-            ),
-          ),
-        idempotency_key: z
-          .string()
-          .min(1)
-          .optional()
-          .meta(
-            field(
-              "(optional) Your key for this message, e.g. a task key. Sending again with the same key is a no-op while the earlier message is queued, running or was consumed; it is sent anew only if the earlier one ended unseen (never_ran, cancelled, rejected).",
-              "Deduplicates retries. A message that ended unseen can be sent again.",
-            ),
-          ),
-      })
-
-      const receiptSchema = z.strictObject({
-        action: z.literal("receipt"),
-        inbox_id: z
-          .string()
-          .min(1)
-          .optional()
-          .meta(
-            field(
-              "(optional) inboxID returned by `send`. Omit to list the 20 newest messages this session sent.",
-              "inboxID from send. Omit for the last 20 sent messages.",
-            ),
-          ),
-      })
-
-      const timeoutField = z
-        .number()
-        .int()
-        .positive()
-        .optional()
-        .meta(
-          field(
-            "(optional) Milliseconds to wait before returning { status: 'timeout' }. Default 600000 (10 min).",
-          ),
-        )
-
-      const contextField = z
-        .enum(["none", "state", "full"])
-        .optional()
-        .describe(
-          withCheckpointClause(
-            compact
-              ? "Default none: prompt only. Full: parent conversation."
-              : "(optional) Context inheritance. 'none' (default): child sees only prompt. 'full': child sees parent conversation (prefix cache sharing).",
-            compact ? "State: checkpoint summary." : "'state': child gets checkpoint summary.",
-          ),
-        )
-
-      const runSchema = z.strictObject({
-        action: z
-          .literal("run")
-          .meta(
-            field(
-              "RARE EXCEPTION — launches a subagent and waits for its inline result until completion, user input, or timeout. Interruption and timeout release the wait without cancelling the subagent. Use it only when you cannot make your very next decision without the result in THIS turn and the work is a tiny, fast lookup. For ordinary analysis, review, or implementation work use `spawn` instead.",
-              "Wait inline for a tiny lookup that blocks this turn.",
-            ),
-          ),
-        description: z.string().min(1).meta(field("A short (3-5 words) description of the task.")),
-        prompt: z.string().min(1).meta(field("The task for the agent to perform.")),
-        subagent_type: subagentTypeEnum.meta(field("The type of specialized agent to use for this task.")),
-        model: z.string().min(1).optional().meta(field(MODEL_PARAM_DESCRIPTION)),
-        variant: z
-          .string()
-          .min(1)
-          .optional()
-          .meta(field(VARIANT_PARAM_DESCRIPTION)),
-        timeout_ms: timeoutField,
-        command: z
-          .string()
-          .min(1)
-          .optional()
-          .meta(field("(optional) The command that triggered this task.")),
-        context: contextField,
-        task_id: z
-          .string()
-          .min(1)
-          .optional()
-          .meta(
-            field(
-              "(optional) If this subagent is doing work for a specific task in the `task` tool, pass that task's ID (e.g. T4, T2.1) here — only an ID the `task` tool returned this session. After completion, the actor.postStop hook validates that tasks/<task_id>/progress.md exists with the required sections. If the ID is malformed or names no existing task, the binding is silently dropped and the subagent's findings are NOT captured to that task. Leave omitted only for work that isn't tied to a task.",
-            ),
-          ),
-        output_schema: z
-          .record(z.string(), z.any())
-          .optional()
-          .meta(
-            field(
-              "(optional) A JSON Schema. When set, the subagent is forced to return a single structured object matching this schema (via the StructuredOutput tool) instead of free text; the validated object is returned in <actor_result>.",
-            ),
-          ),
-      })
-
-      const spawnSchema = z.strictObject({
-        action: z
-          .literal("spawn")
-          .meta(
-            field(
-              "THE DEFAULT — launches a subagent in the BACKGROUND and returns its actor_id immediately, so subagents run in PARALLEL and you keep responding to the user. The result arrives as a notification, or collect it with `wait`/`status`.",
-              "Default. Start in background and return actor_id.",
-            ),
-          ),
-        description: z.string().min(1).meta(field("A short (3-5 words) description of the task.")),
-        prompt: z.string().min(1).meta(field("The task for the agent to perform.")),
-        subagent_type: subagentTypeEnum.meta(field("The type of specialized agent to use for this task.")),
-        model: z.string().min(1).optional().meta(field(MODEL_PARAM_DESCRIPTION)),
-        variant: z
-          .string()
-          .min(1)
-          .optional()
-          .meta(field(VARIANT_PARAM_DESCRIPTION)),
-        command: z
-          .string()
-          .min(1)
-          .optional()
-          .meta(field("(optional) The command that triggered this task.")),
-        context: contextField,
-        lifecycle: z
-          .literal("persistent")
-          .optional()
-          .meta(
-            field(
-              'Only when interrupted-work recovery is needed: requires context="full" and retains frozen context until cancelled. Omit for the normal ephemeral lifecycle.',
-              "Retain full context for interrupted-turn recovery.",
-            ),
-          ),
-        task_id: z
-          .string()
-          .min(1)
-          .optional()
-          .meta(
-            field(
-              "(optional) If this subagent is doing work for a specific task in the `task` tool, pass that task's ID (e.g. T4, T2.1) here — only an ID the `task` tool returned this session. After completion, the actor.postStop hook validates that tasks/<task_id>/progress.md exists with the required sections. If the ID is malformed or names no existing task, the binding is silently dropped and the subagent's findings are NOT captured to that task. Leave omitted only for work that isn't tied to a task.",
-            ),
-          ),
-        output_schema: z
-          .record(z.string(), z.any())
-          .optional()
-          .meta(
-            field(
-              "(optional) A JSON Schema. When set, the subagent is forced to return a single structured object matching this schema (via the StructuredOutput tool) instead of free text.",
-            ),
-          ),
-      })
-
-      const waitSchema = z.strictObject({
-        action: z.literal("wait"),
-        actor_id: actorIdRequiredField,
-        timeout_ms: timeoutField,
-      })
-
-      const resumeSchema = z.strictObject({
-        action: z.literal("resume"),
-        actor_id: actorIdRequiredField,
-        task_id: TaskID.optional().meta(
-          field(
-            "(optional) Validate the original task, or bind an unbound interrupted user to an eligible task in the actor's original task session. An existing task binding cannot be replaced.",
-            "Validate original task or bind an unbound turn to an eligible task.",
-          ),
-        ),
-      })
-
-      const cancelSchema = z.strictObject({
-        action: z.literal("cancel"),
-        actor_id: actorIdRequiredField,
-      })
-
-      const modelsSchema = z.strictObject({
-        action: z.literal("models").describe("List configured models."),
-        vision: z
-          .boolean()
-          .optional()
-          .meta(
-            field(
-              "(optional) If true, list only vision-capable models (models that accept image input).",
-              "Only list models that accept images.",
-            ),
-          ),
-        limit: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .meta(field("(optional) Max number of models to return. Default 50.", "Maximum results. Default 50.")),
-      })
-
-      const parameters = z.strictObject({
-        // .meta({ type: "object" }) is REQUIRED — without it the emitted JSON
-        // schema's `operation` node has only `anyOf`, no `type`, and some models
-        // (notably mimo-v2.5-pro) stringify the whole envelope
-        // ({"operation":"{\"action\":\"run\",...}"}) which fails zod validation.
-        // The root strictObject also means flattenDiscriminatedUnion finds no
-        // root-level union and passes through unchanged — root keeps exactly one
-        // key (`operation`), so models can't drop the discriminator.
-        operation: z
-          .discriminatedUnion("action", [
-            // spawn first: it is the default action, and the model reads this
-            // union in order. run stays available but is listed as the exception.
-            spawnSchema,
-            runSchema,
-            statusSchema,
-            waitSchema,
-            cancelSchema,
-            resumeSchema,
-            sendSchema,
-            receiptSchema,
-            modelsSchema,
-            ...(compact ? [z.strictObject({ action: z.literal("help") })] : []),
-          ])
-          .meta({ type: "object" }),
-      })
+      const names = (yield* agent.list()).filter(spawnableAgent).map((item) => item.name)
+      if (!names.length) return yield* Effect.die(new Error("No spawnable subagent types"))
+      const parameters = actorParameters(names, compact)
 
       const run = Effect.fn("ActorTool.execute")(function* (input: z.infer<typeof parameters>, ctx: Tool.Context) {
         const op = input.operation
@@ -541,7 +535,26 @@ export const ActorTool = Tool.define(
           }
         }
 
-        if (op.action ==="send") {
+        const sender = ctx.actorID && ctx.actorID !== "main"
+          ? yield* actorRegistry.get(ctx.sessionID, ctx.actorID)
+          : undefined
+        if (sender?.mode === "subagent") {
+          if (op.action !== "send")
+            return yield* Effect.fail(new RecoverableError("Subagents can only use actor send within this session."))
+          if (op.to_session_id != null && op.to_session_id !== ctx.sessionID)
+            return yield* Effect.fail(new RecoverableError("Subagents cannot send across sessions."))
+          if (op.type != null && op.type !== "text")
+            return yield* Effect.fail(new RecoverableError("Subagents can only send text messages."))
+          if (op.to_actor_id === ctx.actorID)
+            return yield* Effect.fail(new RecoverableError("Subagents cannot send messages to themselves."))
+          if (op.to_actor_id !== "main") {
+            const target = yield* actorRegistry.get(ctx.sessionID, op.to_actor_id)
+            if (target && (target.mode !== "subagent" || SYSTEM_SPAWNED_AGENT_TYPES.has(target.agent)))
+              return yield* Effect.fail(new RecoverableError("Only main and ordinary subagents can receive messages."))
+          }
+        }
+
+        if (op.action === "send") {
           const inboxSvc = inboxServiceRef.current
           if (!inboxSvc) {
             return yield* Effect.fail(
@@ -796,7 +809,7 @@ export const ActorTool = Tool.define(
         // deciding to delegate — handleSubtask (where ctx.agent is the CHILD being
         // spawned, not the caller) and explicit user @agent mentions — so those
         // legitimately pass through.
-        if (!ctx.extra?.bypassAgentCheck) {
+        if (!ctx.extra?.runtimeSubtask) {
           // Tool.Context carries the configured display name, not the config key.
           // Require a unique match so renamed agents work without letting duplicate
           // names weaken the final no-nested-delegation check.
@@ -816,6 +829,12 @@ export const ActorTool = Tool.define(
               ),
             )
           }
+        }
+        const referenced = ctx.mentionedAgents?.includes(op.subagent_type) ?? false
+        if (cfg.experimental?.enable_actor_tool === false && !referenced && !ctx.extra?.runtimeSubtask) {
+          return yield* Effect.fail(new RecoverableError("Only explicitly mentioned agents may be launched this turn."))
+        }
+        if (!referenced && !ctx.extra?.runtimeSubtask) {
           yield* ctx.ask({
             permission: "actor",
             patterns: [op.subagent_type],
@@ -930,7 +949,7 @@ export const ActorTool = Tool.define(
         // bad value degrades instead of hard-failing the call). A malformed shape
         // or an ID that names no task in this session ⇒ run ad-hoc (task_id
         // dropped) and tell the model why, so a fabricated ID becomes harmless
-        // instead of triggering phantom postStop progress nagging.
+        // instead of recording progress for a nonexistent task.
         let effectiveTaskId = op.task_id
         let taskNotice = ""
         if (op.task_id) {

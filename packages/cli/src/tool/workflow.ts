@@ -216,8 +216,7 @@ export const WorkflowTool = Tool.define<typeof parameters, Metadata, Config.Serv
       if (input.operation === "run") {
         const cfg = yield* config.get()
         // The schema keeps both `name` and `script` optional; enforce the xor
-        // here. Both-provided is a caller mistake (the schema docstring says
-        // "EITHER name OR script, not both") — fail loudly rather than silently
+        // here. Both-provided is a caller mistake — fail loudly rather than silently
         // picking one. Effect.orDie surfaces it to the model.
         if (input.name && input.script) {
           return yield* Effect.fail(

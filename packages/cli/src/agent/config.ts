@@ -20,6 +20,12 @@ export function hasActorTool(agent: Pick<Info, "name" | "mode" | "toolAllowlist"
   return agent.mode !== "subagent" || SYSTEM_SPAWNED_AGENT_TYPES.has(agent.name)
 }
 
+/** Forked system actors retain the parent's schema for prefix-cache parity.
+ * Their actual tools are restricted by the runtime whitelist. */
+export function sendOnlyActor(agent: Pick<Info, "name" | "mode">) {
+  return agent.mode === "subagent" && !SYSTEM_SPAWNED_AGENT_TYPES.has(agent.name)
+}
+
 export type InvalidOutputPolicy = "primary" | "actor" | "checkpoint"
 
 /** System agents must opt into an invalid-output contract instead of inheriting

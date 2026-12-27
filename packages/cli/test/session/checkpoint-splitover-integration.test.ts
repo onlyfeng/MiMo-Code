@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { afterEach, describe, expect, test } from "bun:test"
 import { Deferred, Effect, Stream } from "effect"
 import * as fs from "fs/promises"
@@ -546,3 +547,5 @@ describe("parentSessionID end-to-end (Axis A wiring)", () => {
     }
   })
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })
