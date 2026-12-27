@@ -179,10 +179,8 @@ describe("tool.read external_directory permission", () => {
 
         const { items, next } = asks()
         const target = path.join(dir, "test.txt")
-        const alt = target
-          .replace(/^[A-Za-z]:/, "")
-          .replaceAll("\\", "/")
-          .toLowerCase()
+        const sameDrive = path.parse(process.cwd()).root.toLowerCase() === path.parse(target).root.toLowerCase()
+        const alt = (sameDrive ? target.replace(/^[A-Za-z]:/, "") : target).replaceAll("\\", "/").toLowerCase()
 
         yield* exec(dir, { file_path: alt }, next)
         const read = items.find((item) => item.permission === "read")

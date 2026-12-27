@@ -1657,20 +1657,16 @@ describe("tool.bash abort", () => {
       directory: projectRoot,
       fn: async () => {
         const bash = await initBash()
-        const result = await Effect.runPromise(
-          bash.execute(
-            {
-              command: `echo started && sleep 60`,
-              description: "Timeout test",
-              timeout: 500,
-            },
-            ctx,
-          ),
-        )
-        expect(result.output).toContain("started")
-        expect(result.output).toContain("bash tool terminated command after exceeding timeout")
-        expect(result.output).toContain("retry with a larger timeout value in milliseconds")
-        expect(result.output).not.toContain("ran over ssh")
+        const failed = await Effect.runPromise(
+          bash.execute({ command: "echo started && sleep 60", description: "Timeout test", timeout: 500 }, ctx),
+        ).catch((error: unknown) => error)
+        expect(failed).toBeInstanceOf(ToolResultError)
+        if (!(failed instanceof ToolResultError)) throw new Error("Expected a Bash timeout")
+        expect(failed.message).toContain("started")
+        expect(failed.message).toContain("bash tool terminated command after exceeding timeout")
+        expect(failed.message).toContain("retry with a larger timeout value in milliseconds")
+        expect(failed.message).not.toContain("ran over ssh")
+        expect(failed.toolResultMetadata).toMatchObject({ exit: 124, timedOut: true, timeoutMs: 500 })
       },
     })
   }, 15_000)
@@ -1693,13 +1689,15 @@ describe("tool.bash abort", () => {
       directory: tmp.path,
       fn: async () => {
         const bash = await initBash()
-        const result = await Effect.runPromise(
+        const failed = await Effect.runPromise(
           bash.execute({ command, description: "Remote timeout test", timeout: 500 }, ctx),
-        )
-        expect(result.output).toContain("connected")
-        expect(result.output).toContain("bash tool terminated command after exceeding timeout 500 ms")
-        expect(result.output).toContain("ran over ssh")
-        expect(result.output).not.toContain("retry with a larger timeout")
+        ).catch((error: unknown) => error)
+        expect(failed).toBeInstanceOf(ToolResultError)
+        if (!(failed instanceof ToolResultError)) throw new Error("Expected a Bash timeout")
+        expect(failed.message).toContain("connected")
+        expect(failed.message).toContain("bash tool terminated command after exceeding timeout 500 ms")
+        expect(failed.message).toContain("ran over ssh")
+        expect(failed.message).not.toContain("retry with a larger timeout")
       },
     })
   }, 15_000)
