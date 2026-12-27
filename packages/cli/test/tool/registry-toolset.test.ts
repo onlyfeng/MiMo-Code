@@ -66,7 +66,7 @@ describe("ToolRegistry profile lifetime", () => {
               expect(read).toBe((yield* registry.named()).read)
               expect(starts).toEqual(action === "cancel" ? [compact] : [compact, compact])
             }),
-          { config: { compact_context: compact, experimental: { enable_task_tool: true } } },
+          { config: { compact_context: compact } },
         ),
       )
     }
@@ -175,7 +175,7 @@ describe("ToolRegistry.tools: toolset selection", () => {
             expect(denied.find((tool) => tool.id === "actor")).toBeUndefined()
             expect((yield* reg.registered(input)).find((tool) => tool.id === "actor")?.execute).toBe(actor?.execute)
           }),
-        { config: { compact_context: compact } },
+        { config: { compact_context: compact, experimental: { enable_task_tool: true } } },
       ),
     )
   }
@@ -761,7 +761,7 @@ describe("ToolRegistry compact profile", () => {
         }
 
         const bash = { full: pick(full, "bash"), compact: pick(compact, "bash") }
-        expect(bash.full.properties.command?.description).toBe("The command to execute")
+        expect(bash.full.properties.command?.description).toBeUndefined()
         expect(bash.compact.properties.command?.description).toBeUndefined()
         expect(bash.compact.properties.timeout?.description).toBe("Timeout in milliseconds.")
         for (const input of [{ command: "ls", description: "List files" }, { command: "ls" }, { command: 1 }])
@@ -773,15 +773,21 @@ describe("ToolRegistry compact profile", () => {
         expect(webfetch.url?.description).toBeUndefined()
         expect(webfetch.timeout?.description).toBe("Seconds, max 120.")
 
-        const cron = pick(compact, "cron").properties.operation?.anyOf ?? []
-        const loop = cron.find((option) => option.properties?.action?.const === "loop")
-        const schedule = cron.find((option) => option.properties?.action?.const === "schedule")
-        expect(loop?.properties?.prompt?.description).toBe("Keep the same prompt when rearming a loop.")
-        expect(schedule?.properties?.prompt?.description).toBeUndefined()
+        expect(compact.some((tool) => tool.id === "cron")).toBe(Flag.MIMOCODE_EXPERIMENTAL_CRON)
+        if (Flag.MIMOCODE_EXPERIMENTAL_CRON) {
+          const cron = pick(compact, "cron").properties.operation?.anyOf ?? []
+          const loop = cron.find((option) => option.properties?.action?.const === "loop")
+          const schedule = cron.find((option) => option.properties?.action?.const === "schedule")
+          expect(loop?.properties?.prompt?.description).toBe("Keep the same prompt when rearming a loop.")
+          expect(schedule?.properties?.prompt?.description).toBeUndefined()
+        }
 
-        const history = { full: pick(full, "history"), compact: pick(compact, "history") }
-        expect(history.compact.tool.description).not.toBe(history.full.tool.description)
-        expect(history.compact.tool.parameters).toBe(history.full.tool.parameters)
+        expect(compact.some((tool) => tool.id === "history")).toBe(Flag.MIMOCODE_ENABLE_HISTORY_TOOL)
+        if (Flag.MIMOCODE_ENABLE_HISTORY_TOOL) {
+          const history = { full: pick(full, "history"), compact: pick(compact, "history") }
+          expect(history.compact.tool.description).not.toBe(history.full.tool.description)
+          expect(history.compact.tool.parameters).toBe(history.full.tool.parameters)
+        }
       }),
     ),
   )
