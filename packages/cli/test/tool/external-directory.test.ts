@@ -227,10 +227,9 @@ describe("tool.assertExternalDirectory", () => {
       await using tmp = await tmpdir({ git: true })
 
       const target = path.join(outerTmp.path, "outside.txt")
-      const alt = target
-        .replace(/^[A-Za-z]:/, "")
-        .replaceAll("\\", "/")
-        .toLowerCase()
+      // A drive-relative root can only refer to the process drive.
+      const sameDrive = path.parse(process.cwd()).root.toLowerCase() === path.parse(target).root.toLowerCase()
+      const alt = (sameDrive ? target.replace(/^[A-Za-z]:/, "") : target).replaceAll("\\", "/").toLowerCase()
 
       await Instance.provide({
         directory: tmp.path,
