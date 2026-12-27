@@ -28,23 +28,12 @@ export function fallbackTimeout(ms: number | undefined) {
 }
 
 const Parameters = z.object({
-  query: z.string().describe("Websearch query"),
-  numResults: z.number().optional().describe("Number of search results to return (default: 8)"),
-  timeout: z.number().describe("Optional timeout in seconds (max 120)").optional(),
-  livecrawl: z
-    .enum(["fallback", "preferred"])
-    .optional()
-    .describe(
-      "Live crawl mode - 'fallback': use live crawling as backup if cached content unavailable, 'preferred': prioritize live crawling (default: 'fallback')",
-    ),
-  type: z
-    .enum(["auto", "fast", "deep"])
-    .optional()
-    .describe("Search type - 'auto': balanced search (default), 'fast': quick results, 'deep': comprehensive search"),
-  contextMaxCharacters: z
-    .number()
-    .optional()
-    .describe("Maximum characters for context string optimized for LLMs (default: 10000)"),
+  query: z.string(),
+  numResults: z.number().optional(),
+  timeout: z.number().optional(),
+  livecrawl: z.enum(["fallback", "preferred"]).optional(),
+  type: z.enum(["auto", "fast", "deep"]).optional(),
+  contextMaxCharacters: z.number().optional(),
 })
 
 export const WebSearchTool = Tool.define(

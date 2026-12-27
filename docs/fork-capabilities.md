@@ -3164,9 +3164,9 @@ own source list remains the complete watch surface.
 ## FC-048 — a step's summary costs the same on a long session as on a new one
 
 - Status: active
-- Canonical owner: fork `main` — `anchor`, `summarizeSession`, `summarizeTurn`
-  and the per-session queue in `summarize`
-  (`packages/cli/src/session/summary.ts`); `PATCH_FILE_BYTES`,
+- Canonical owner: fork `main` — `MessageV2.snapshotSummaryData`, `summarizeOnce`
+  and the per-session coalescer in `summarize`
+  (`packages/cli/src/session/{message-v2,summary}.ts`); `PATCH_FILE_BYTES`,
   `PATCH_TOTAL_BYTES` and the blob-size pass in `diffFull`
   (`packages/cli/src/snapshot/index.ts`)
 - Observable contract:
@@ -3175,9 +3175,10 @@ own source list remains the complete watch surface.
     step-finish carrying a snapshot in the main slice, and a turn's diff from the
     first to the last of the assistants answering that user message. These are
     the snapshots the hydrated slice yields, without hydrating it.
-  - One summary runs per session at a time. A request that arrives while one
-    runs is queued; the running summary makes one more pass for every queued
-    message and then frees the slot. The call that only queued returns at once.
+  - One summary runs per session at a time. Concurrent refreshes coalesce to
+    the latest queued message for the trailing pass. Waiters share the result
+    of that pass. Each completed pass updates only the target's summary metadata,
+    preserving other message fields that changed during diffing.
   - A step stores and broadcasts per-file counts with empty patches. The
     session and turn share one computation when their anchors match. Only
     `patches=true` requests text through the session diff route. Session reads

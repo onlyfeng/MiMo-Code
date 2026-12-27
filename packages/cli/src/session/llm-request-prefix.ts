@@ -1,12 +1,12 @@
 import { Effect } from "effect"
-import { asSchema, tool, jsonSchema, type Tool as AITool } from "ai"
+import { asSchema, tool, type Tool as AITool } from "ai"
 import z from "zod"
 import { MessageV2 } from "./message-v2"
 import type { MessageID, SessionID } from "./schema"
 import type { Agent } from "../agent/agent"
 import type { Provider } from "../provider"
 import { LLM } from "./llm"
-import { ToolRegistry } from "../tool"
+import { Tool, ToolRegistry } from "../tool"
 import { ProviderTransform } from "../provider"
 import type { Permission } from "../permission"
 import type { JSONObject } from "@ai-sdk/provider"
@@ -21,6 +21,7 @@ import {
   type McpToolSearchEntry,
   type McpToolSearchMode,
 } from "../tool/mcp-tool-search"
+import { ToolCompat } from "../util"
 import type { PromptConfig } from "./session"
 import { usesCodexMode } from "../tool/gpt"
 import { GPT_TOP_LEVEL_TOOLS } from "../tool/tool-script-ref"
@@ -55,6 +56,7 @@ import { GPT_TOP_LEVEL_TOOLS } from "../tool/tool-script-ref"
 export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(function* (input: {
   sessionID: SessionID
   agent: Agent.Info
+  runtimePermission?: Agent.Info["permission"]
   model: Provider.Model
   languageProvider?: string
   msgs: MessageV2.WithParts[]
@@ -114,6 +116,7 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
   const toolDefs = yield* toolRegistry.registered({
     modelID: input.model.id,
     providerID: input.model.providerID,
+    mentionedAgents: Tool.mentionedAgents(input.msgs),
     agent: input.agent,
     permission: input.permission,
     compactContext: input.compactContext,
@@ -126,7 +129,7 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
     const schema = ProviderTransform.schema(input.model, z.toJSONSchema(item.parameters))
     rawTools[item.id] = tool({
       description: item.description,
-      inputSchema: jsonSchema(schema),
+      inputSchema: ToolCompat.toolJsonSchema(schema),
     })
     if (item.nativeParameters)
       Object.assign(rawTools[item.id], { nativeInputSchema: z.toJSONSchema(item.nativeParameters) })
@@ -141,7 +144,7 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
     const transformed = ProviderTransform.schema(input.model, schema)
     rawTools[id] = tool({
       description: item.description,
-      inputSchema: jsonSchema(transformed),
+      inputSchema: ToolCompat.toolJsonSchema(transformed),
     })
     mcpSearchEntries.push({
       name: id,
@@ -168,7 +171,7 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
   if (searchActive && !compact) {
     rawTools[MCP_TOOL_USE_ID] = tool({
       description: MCP_TOOL_USE_DESCRIPTION,
-      inputSchema: jsonSchema(ProviderTransform.schema(input.model, z.toJSONSchema(McpToolUseParameters))),
+      inputSchema: ToolCompat.toolJsonSchema(ProviderTransform.schema(input.model, z.toJSONSchema(McpToolUseParameters))),
     })
     localToolNames.add(MCP_TOOL_USE_ID)
   }

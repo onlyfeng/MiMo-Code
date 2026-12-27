@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { afterEach, describe, expect, test } from "bun:test"
 import ACTOR_DESCRIPTION from "../../src/tool/actor.txt"
 import ACTOR_CHECKPOINT from "../../src/tool/actor.checkpoint.txt"
@@ -55,3 +56,5 @@ describe("tool schema checkpoint copy is composed, not always-on", () => {
     expect(withCheckpointClause(base, extra)).toContain("checkpoint summary")
   })
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

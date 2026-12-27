@@ -2,6 +2,7 @@ import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { Cause, Effect, Layer } from "effect"
 import { afterEach, describe, expect } from "bun:test"
 import path from "path"
+import z from "zod"
 import { pathToFileURL } from "url"
 import type { Permission } from "../../src/permission"
 import type { Tool } from "../../src/tool"
@@ -50,6 +51,27 @@ function messages(tools: Record<string, boolean>): MessageV2.WithParts[] {
 }
 
 describe("tool.skill", () => {
+  it.live("requires skill and accepts optional string args", () =>
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const registry = yield* ToolRegistry.Service
+        const tool = (yield* registry.all()).find((item) => item.id === "skill")
+        if (!tool) throw new Error("Skill tool not found")
+        expect(tool.description).toContain("follow its instructions")
+        expect(tool.description).not.toContain("run in a subagent")
+        const schema = z.toJSONSchema(tool.parameters)
+        expect(schema.required).toEqual(["skill"])
+        expect(schema.properties).toEqual({
+          skill: { type: "string" },
+          args: { type: "string" },
+        })
+        expect(tool.parameters.safeParse({ skill: "tool-skill" }).success).toBe(true)
+        expect(tool.parameters.safeParse({ name: "tool-skill" }).success).toBe(false)
+        expect(tool.parameters.safeParse({ skill: "tool-skill", args: 1 }).success).toBe(false)
+      }),
+    ),
+  )
+
   it.live("execute returns skill content block with files", () =>
     provideTmpdirInstance(
       (dir) =>
@@ -89,8 +111,8 @@ Use this skill.
             modelID: "gpt-5" as any,
             harness: "codex",
             agent,
-          })).find((tool) => tool.id === SkillTool.id)
-          if (!tool) throw new Error("Skill tool not found")
+          })).find((tool) => tool.id === "exec")
+          if (!tool) throw new Error("Exec tool not found")
 
           const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
           const ctx: Tool.Context = {
@@ -101,18 +123,29 @@ Use this skill.
               }),
           }
 
-          const result = yield* tool.execute({ name: "tool-skill" }, ctx)
-          const file = path.resolve(skill, "scripts", "demo.txt")
-
+          const result = yield* tool.execute(
+            {
+              code: `const result = await tools.skill({ skill: "tool-skill", args: "review example" })
+return {
+  dir: result.metadata.dir,
+  hasArgs: result.output.includes("Arguments: review example"),
+  hasContent: result.output.includes('<skill_content name="tool-skill">'),
+  hasBase: result.output.includes(${JSON.stringify(`Base directory for this skill: ${pathToFileURL(skill).href}`)}),
+  hasFile: result.output.includes(${JSON.stringify(`<file>${path.resolve(skill, "scripts", "demo.txt")}</file>`)}),
+}`,
+            },
+            { ...ctx, extra: { model: { providerID: "opencode", id: "gpt-5" } } },
+          )
           expect(requests.length).toBe(1)
           expect(requests[0].permission).toBe("skill")
           expect(requests[0].patterns).toContain("tool-skill")
           expect(requests[0].always).toContain("tool-skill")
-          expect(result.metadata.dir).toBe(skill)
-          expect(result.output).toContain(`<skill_content name="tool-skill">`)
-          expect(result.output).not.toContain("Skill for tool tests.")
-          expect(result.output).toContain(`Base directory for this skill: ${pathToFileURL(skill).href}`)
-          expect(result.output).toContain(`<file>${file}</file>`)
+          expect(result.metadata.status).toBe("completed")
+          expect(result.output).toContain(`"dir": ${JSON.stringify(skill)}`)
+          expect(result.output).toContain('"hasContent": true')
+          expect(result.output).toContain('"hasArgs": true')
+          expect(result.output).toContain('"hasBase": true')
+          expect(result.output).toContain('"hasFile": true')
         }),
       { git: true },
     ),
@@ -129,12 +162,22 @@ Use this skill.
             modelID: "gpt-5" as any,
             harness: "codex",
             agent,
-          })).find((tool) => tool.id === SkillTool.id)
-          if (!tool) throw new Error("Skill tool not found")
+          })).find((tool) => tool.id === "exec")
+          if (!tool) throw new Error("Exec tool not found")
           const ctx: Tool.Context = { ...baseCtx, ask: () => Effect.void }
-          const exit = yield* Effect.exit(tool.execute({ name: "fact-check" }, ctx))
-          expect(exit._tag).toBe("Failure")
-          const msg = exit._tag === "Failure" ? Cause.pretty(exit.cause) : ""
+          const result = yield* tool.execute(
+            {
+              code: `try {
+  await tools.skill({ skill: "fact-check" })
+  return "unexpected success"
+} catch (error) {
+  return error.message
+}`,
+            },
+            { ...ctx, extra: { model: { providerID: "opencode", id: "gpt-5" } } },
+          )
+          expect(result.metadata.status).toBe("completed")
+          const msg = result.output
           expect(msg).toContain("built-in WORKFLOW")
           expect(msg).toContain("workflow tool")
           expect(msg).toContain('name: "fact-check"')
@@ -184,12 +227,12 @@ description: Secret skill that must not be enumerated.
             ask: () => Effect.void,
           }
 
-          const denied = yield* Effect.exit(tool.execute({ name: "restricted-tool-skill" }, ctx))
+          const denied = yield* Effect.exit(tool.execute({ skill: "restricted-tool-skill" }, ctx))
           expect(denied._tag).toBe("Failure")
           const deniedMessage = denied._tag === "Failure" ? Cause.pretty(denied.cause) : ""
           expect(deniedMessage).not.toContain("Secret skill")
 
-          const missing = yield* Effect.exit(tool.execute({ name: "does-not-exist" }, ctx))
+          const missing = yield* Effect.exit(tool.execute({ skill: "does-not-exist" }, ctx))
           const missingMessage = missing._tag === "Failure" ? Cause.pretty(missing.cause) : ""
           expect(missingMessage).not.toContain("restricted-tool-skill")
         }),
@@ -223,10 +266,10 @@ description: Exact skill for direct load boundary tests.
           }
 
           const messageDisabled = yield* Effect.exit(
-            tool.execute({ name: "direct-load" }, { ...base, agent: "build", messages: messages({ skill: false }) }),
+            tool.execute({ skill: "direct-load" }, { ...base, agent: "build", messages: messages({ skill: false }) }),
           )
           const allowlistHidden = yield* Effect.exit(
-            tool.execute({ name: "direct-load" }, { ...base, agent: "title", messages: [] }),
+            tool.execute({ skill: "direct-load" }, { ...base, agent: "title", messages: [] }),
           )
 
           expect([messageDisabled, allowlistHidden].map((exit) => exit._tag)).toEqual(["Failure", "Failure"])
@@ -274,8 +317,8 @@ description: Anyone may start this one.
             modelID: "gpt-5" as any,
             harness: "codex",
             agent,
-          })).find((tool) => tool.id === SkillTool.id)
-          if (!tool) throw new Error("Skill tool not found")
+          })).find((tool) => tool.id === "exec")
+          if (!tool) throw new Error("Exec tool not found")
 
           const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
           const ctx: Tool.Context = {
@@ -286,9 +329,19 @@ description: Anyone may start this one.
               }),
           }
 
-          const exit = yield* Effect.exit(tool.execute({ name: "gated-skill" }, ctx))
-          expect(exit._tag).toBe("Failure")
-          const msg = exit._tag === "Failure" ? Cause.pretty(exit.cause) : ""
+          const result = yield* tool.execute(
+            {
+              code: `try {
+  await tools.skill({ skill: "gated-skill" })
+  return "unexpected success"
+} catch (error) {
+  return error.message
+}`,
+            },
+            { ...ctx, extra: { model: { providerID: "opencode", id: "gpt-5" } } },
+          )
+          expect(result.metadata.status).toBe("completed")
+          const msg = result.output
           expect(msg).toContain("disable-model-invocation")
           expect(msg).toContain("/gated-skill")
           expect(msg).not.toContain("GATED_BODY_MARKER")
@@ -300,9 +353,19 @@ description: Anyone may start this one.
           // model-gated catalog. A mistyped name must not leak the gated skill.
           expect(tool.description).not.toContain("gated-skill")
           expect(tool.description).not.toContain("open-skill")
-          expect(tool.description).toContain("skill catalog reminders")
-          const miss = yield* Effect.exit(tool.execute({ name: "gated-skil" }, ctx))
-          const missMsg = miss._tag === "Failure" ? Cause.pretty(miss.cause) : ""
+          expect(tool.description).toContain("skill(input: { skill: string; args?: string })")
+          const miss = yield* tool.execute(
+            {
+              code: `try {
+  await tools.skill({ skill: "gated-skil" })
+  return "unexpected success"
+} catch (error) {
+  return error.message
+}`,
+            },
+            { ...ctx, extra: { model: { providerID: "opencode", id: "gpt-5" } } },
+          )
+          const missMsg = miss.output
           expect(missMsg).toContain("not found")
           expect(missMsg).toContain("open-skill")
           expect(missMsg).not.toContain("gated-skill")

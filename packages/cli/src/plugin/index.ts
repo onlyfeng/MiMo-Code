@@ -199,8 +199,6 @@ const INTERNAL_PLUGINS: PluginInstance[] = [
   PoeAuthPlugin as unknown as PluginInstance,
   CloudflareWorkersAuthPlugin,
   CloudflareAIGatewayAuthPlugin,
-  CheckpointSplitoverPlugin,
-  SubagentProgressCheckerPlugin,
 ]
 
 function isServerPlugin(value: unknown): value is PluginInstance {
@@ -316,7 +314,10 @@ export const layer = Layer.effect(
           $: typeof Bun === "undefined" ? undefined : Bun.$,
         }
 
-        for (const plugin of INTERNAL_PLUGINS) {
+        const internal = Flag.MIMOCODE_ENABLE_MEMORY
+          ? [...INTERNAL_PLUGINS, CheckpointSplitoverPlugin, SubagentProgressCheckerPlugin]
+          : INTERNAL_PLUGINS
+        for (const plugin of internal) {
           if (typeof plugin !== "function") {
             log.warn("skipping invalid internal plugin")
             continue

@@ -1,9 +1,10 @@
-import { expect } from "bun:test"
+import { afterAll, beforeAll, expect } from "bun:test"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { Effect, Fiber, Layer, Schedule } from "effect"
 import z from "zod"
 import { Bus } from "../../src/bus"
+import { Flag } from "../../src/flag/flag"
 import { AppLayer } from "../../src/effect/app-runtime"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { InboxTable } from "../../src/inbox/inbox.sql"
@@ -27,6 +28,9 @@ import { testEffect } from "../lib/effect"
 import { raw, TestLLMServer } from "../lib/llm-server"
 
 const it = testEffect(Layer.mergeAll(AppLayer, CrossSpawnSpawner.defaultLayer, TestLLMServer.layer))
+const globGrep = Flag.MIMOCODE_ENABLE_GLOB_GREP
+beforeAll(() => { Flag.MIMOCODE_ENABLE_GLOB_GREP = true })
+afterAll(() => { Flag.MIMOCODE_ENABLE_GLOB_GREP = globGrep })
 const ref = { providerID: ProviderID.make("test"), modelID: ModelID.make("alias") }
 const apiID = "gpt-6.3-astra"
 const journal = (sessionID: SessionID) => storage(() =>

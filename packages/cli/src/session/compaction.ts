@@ -28,6 +28,8 @@ import { observedToolParts } from "./observed-tool-parts"
 import { mediaToolKind } from "@/tool/media-kind"
 import { Database, and, eq, inArray } from "@/storage"
 import { InboxTable } from "@/inbox/inbox.sql"
+import { isBoundaryUser } from "./tail-digest"
+import { AttachmentBlob } from "./attachment-blob"
 
 const log = Log.create({ service: "session.compaction" })
 
@@ -103,10 +105,11 @@ function xmlText(value: string) {
 function readLabel(part: MessageV2.ToolPart) {
   if (part.state.status !== "completed") return "read"
   const offset = number(part.state.input.offset) ?? 1
-  const range = part.state.output.match(/Showing lines (\d+)-(\d+)/)
-  const contentEnd = Array.from(part.state.output.matchAll(/(?:^|\n)(\d+):/g)).at(-1)?.[1]
+  const output = AttachmentBlob.resolveDisplayOutput(part.state.output, part.state.metadata)
+  const range = output.match(/Showing lines (\d+)-(\d+)/)
+  const contentEnd = Array.from(output.matchAll(/(?:^|\n)(\d+):/g)).at(-1)?.[1]
   const end = range?.[2] ?? contentEnd
-  if (offset === 1 && part.state.metadata.truncated !== true && (part.state.output.includes("(End of file") || !end))
+  if (offset === 1 && part.state.metadata.truncated !== true && (output.includes("(End of file") || !end))
     return "read: full"
   return end ? `read: lines ${offset}-${end}` : `read: from line ${offset}`
 }
@@ -194,7 +197,8 @@ export function shrinkLargeToolResults(messages: MessageV2.WithParts[]) {
       info: message.info,
       parts: message.parts.map((part) => {
         if (part.type !== "tool" || part.state.status !== "completed") return part
-        const tokens = Token.estimate(part.state.output)
+        const blobBytes = AttachmentBlob.blobByteSize(part.state.output)
+        const tokens = blobBytes !== undefined ? Math.round(blobBytes / 4) : Token.estimate(part.state.output)
         if (tokens <= COMPACTION_TOOL_RESULT_LIMIT) return part
         return {
           ...part,
@@ -284,7 +288,7 @@ function buildOverflowSummaryFallback(input: { sessionID: SessionID; messageID: 
 export function buildSummaryMessage(summary: string, trigger: CompactionTrigger, hasTail: boolean) {
   return [
     `<conversation-summary trigger="${trigger}">`,
-    "Earlier messages (including prior user prompts and inline attachments) have been compacted into the summary below. If you need exact earlier details or attachments, inspect session history with the `history` tool or read files by path.",
+    "Earlier messages (including prior user prompts and inline attachments) have been compacted into the summary below. If you need exact earlier details or attachments, read files by path or use the `history` tool if available.",
     hasTail
       ? "Complete API rounds that arrived while compaction was running follow this summary."
       : "No additional API rounds arrived while compaction was running.",
@@ -972,7 +976,7 @@ export const layer: Layer.Layer<
           }
           const text =
             (input.overflow
-              ? "The previous request exceeded the provider's context limit and the conversation was compacted. If you need to inspect user-provided files or media mentioned in the summary, read them by path or via the `history` tool; if an attachment is still too large to process, explain that to the user.\n\n"
+              ? "The previous request exceeded the provider's context limit and the conversation was compacted. If you need to inspect user-provided files or media mentioned in the summary, read them by path or use the `history` tool if available; if an attachment is still too large to process, explain that to the user.\n\n"
               : "") +
             "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed."
           const created = yield* session.commitUserMessageIfLatest({

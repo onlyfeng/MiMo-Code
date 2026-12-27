@@ -117,7 +117,7 @@ MiMo 的默认 OpenAI OAuth 路线使用 Codex Responses。OpenCode [按订阅�
 
 本地测试中，`@ai-sdk/openai` 3.0.113 的 Responses 适配器能把文本、JPEG、PNG、GIF、WebP 和 PDF 转为请求内容。虽然 Codex 目录列出了音频，适配器在发送前就会拒绝音频文件。该测试只验证请求转换，账号权限和服务端接受的格式仍取决于实际线路。
 
-工具返回的图片等附件保存在数据目录下的 `attachments` 中，相同内容只保存一份。直接上传的用户图片仍随消息保存。
+工具附件、直接上传的用户媒体和大型工具输出保存在数据目录的 `attachments` 中，相同内容只存一份。请求和导出按需读取原始内容。托管模式识别内容相同的内联结果与存储引用。编辑内容会使对应的原始回放失效。
 
 - 备份时请同时保留数据库和附件目录。即使 `MIMOCODE_DB` 指向其他位置，附件也保存在数据目录中。若要保留升级前的副本，请先备份再启动新版。`mimo debug paths` 也会打开数据库。
 - 迁移单个会话时，请在附件仍可读取的设备上用新版 `mimo export` 导出。旧版可能只保留本机引用。新版导出文件会包含可用的原始附件，分享前请检查内容。
@@ -211,10 +211,10 @@ compaction. Commit the winning MaxMode draw before executing tools. A deadline
 error preserves partial content and completed tool results without automatic
 renewal.
 
-Compare tool attachment contents across hydration and writeback. Restoring
-the same bytes for a plugin preserves hosted output. A changed attachment
-invalidates replay of the original call and retains the deadline. Check both
-paths in `test/session/attachment-blob.test.ts` and `test/session/astra-hosted.test.ts`.
+Compare tool attachment bytes and large tool output across hydration and writeback.
+Equivalent content preserves hosted replay. An edit invalidates replay of the
+original call and retains the deadline. Check transform and writeback in
+`test/session/attachment-blob.test.ts` and `test/session/astra-hosted.test.ts`.
 
 Desktop imports keep both recovery tables local to the device. When the
 user replaces a session, `src/migration/merge.ts` clears its old clock and

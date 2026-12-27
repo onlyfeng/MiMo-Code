@@ -121,9 +121,9 @@ export const layer = Layer.effect(
             [
               `<vision-capability>`,
               `The current model cannot interpret images.`,
-              `For visual analysis, switch to a model that supports image input or delegate to a vision-capable subagent. Pass the image file path so the subagent can \`read_image\` it.`,
+              `For visual analysis, switch to a model that supports image input or delegate to a vision-capable subagent if available. Pass the image file path so the subagent can \`read_image\` it.`,
               visionModels.length
-                ? `Configured vision candidates: ${visionModels.join(", ")}. See \`actor models --vision\` for the full list.`
+                ? `Configured vision candidates: ${visionModels.join(", ")}. If the actor tool is available, see \`actor models --vision\` for the full list.`
                 : `Configure a vision-capable model if needed.`,
               `Use OCR if you only need the text, or \`hexdump -C <path>\` to inspect the raw bytes.`,
             ].join("\n"),
@@ -144,7 +144,7 @@ export const layer = Layer.effect(
       ) {
         const permission = input?.permission ?? agent.permission
         const access = { permission, toolAllowlist: agent.toolAllowlist, tools: input?.tools }
-        if (!canLoadSkills(access) && !canSearchSkills(access)) return []
+        if (!canLoadSkills(access) && !(Flag.MIMOCODE_ENABLE_SKILL_SEARCH && canSearchSkills(access))) return []
         return yield* skill.modelInvocable({ ...agent, permission })
       }),
 

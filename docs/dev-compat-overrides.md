@@ -10,10 +10,10 @@ registry/history commit does not advance either behavior reference below.
 
 ## Current review record
 
-- Last reviewed on 2026-12-25. Audited `773f08bb8655411e9523db9e99102bf11f2c24cb..44ba96d6c4eb6d15a79889995be752dda9499f2a`, upstream pull requests #2934 and #2937.
-- Scope covers C01-C05 (N=5). [Synchronization record](upstream-sync-2026-12-25-44ba96d6.md).
-- Starting main was `40ef5e74d22981d4b9d493b791b58def4f694c3f`. Starting compat was `fbb4f4475ed2658ad58c978b87f73981ebb36c5a`. The tested source snapshots are `1cd54642a80a0ea0c99362564ad120159394255e` on main and `9dcf68d292f815939a6c4a88345732402fd24e75` on compat.
-- Compat inherits native OAuth, the CLI and SDK changes and the empty v8 migration. The RFC1918 MCP admission test remains local (DC-NET-002). SDK regeneration preserved compat extensions (DC-MODEL-001 and DC-CONTEXT-001). Session ownership is unchanged (DC-SESSION-001).
+- Last reviewed on 2026-12-27. Audited `44ba96d6c4eb6d15a79889995be752dda9499f2a..ab58b8649af506895906ec22740ef079f9f0d5bd`, upstream pull requests #2939, #2940, #2941, #2942 and #2938.
+- Scope covers C01–C20. See the [synchronization record](upstream-sync-2026-12-27-ab58b864.md) for per-capability disposition, validation and hosted CI status.
+- Starting main was `f9633ab3cbc5a563c4ca93a815db1ca93c50621c`. Starting compat was `ab5f1d6296be5c3d8a11f21cb21385c90334da41`. The published source and test snapshots are `ae3ba5af39db77f006d158c8cc5bdf72c6db97ac` on main and `a95a2f00503f5cbb3ae40d340fb97ff306d39622` on compat.
+- The compact profile applies the same opt-ins and preserves Actor help and variant handling. Blob replay retains its size cap. Native WebSearch keeps its request route. Direct WebFetch uses the inherited bounded reader with private-target and hosted route policy. The owner tests exercised live peer admission and wake delivery. SDK regeneration matched the published compat SDK.
 
 Earlier review records and dated propagation notes (75 sections, dated 2026-09-09 to 2026-11-06) moved verbatim to [the compat history](dev-compat-registry-history.md#2026-11-07-registry-normalization). They record past decisions; the DC entries below and the current review record above are the live contract.
 

@@ -37,7 +37,7 @@ import { errors } from "../../error"
 import { lazy } from "@/util/lazy"
 import { Bus } from "@/bus"
 import { NamedError } from "@mimo-ai/shared/util/error"
-import { jsonRequest, runRequest } from "./trace"
+import { jsonRequest, requestAttributes, runRequest, runRequestWithAttributes } from "./trace"
 import { RateLimitMiddleware } from "../../rate-limit"
 
 const log = Log.create({ service: "server" })
@@ -1316,16 +1316,16 @@ export const SessionRoutes = lazy(() =>
         })
         if (started.type === "busy") return queue()
         const completion = started.completion
+        const requestAttrs = requestAttributes(c)
         c.status(200)
         c.header("Content-Type", "application/json")
         return stream(c, async (stream) => {
           // Disconnect detaches the HTTP stream; admitted work stays in the runner scope.
-          const signal = c.req.raw.signal
           const heartbeat = setInterval(() => {
             void stream.write(" ")
           }, promptHeartbeatIntervalMs())
           try {
-            const msg = await runRequest("SessionRoutes.prompt", c, completion)
+            const msg = await runRequestWithAttributes("SessionRoutes.prompt", requestAttrs, completion)
             // Safety invariant: no await/yield between this write and the
             // clearInterval below (reached synchronously via finally) — else the
             // interval could fire and append a stray space AFTER the JSON,
@@ -1334,7 +1334,6 @@ export const SessionRoutes = lazy(() =>
             void stream.write(JSON.stringify(msg))
           } finally {
             clearInterval(heartbeat)
-            void signal
           }
         })
       },

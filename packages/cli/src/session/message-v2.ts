@@ -1,3 +1,5 @@
+import { Flag } from "@/flag/flag"
+import { SessionReminder } from "./reminder"
 import { fileURLToPath } from "node:url"
 import { BusEvent } from "@/bus/bus-event"
 import { SessionID, MessageID, PartID } from "./schema"
@@ -16,7 +18,7 @@ import {
 import { LSP } from "../lsp"
 import { Snapshot } from "@/snapshot"
 import { SyncEvent } from "../sync"
-import { Database, NotFoundError, and, desc, eq, inArray, lt, or, sql } from "@/storage"
+import { Database, NotFoundError, and, asc, desc, eq, inArray, lt, or, sql } from "@/storage"
 import { MessageTable, PartTable, SessionTable } from "./session.sql"
 import { ProviderError } from "@/provider"
 import { errorMessage } from "@/util/error"
@@ -1171,20 +1173,41 @@ export async function hydrateMedia(input: WithParts[], stripMedia?: boolean, age
   const selected = agentID == null ? output : output.filter((message) => message.info.agentID === agentID)
   const pending = selected.flatMap((message) =>
     message.parts.flatMap((part, index) => {
-      if (part.type === "tool" && (stripMedia || (part.state.status === "completed" && part.state.time.compacted))) return []
+      if (part.type === "tool") {
+        if (part.state.status === "completed" && part.state.time.compacted) return []
+        if (stripMedia) {
+          if (part.state.status !== "completed" || !AttachmentBlob.isBlobUrl(part.state.output)) return []
+          return [{ parts: message.parts, index, media: false }]
+        }
+        return [{ parts: message.parts, index, media: true }]
+      }
       if (part.type === "file" && stripMedia && isMedia(part.mime)) return []
-      return [{ parts: message.parts, index }]
+      return [{ parts: message.parts, index, media: true }]
     }),
   )
   let next = 0
   const worker = async () => {
     while (next < pending.length) {
-      const item = pending[next++]
-      item.parts[item.index] = await AttachmentBlob.hydrateFilesAsync(item.parts[item.index])
+      const item = pending[next++]!
+      item.parts[item.index] = await AttachmentBlob.hydrateFilesAsync(item.parts[item.index]!, undefined, {
+        media: item.media,
+        toolOutput: true,
+      })
     }
   }
   await Promise.all(Array.from({ length: Math.min(HYDRATE_CONCURRENCY, pending.length) }, worker))
   return output
+}
+
+// Format only the model observation. Keep the stored output and CLI events intact.
+function toolObservation(tool: string, text: string, metadata?: Record<string, unknown>) {
+  if (tool !== "bash" || typeof metadata?.exit !== "number") return text
+  const body = metadata.emptyOutput === true && text === "(no output)" ? "" : text
+  const timeout =
+    metadata.timedOut === true && typeof metadata.timeoutMs === "number"
+      ? `, 'reason': 'pod_timeout', 'timeout': ${metadata.timeoutMs / 1000}`
+      : ""
+  return `${body}\n\nTool metadata: {'returncode': ${metadata.exit}${timeout}}`
 }
 
 const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function* (
@@ -1329,6 +1352,7 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
           // strictly recognized generated catalogs are dropped: user quotations
           // and loaded <skill_content> bodies stay (FC-005).
           if (isLegacySkillCatalogPart(part)) continue
+          if (!Flag.MIMOCODE_ENABLE_MEMORY && SessionReminder.tag(part)?.key === "memory-paths") continue
           if (!part.ignored)
             userMessage.parts.push({
               type: "text",
@@ -1473,7 +1497,11 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
             const outputText = part.state.time.compacted
               ? "[Old tool result content cleared]"
               : capModelReplayToolText(
-                  part.state.output,
+                  toolObservation(
+                    part.tool,
+                    AttachmentBlob.isBlobUrl(part.state.output) ? AttachmentBlob.MISSING_TOOL_OUTPUT_TEXT : part.state.output,
+                    part.state.metadata,
+                  ),
                   "tool output",
                   // Bash archives its full output and appends the path after its
                   // token-budget preview. Keep that pointer inside the replay cap.
@@ -1530,6 +1558,7 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
               attachments,
               allowNative: supportsResponsesToolContent(model, options?.languageProvider),
             })
+            const errorText = toolObservation(part.tool, part.state.error, part.state.metadata)
             const output = part.state.metadata?.interrupted === true ? part.state.metadata.output : undefined
             if (finalAttachments.length > 0 || typeof output === "string") {
               assistantMessage.parts.push({
@@ -1543,7 +1572,7 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
                   finalAttachments.length > 0
                     ? {
                         text: capModelReplayToolText(
-                          `Tool failed: ${part.state.error}${typeof output === "string" ? `\n${output}` : ""}`,
+                          `Tool failed: ${errorText}${typeof output === "string" ? `\n${output}` : ""}`,
                         ),
                         attachments: finalAttachments,
                       }
@@ -1557,7 +1586,7 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
                 state: "output-error",
                 toolCallId: part.callID,
                 input: capModelReplayToolInput(part.state.input),
-                errorText: capModelReplayToolText(part.state.error, "tool error", "head+tail"),
+                errorText: capModelReplayToolText(errorText, "tool error", "head+tail"),
                 ...(part.metadata?.providerExecuted ? { providerExecuted: true } : {}),
                 ...(differentModel ? {} : { callProviderMetadata: providerMeta(part.metadata) }),
               })
@@ -1784,6 +1813,165 @@ export function retryParts(sessionID: SessionID, agentID: string, fromUserID: Me
       .all(),
   )
   return rows.map((row) => part(row.part) as RetryPart)
+}
+
+/**
+ * Snapshot bounds and target user message for `SessionSummary.summarize`, read directly
+ * from SQLite without hydrating all messages and non-step parts of the session.
+ */
+export function snapshotSummaryData(input: { sessionID: SessionID; messageID: MessageID }): {
+  hasMainMessages: boolean
+  wholeRange: { from: string; to: string } | undefined
+  target: User | undefined
+  ownRange: { from: string; to: string } | undefined
+} {
+  return Database.use((db) => {
+    const firstMain = db
+      .select({ id: MessageTable.id })
+      .from(MessageTable)
+      .where(and(eq(MessageTable.session_id, input.sessionID), eq(MessageTable.agent_id, "main")))
+      .limit(1)
+      .get()
+
+    if (!firstMain) {
+      const exists = db
+        .select({ id: SessionTable.id })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, input.sessionID))
+        .get()
+      if (!exists) throw new NotFoundError({ message: `Session not found: ${input.sessionID}` })
+      return {
+        hasMainMessages: false,
+        wholeRange: undefined,
+        target: undefined,
+        ownRange: undefined,
+      }
+    }
+
+    const snapshotExpr = sql<string | null>`json_extract(${PartTable.data}, '$.snapshot')`
+    const snapshotPartCond = (type: "step-start" | "step-finish") =>
+      and(
+        sql`json_extract(${PartTable.data}, '$.type') = ${type}`,
+        sql`typeof(${snapshotExpr}) = 'text' AND ${snapshotExpr} != ''`,
+      )
+
+    // Two-step lookup avoids a partial-sort TEMP B-TREE on part.id (which without
+    // sqlite_stat1 would scan the whole session when only one step exists).
+    const extractWholeSnapshot = (type: "step-start" | "step-finish", dir: "asc" | "desc") => {
+      const msgOrder =
+        dir === "asc"
+          ? [asc(MessageTable.time_created), asc(MessageTable.id)]
+          : [desc(MessageTable.time_created), desc(MessageTable.id)]
+      const msgRow = db
+        .select({ id: MessageTable.id })
+        .from(MessageTable)
+        .where(
+          and(
+            eq(MessageTable.session_id, input.sessionID),
+            eq(MessageTable.agent_id, "main"),
+            sql`EXISTS (SELECT 1 FROM ${PartTable} WHERE ${PartTable.message_id} = ${MessageTable.id} AND ${snapshotPartCond(type)})`,
+          ),
+        )
+        .orderBy(...msgOrder)
+        .limit(1)
+        .get()
+      if (!msgRow) return undefined
+      const partRow = db
+        .select({ snapshot: snapshotExpr })
+        .from(PartTable)
+        .where(and(eq(PartTable.message_id, msgRow.id), snapshotPartCond(type)))
+        .orderBy(dir === "asc" ? asc(PartTable.id) : desc(PartTable.id))
+        .limit(1)
+        .get()
+      return partRow?.snapshot ?? undefined
+    }
+
+    // Drive from turnIds and suppress message index-order selection via unary `+`
+    // so SQLite performs point lookups instead of scanning the session without sqlite_stat1.
+    const extractOwnSnapshot = (
+      type: "step-start" | "step-finish",
+      dir: "asc" | "desc",
+      messageIds: MessageID[],
+    ) => {
+      if (messageIds.length === 0) return undefined
+      const order =
+        dir === "asc"
+          ? [sql`+${MessageTable.time_created} ASC`, sql`+${MessageTable.id} ASC`, asc(PartTable.id)]
+          : [sql`+${MessageTable.time_created} DESC`, sql`+${MessageTable.id} DESC`, desc(PartTable.id)]
+      const row = db
+        .select({ snapshot: snapshotExpr })
+        .from(PartTable)
+        .innerJoin(MessageTable, eq(MessageTable.id, PartTable.message_id))
+        .where(
+          and(
+            inArray(PartTable.message_id, messageIds),
+            eq(MessageTable.session_id, input.sessionID),
+            eq(MessageTable.agent_id, "main"),
+            snapshotPartCond(type),
+          ),
+        )
+        .orderBy(...order)
+        .limit(1)
+        .get()
+      return row?.snapshot ?? undefined
+    }
+
+    const wholeFrom = extractWholeSnapshot("step-start", "asc")
+    const wholeTo = wholeFrom ? extractWholeSnapshot("step-finish", "desc") : undefined
+    const wholeRange = wholeFrom && wholeTo ? { from: wholeFrom, to: wholeTo } : undefined
+
+    const targetRow = db
+      .select()
+      .from(MessageTable)
+      .where(
+        and(
+          eq(MessageTable.id, input.messageID),
+          eq(MessageTable.session_id, input.sessionID),
+          eq(MessageTable.agent_id, "main"),
+        ),
+      )
+      .get()
+
+    const targetInfo = targetRow ? info(targetRow) : undefined
+    if (!targetInfo || targetInfo.role !== "user") {
+      return {
+        hasMainMessages: true,
+        wholeRange,
+        target: undefined,
+        ownRange: undefined,
+      }
+    }
+
+    const turnMessageRows = db
+      .select({ id: MessageTable.id })
+      .from(MessageTable)
+      .where(
+        and(
+          eq(MessageTable.session_id, input.sessionID),
+          eq(MessageTable.agent_id, "main"),
+          or(
+            eq(MessageTable.id, input.messageID),
+            and(
+              sql`json_extract(${MessageTable.data}, '$.role') = 'assistant'`,
+              sql`json_extract(${MessageTable.data}, '$.parentID') = ${input.messageID}`,
+            ),
+          ),
+        ),
+      )
+      .all()
+
+    const turnIds = turnMessageRows.map((row) => row.id)
+    const ownFrom = extractOwnSnapshot("step-start", "asc", turnIds)
+    const ownTo = ownFrom ? extractOwnSnapshot("step-finish", "desc", turnIds) : undefined
+    const ownRange = ownFrom && ownTo ? { from: ownFrom, to: ownTo } : undefined
+
+    return {
+      hasMainMessages: true,
+      wholeRange,
+      target: targetInfo,
+      ownRange,
+    }
+  })
 }
 
 export function parts(message_id: MessageID) {

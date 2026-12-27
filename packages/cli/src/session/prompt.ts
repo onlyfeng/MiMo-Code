@@ -52,9 +52,9 @@ import {
   type Tool as AITool,
   type ModelMessage,
   tool,
-  jsonSchema,
   type ToolExecutionOptions,
   asSchema,
+  jsonSchema,
   generateText,
   wrapLanguageModel,
 } from "ai"
@@ -176,7 +176,7 @@ import { AppFileSystem } from "@mimo-ai/shared/filesystem"
 import { Truncate } from "@/tool"
 import { decodeDataUrl } from "@/util/data-url"
 import { isRecord } from "@/util/record"
-import { Process } from "@/util"
+import { Process, ToolCompat } from "@/util"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Scope, Context } from "effect"
 import { EffectLogger } from "@/effect"
 import { InstanceState } from "@/effect"
@@ -638,6 +638,10 @@ function isExtensionPath(filePath: string): boolean {
 function decodedInputSchema(schema: JSONSchema7, parameters: z.ZodType) {
   return jsonSchema(schema, {
     validate: (value) => {
+      if (ToolCompat.schemaExpectsObject(schema)) {
+        const checked = ToolCompat.validateObjectToolInput(value)
+        if (!checked.success) return checked
+      }
       const parsed = Tool.safeParseArgs(parameters, value)
       return { success: true, value: parsed.success ? parsed.data : value }
     },
@@ -1271,7 +1275,7 @@ export const layer = Layer.effect(
       /** Run once, immediately before the wait begins, to explain the stall. */
       onWaitingForWriter?: Effect.Effect<void>
     }) {
-      if (Flag.MIMOCODE_DISABLE_CHECKPOINT) return "checkpoint-off" as const
+      if (!Flag.checkpointEnabled) return "checkpoint-off" as const
 
       // 0. Memory writing off → there is nothing to try. Bail out BEFORE any of
       //    the work below, because with the switch on every step of it is
@@ -1778,7 +1782,7 @@ export const layer = Layer.effect(
           tools: userMessage.info.role === "user" ? userMessage.info.tools : undefined,
         }
         const available =
-          canLoadSkills(skillAccess) || canSearchSkills(skillAccess)
+          canLoadSkills(skillAccess) || (Flag.MIMOCODE_ENABLE_SKILL_SEARCH && canSearchSkills(skillAccess))
             ? new Set(
                 (yield* sys.available({ ...input.agent, permission: effectivePermission })).map((skill) => skill.name),
               )
@@ -1885,6 +1889,7 @@ Keep planning proportional to task complexity: for simple combinations, two or t
           }
       }
 
+      if (!Agent.planEnabled(cfg)) return input.messages
       if (input.agent.name !== "plan" && assistantMessage?.info.agent === "plan") {
         const plan = Session.plan(input.session)
         if (!(yield* fsys.existsSafe(plan))) return input.messages
@@ -2020,7 +2025,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
       session: Session.Info
       tools?: Record<string, boolean>
       processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "toolGate" | "executeTool" | "registerTool" | "afterToolApproval">
-      bypassAgentCheck: boolean
+      mentionedAgents: string[]
       messages: MessageV2.WithParts[]
       agentID?: string
       task_id?: string
@@ -2157,7 +2162,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
         extra: {
           model: input.model,
           harness: input.harness,
-          bypassAgentCheck: input.bypassAgentCheck,
+          bypassAgentCheck: input.mentionedAgents.length > 0,
           promptOps,
           ...(whitelist ? { toolWhitelist: [...whitelist] } : {}),
           ...(disabledTools.size ? { disabledTools } : {}),
@@ -2170,6 +2175,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
         actorID: input.agentID,
         taskId: input.task_id,
         messages: input.messages,
+        mentionedAgents: input.mentionedAgents,
         metadata: (val) =>
           input.processor.updateToolCall(options.toolCallId, (match) => {
             if (!["running", "pending"].includes(match.state.status)) return match
@@ -2179,7 +2185,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 title: val.title,
                 metadata: val.metadata,
                 status: "running",
-                input: args,
+                input: match.state.status === "running" ? match.state.input : ToolCompat.coerceToolInputRecord(args),
                 // A progress update does not restart the run (FC-033).
                 time: { start: match.state.status === "running" ? match.state.time.start : Date.now() },
               },
@@ -2218,6 +2224,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
 
       const mcpTools = Object.entries(yield* mcp.tools(input.mcpContext)).toSorted(([a], [b]) => a.localeCompare(b))
       const definitions = yield* registry.registered({
+        mentionedAgents: input.mentionedAgents,
         modelID: input.model.id,
         providerID: input.model.providerID,
         // A full-context fork inherits the parent's frozen wire membership.
@@ -2374,9 +2381,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   output,
                 )
                 // These tools report failures as structured results rather than throwing.
-                if (item.id === "bash" && typeof output.metadata.exit === "number" && output.metadata.exit !== 0) {
-                  gate.fail(gateTool)
-                }
+                const commandFailed = item.id === "bash" && typeof output.metadata.exit === "number" && output.metadata.exit !== 0
+                if (commandFailed) gate.fail(gateTool)
                 if (item.id === "workflow" && isRecord(args) && args.operation === "run" && output.metadata.status === "failed") {
                   gate.fail(gateTool)
                 }
@@ -2394,7 +2400,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     input_bytes: Metrics.jsonByteLength(beforeOutput.args),
                     output_bytes: Buffer.byteLength(output.output ?? "", "utf8"),
                     tool_call_id: options.toolCallId,
-                    tool_call_status: "success",
+                    tool_call_status: commandFailed ? "error" : "success",
+                    ...Metrics.bashExit(item.id, output.metadata),
                   })
                   .pipe(Effect.ignore)
                 if (options.abortSignal?.aborted) {
@@ -2443,7 +2450,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
 
         const schema = yield* Effect.promise(() => Promise.resolve(asSchema(item.inputSchema).jsonSchema))
         const transformed = ProviderTransform.schema(input.model, schema)
-        item.inputSchema = jsonSchema(transformed)
+        item.inputSchema = ToolCompat.toolJsonSchema(transformed)
         const frozen = input.frozenTools?.[key]
         const frozenSchemaMatches =
           !input.frozenTools ||
@@ -2744,10 +2751,24 @@ End your turn by requesting a necessary clarification or by submitting the finis
         input.processor.registerTool(MCP_TOOL_USE_ID)
         tools[MCP_TOOL_USE_ID] = tool({
           description: MCP_TOOL_USE_DESCRIPTION,
-          inputSchema: jsonSchema(ProviderTransform.schema(input.model, z.toJSONSchema(McpToolUseParameters))),
+          inputSchema: ToolCompat.toolJsonSchema(ProviderTransform.schema(input.model, z.toJSONSchema(McpToolUseParameters))),
           execute(args: z.infer<typeof McpToolUseParameters>, options) {
+            if (typeof args.name !== "string" || !args.name) {
+              return run.promise(
+                input.processor.executeTool(
+                  MCP_TOOL_USE_ID,
+                  options.toolCallId,
+                  Effect.fail(
+                    new RecoverableError(
+                      `Invalid arguments for the ${MCP_TOOL_USE_ID} tool: "name" must be a non-empty string.`,
+                    ),
+                  ),
+                  { signal: options.abortSignal },
+                ),
+              )
+            }
             const dispatch = mcpDispatch.get(args.name)
-            if (dispatch) return dispatch(args.arguments ?? {}, options)
+            if (dispatch) return dispatch(args.arguments === undefined ? {} : args.arguments, options)
             return run.promise(
               input.processor.executeTool(
                 MCP_TOOL_USE_ID,
@@ -3039,7 +3060,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
           sessionID,
           abort: taskAbort.signal,
           callID: part.callID,
-          extra: { bypassAgentCheck: true, promptOps },
+          extra: { bypassAgentCheck: true, runtimeSubtask: true, promptOps },
           messages: msgs,
           metadata: (val: { title?: string; metadata?: Record<string, any> }) =>
             Effect.gen(function* () {
@@ -3651,7 +3672,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     synthetic: true,
                     text: capSyntheticText(decodeDataUrl(part.url), "data text"),
                   },
-                  { ...part, messageID: info.id, sessionID: input.sessionID },
+                  AttachmentBlob.externalize({ ...part, messageID: info.id, sessionID: input.sessionID }),
                 ]
               }
               // Inline payloads (clipboard pastes) are classified on the base64
@@ -3662,7 +3683,9 @@ End your turn by requesting a necessary clarification or by submitting the finis
               const inline = part.url.slice(part.url.indexOf(",") + 1)
               const inlineSize = base64ByteSize(inline)
               if (isAudioAttachment(part.mime) || isVideoAttachment(part.mime)) {
-                if (inline.length <= MAX_MEDIA_BASE64_BYTES) break
+                if (inline.length <= MAX_MEDIA_BASE64_BYTES) {
+                  return [AttachmentBlob.externalize({ ...part, messageID: info.id, sessionID: input.sessionID })]
+                }
                 return [
                   {
                     messageID: info.id,
@@ -3678,7 +3701,9 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 ]
               }
               const verdict = classifyAttachment(part.mime, inlineSize)
-              if (verdict === "fits") break
+              if (verdict === "fits") {
+                return [AttachmentBlob.externalize({ ...part, messageID: info.id, sessionID: input.sessionID })]
+              }
               const fitted = verdict === "shrink" ? shrinkAttachment(part.mime, Buffer.from(inline, "base64")) : undefined
               if (!fitted) {
                 return [
@@ -3702,7 +3727,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   messageID: info.id,
                   sessionID: input.sessionID,
                   mime: fitted.mime,
-                  url: `data:${fitted.mime};base64,${fitted.base64}`,
+                  url: AttachmentBlob.put(Buffer.from(fitted.base64, "base64")),
                 },
               ]
             case "file:": {
@@ -3827,13 +3852,15 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   return pieces
                 }
                 pieces.push(
-                  ...exit.value.attachments.map((a) => ({
-                    ...a,
-                    synthetic: true,
-                    filename: a.filename ?? part.filename,
-                    messageID: info.id,
-                    sessionID: input.sessionID,
-                  })),
+                  ...exit.value.attachments.map((a) =>
+                    AttachmentBlob.externalize({
+                      ...a,
+                      synthetic: true,
+                      filename: a.filename ?? part.filename,
+                      messageID: info.id,
+                      sessionID: input.sessionID,
+                    }),
+                  ),
                 )
                 return pieces
               }
@@ -3887,13 +3914,15 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   })
                   if (result.attachments?.length) {
                     pieces.push(
-                      ...result.attachments.map((a) => ({
-                        ...a,
-                        synthetic: true,
-                        filename: a.filename ?? part.filename,
-                        messageID: info.id,
-                        sessionID: input.sessionID,
-                      })),
+                      ...result.attachments.map((a) =>
+                        AttachmentBlob.externalize({
+                          ...a,
+                          synthetic: true,
+                          filename: a.filename ?? part.filename,
+                          messageID: info.id,
+                          sessionID: input.sessionID,
+                        }),
+                      ),
                     )
                   } else {
                     pieces.push({ ...part, messageID: info.id, sessionID: input.sessionID })
@@ -3998,15 +4027,16 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 ]
               }
               const verdict = media ? "fits" : classifyAttachment(part.mime, size)
-              const fitted =
+              const rawBytes =
                 verdict === "reject"
                   ? undefined
+                  : Buffer.from(yield* fsys.readFile(filepath).pipe(Effect.catch(Effect.die)))
+              const fitted =
+                !rawBytes
+                  ? undefined
                   : verdict === "shrink"
-                    ? shrinkAttachment(part.mime, Buffer.from(yield* fsys.readFile(filepath).pipe(Effect.catch(Effect.die))))
-                    : {
-                        mime: part.mime,
-                        base64: Buffer.from(yield* fsys.readFile(filepath).pipe(Effect.catch(Effect.die))).toString("base64"),
-                      }
+                    ? shrinkAttachment(part.mime, rawBytes)
+                    : { mime: part.mime, bytes: rawBytes }
               if (!fitted) {
                 return [
                   ...(call ? [call] : []),
@@ -4024,6 +4054,9 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   },
                 ]
               }
+              const blobUrl = AttachmentBlob.put(
+                "bytes" in fitted ? fitted.bytes : Buffer.from(fitted.base64, "base64"),
+              )
               return [
                 ...(call ? [call] : []),
                 {
@@ -4031,10 +4064,10 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   messageID: info.id,
                   sessionID: input.sessionID,
                   type: "file",
-                  url: `data:${fitted.mime};base64,${fitted.base64}`,
+                  url: blobUrl,
                   mime: fitted.mime,
                   filename: part.filename!,
-                  // Inlining replaces the file URL. Preserve its actual location for
+                  // Externalizing replaces the file URL. Preserve its actual location for
                   // later image tools; clipboard attachments have no typed text span.
                   source:
                     userImage && (!part.source || part.source.type === "file")
@@ -4341,7 +4374,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
     })
 
     const receiptResults = new Map<string, Deferred.Deferred<MessageV2.WithParts, ClaimError>>()
-    const receiptPrompts = new Map<string, PromptInput>()
+    type ReceiptPromptMeta = Pick<PromptInput, "sessionID" | "agentID" | "source" | "task_id" | "titleLocale" | "runID">
+    const receiptPrompts = new Map<string, ReceiptPromptMeta>()
     const receiptLeases = new Map<string, Deferred.Deferred<void>>()
     type LaneRun = { done: Deferred.Deferred<void>; blockedRevision?: number }
     const laneRuns = new Map<SessionID, Map<string, LaneRun>>()
@@ -4463,7 +4497,14 @@ End your turn by requesting a necessary clarification or by submitting the finis
           promptReceiptId = receipt.id
           promptReceiptEpoch = receipt.epoch
           if (!receiptResults.has(receipt.id)) receiptResults.set(receipt.id, yield* Deferred.make<MessageV2.WithParts, ClaimError>())
-          receiptPrompts.set(receipt.id, input)
+          receiptPrompts.set(receipt.id, {
+            sessionID: input.sessionID,
+            agentID: input.agentID,
+            source: input.source,
+            task_id: input.task_id,
+            titleLocale: input.titleLocale,
+            runID: input.runID,
+          })
           yield* executionGuard.pipe(Effect.onExit((exit) => Exit.isFailure(exit)
             ? cancelAcceptedPrompt(input.sessionID, receipt.id).pipe(Effect.andThen(settleCancelledReceipts(input.sessionID)))
             : Effect.void))
@@ -4491,22 +4532,27 @@ End your turn by requesting a necessary clarification or by submitting the finis
     const preparePrompt = (input: PromptInput, idleAtAdmission?: boolean) =>
       SessionRevert.admission(input.sessionID)(preparePromptUnlocked(input, idleAtAdmission))
 
-    const executePrompt = (input: PromptInput, prepared: { message: MessageV2.WithParts; receiptId?: string; receiptEpoch?: number; executionGuard: Effect.Effect<void> }) =>
+    const executePrompt = (
+      meta: ReceiptPromptMeta & { noReply?: boolean },
+      prepared: { message: MessageV2.WithParts; receiptId?: string; receiptEpoch?: number; executionGuard: Effect.Effect<void> },
+    ) =>
       Effect.gen(function* () {
-        if (input.noReply === true || prepared.message.parts.length === 0) return prepared.message
+        if (meta.noReply === true || prepared.message.parts.length === 0) return prepared.message
         if (prepared.receiptId) {
           const result = receiptResults.get(prepared.receiptId)!
           const guard = Effect.gen(function* () {
             yield* prepared.executionGuard
             const controller = inboxControllerRef.current
-            if (controller && (yield* controller.getEpoch(input.sessionID)) !== prepared.receiptEpoch)
+            if (controller && (yield* controller.getEpoch(meta.sessionID)) !== prepared.receiptEpoch)
               yield* Effect.interrupt
           })
-          yield* laneKick({ sessionID: input.sessionID, agentID: input.agentID ?? "main" }, guard, input).pipe(
+          const promptMeta = receiptPrompts.get(prepared.receiptId) ?? meta
+          yield* laneKick({ sessionID: meta.sessionID, agentID: meta.agentID ?? "main" }, guard, promptMeta).pipe(
             Effect.catchCause((cause) => Cause.hasInterruptsOnly(cause)
-              ? cancelAcceptedPrompt(input.sessionID, prepared.receiptId!)
+              ? cancelAcceptedPrompt(meta.sessionID, prepared.receiptId!)
               : elog.warn("prompt lane execution failed", { error: Cause.squash(cause) })),
-            Effect.ensuring(settleCancelledReceipts(input.sessionID)),
+            Effect.ensuring(settleCancelledReceipts(meta.sessionID)),
+            InstanceState.withoutRequestContext,
             Effect.forkIn(scope),
           )
           return yield* Deferred.await(result).pipe(
@@ -4519,36 +4565,67 @@ End your turn by requesting a necessary clarification or by submitting the finis
             Effect.ensuring(Effect.sync(() => {
               receiptResults.delete(prepared.receiptId!)
               receiptLeases.delete(prepared.receiptId!)
+              try {
+                const row = Database.use((db) =>
+                  db.select({ state: InboxTable.state }).from(InboxTable).where(eq(InboxTable.id, prepared.receiptId!)).get(),
+                )
+                if (!row || (row.state !== "accepted" && row.state !== "claimed")) {
+                  receiptPrompts.delete(prepared.receiptId!)
+                }
+              } catch {
+                // DB may be suspended/closed during shutdown; drop the in-memory copy cleanly.
+                receiptPrompts.delete(prepared.receiptId!)
+              }
             })),
           )
         }
         return yield* loop({
-          sessionID: input.sessionID,
-          agentID: input.agentID ?? "main",
-          titleLocale: input.titleLocale,
+          sessionID: meta.sessionID,
+          agentID: meta.agentID ?? "main",
+          task_id: meta.task_id,
+          titleLocale: meta.titleLocale,
           // Trusted user-facing protocol: client, TUI, HTTP, or command omitting source → user.
           // Internal callers must pass explicit non-user source (spawn/hook).
-          source: input.source ?? "user",
+          source: meta.source ?? "user",
         })
       })
 
     const prompt: Interface["prompt"] = Effect.fn("SessionPrompt.prompt")(function* (input) {
+      const meta: ReceiptPromptMeta & { noReply?: boolean } = {
+        sessionID: input.sessionID,
+        agentID: input.agentID,
+        source: input.source,
+        task_id: input.task_id,
+        titleLocale: input.titleLocale,
+        runID: input.runID,
+        noReply: input.noReply,
+      }
       const prepared = yield* preparePrompt(input)
-      return yield* executePrompt(input, prepared)
+      return yield* executePrompt(meta, prepared)
     })
 
     const promptAsync: Interface["promptAsync"] = Effect.fn("SessionPrompt.promptAsync")(function* (input) {
+      const meta: ReceiptPromptMeta & { noReply?: boolean } = {
+        sessionID: input.sessionID,
+        agentID: input.agentID,
+        source: input.source,
+        task_id: input.task_id,
+        titleLocale: input.titleLocale,
+        runID: input.runID,
+        noReply: input.noReply,
+      }
       const prepared = yield* preparePrompt(input)
-      if (input.noReply !== true && prepared.message.parts.length > 0) {
-        yield* executePrompt(input, prepared).pipe(
+      if (meta.noReply !== true && prepared.message.parts.length > 0) {
+        yield* executePrompt(meta, prepared).pipe(
           Effect.catchCause((cause) => {
             if (Cause.hasInterruptsOnly(cause)) return Effect.void
             const error = Cause.squash(cause)
             return bus.publish(Session.Event.Error, {
-              sessionID: input.sessionID,
+              sessionID: meta.sessionID,
               error: new NamedError.Unknown({ message: error instanceof Error ? error.message : String(error) }).toObject(),
             })
           }),
+          InstanceState.withoutRequestContext,
           Effect.forkIn(scope),
         )
       }
@@ -6358,7 +6435,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
               })
             }
           }
-          if (yield* actorRegistry.servesCheckpoint(sessionID, lastUser.agentID)) {
+          if (Flag.MIMOCODE_ENABLE_MEMORY && (yield* actorRegistry.servesCheckpoint(sessionID, lastUser.agentID))) {
             const sessionMemoryDir = metaDir(sessionID)
             const reminder = { key: "memory-paths", rev: sessionMemoryDir }
             const target = SessionReminder.windowTarget({ msgs, sessionID, reminder })
@@ -6448,7 +6525,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
           // Per-step turn heartbeat: only writer of turn_count; advances last_turn_time/time_updated so the orchestrator can tell progressing children from stalled ones. Safe 0-row no-op when no registry row exists.
           yield* actorRegistry.updateTurn(sessionID, resolvedAgentID).pipe(Effect.ignore)
 
-          if (step === 1 && !session.parentID) {
+          if (Flag.MIMOCODE_ENABLE_MEMORY && step === 1 && !session.parentID) {
             const cfg = yield* config.get()
             const dreamTrigger = yield* shouldAutoDream(cfg).pipe(Effect.catch(() => Effect.succeed(false)))
             const distillTrigger = yield* shouldAutoDistill(cfg).pipe(Effect.catch(() => Effect.succeed(false)))
@@ -6710,7 +6787,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
               // existing behaviour untouched.
               if (compacted && attempt === "memory-write-off")
                 yield* noticeMemoryWriteOffFallback(sessionID).pipe(Effect.ignore)
-              if (compacted && attempt === "checkpoint-off")
+              if (compacted && attempt === "checkpoint-off" && Flag.MIMOCODE_ENABLE_MEMORY)
                 yield* noticeCheckpointOffFallback(sessionID).pipe(Effect.ignore)
               if (compacted) skipOverflowCheck = true
               continue
@@ -6871,9 +6948,15 @@ End your turn by requesting a necessary clarification or by submitting the finis
               })
 
               const outcome: "break" | "continue" = yield* Effect.gen(function* () {
-                const lastUserMsg = msgs.findLast((m) => m.info.role === "user")
-                const bypassAgentCheck = lastUserMsg?.parts.some((p) => p.type === "agent") ?? false
-
+                const actorRecord = lastUser.agentID
+                  ? yield* actorRegistry.get(sessionID, lastUser.agentID).pipe(Effect.orElseSucceed(() => undefined))
+                  : undefined
+                const isForkAgent =
+                  actorRecord?.contextMode === "full" && (actorRecord.mode === "subagent" || actorRecord.mode === "peer")
+                const forkCtxEffect = isForkAgent
+                  ? (boundActor ?? spawnRef.current)?.getForkContext(sessionID, lastUser.agentID!)
+                  : undefined
+                const forkCtx = forkCtxEffect ? yield* forkCtxEffect : undefined
                 if (isForkAgent && !forkCtx) {
                   yield* slog.warn("fork agent runLoop: missing forkContext, failing actor", {
                     sessionID,
@@ -6938,7 +7021,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   turnTools,
                   tools: lastUser.tools,
                   processor: handle,
-                  bypassAgentCheck,
+                  mentionedAgents: Tool.mentionedAgents(msgs),
                   messages: msgs,
                   agentID: lastUser.agentID,
                   task_id: currentTaskID,
@@ -6999,7 +7082,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   activeTools.push("StructuredOutput")
                 }
 
-                if (step === 1)
+                if (step === 1 && (!lastUser.agentID || lastUser.agentID === "main"))
                   yield* summary.summarize({ sessionID, messageID: lastUser.id }).pipe(Effect.ignore, Effect.forkIn(scope))
 
                 // The parent prefix is frozen. Only this actor's own turns need media
@@ -7538,6 +7621,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 const initialPrefix = yield* buildLLMRequestPrefix({
                   sessionID,
                   agent,
+                  runtimePermission,
                   model,
                   languageProvider: (yield* provider.getLanguage(model)).provider,
                   msgs: requestMessages,
@@ -7597,6 +7681,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   const prefix = yield* buildLLMRequestPrefix({
                     sessionID,
                     agent,
+                    runtimePermission,
                     model,
                     languageProvider: (yield* provider.getLanguage(model)).provider,
                     msgs: requestMessages,
@@ -7943,7 +8028,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     // Same reason-split as the token-threshold site.
                     if (compacted && attempt2 === "memory-write-off")
                       yield* noticeMemoryWriteOffFallback(sessionID).pipe(Effect.ignore)
-                    if (compacted && attempt2 === "checkpoint-off")
+                    if (compacted && attempt2 === "checkpoint-off" && Flag.MIMOCODE_ENABLE_MEMORY)
                       yield* noticeCheckpointOffFallback(sessionID).pipe(Effect.ignore)
                     if (compacted) skipOverflowCheck = true
                   }
@@ -8988,7 +9073,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
       const execution = yield* state.sessionExecutionSnapshot(lane.sessionID, lane.agentID)
       return Effect.suspend(() => execution.isCancelled() ? Effect.interrupt : Effect.void)
     })
-    const laneKick: (lane: Lane, guard?: Effect.Effect<void>, requestedPrompt?: PromptInput) => Effect.Effect<void> = (lane, guard, requestedPrompt) =>
+    const laneKick: (lane: Lane, guard?: Effect.Effect<void>, requestedPrompt?: ReceiptPromptMeta) => Effect.Effect<void> = (lane, guard, requestedPrompt) =>
       Effect.gen(function* () {
         guard ??= yield* laneGuard(lane)
         yield* guard
@@ -9332,7 +9417,7 @@ export function createStructuredOutputTool(input: {
 
   return tool({
     description: STRUCTURED_OUTPUT_DESCRIPTION,
-    inputSchema: jsonSchema(toolSchema as JSONSchema7),
+    inputSchema: ToolCompat.toolJsonSchema(toolSchema as JSONSchema7),
     async execute(args) {
       // AI SDK validates args against inputSchema before calling execute()
       const accepted = input.onSuccess(args)

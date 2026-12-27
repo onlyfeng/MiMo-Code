@@ -65,6 +65,7 @@ import { Ripgrep } from "../../src/file/ripgrep"
 import { Format } from "../../src/format"
 import { provideTmpdirServer, provideTmpdirInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
+import { withEnv } from "../lib/env"
 import { TestLLMServer } from "../lib/llm-server"
 import { reply } from "../lib/llm-server"
 import { Inbox } from "../../src/inbox"
@@ -2353,6 +2354,8 @@ describe("Actor.spawn concurrent same-session result isolation", () => {
 })
 
 describe("Actor.spawn return-format injection (F21)", () => {
+  withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })
+
   it.live("non-specialized subagent (general) gets return-format instruction injected", () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ llm }) {

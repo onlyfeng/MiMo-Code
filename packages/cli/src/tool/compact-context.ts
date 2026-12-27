@@ -10,7 +10,6 @@ import { withCheckpointDescription } from "./checkpoint-description"
 import { MEDIA_TOOL_IDS } from "./media-kind"
 import type * as Tool from "./tool"
 import BASH from "./bash.compact.txt"
-import BASH_GPT from "./bash.gpt.txt"
 import CODESEARCH from "./codesearch.compact.txt"
 import CRON from "./cron.compact.txt"
 import EDIT from "./edit.compact.txt"
@@ -19,7 +18,6 @@ import GREP from "./grep.compact.txt"
 import HISTORY from "./history.compact.txt"
 import MEMORY from "./memory.compact.txt"
 import MEMORY_CHECKPOINT from "./memory.checkpoint.txt"
-import NOTEBOOK_EDIT from "./notebook-edit.compact.txt"
 import READ from "./read.compact.txt"
 import READ_IMAGE from "./read-image.compact.txt"
 import TASK from "./task.compact.txt"
@@ -65,7 +63,6 @@ const PROFILES: Record<string, Profile> = {
       limit: "Default 10.",
     },
   },
-  notebook_edit: { description: text(NOTEBOOK_EDIT), fields: { cell_id: "Cell ID from read." } },
   read: { description: text(READ), fields: {} },
   [MEDIA_TOOL_IDS.image]: { description: text(READ_IMAGE) },
   task: { description: text(TASK), fields: {} },
@@ -89,7 +86,9 @@ export function bashDescription(gpt: boolean) {
     name === "powershell"
       ? "In Windows PowerShell 5.1 use `cmd1; if ($?) { cmd2 }` for dependent commands; && is unsupported."
       : "Join short dependent commands with && in one call."
-  return (gpt ? BASH_GPT : BASH)
+  return (gpt
+    ? "Run a command in a fresh ${shell} shell. Use `apply_patch` for project text edits. ${chaining}"
+    : BASH)
     .replaceAll("${directory}", Instance.directory)
     .replaceAll("${os}", process.platform)
     .replaceAll("${shell}", name)

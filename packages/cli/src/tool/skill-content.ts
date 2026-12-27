@@ -11,6 +11,7 @@ export const renderSkillContent = Effect.fn("SkillContent.render")(function* (
   rg: Ripgrep.Interface,
   signal: AbortSignal,
   compact = false,
+  args?: string,
 ) {
   const dir = path.dirname(info.location)
   const files = yield* rg.files({ cwd: dir, follow: false, hidden: true, signal }).pipe(
@@ -29,6 +30,7 @@ export const renderSkillContent = Effect.fn("SkillContent.render")(function* (
       "",
       ...(compact ? [info.description, ""] : []),
       info.content.trim(),
+      ...(args ? ["", `Arguments: ${args}`] : []),
       "",
       `Base directory for this skill: ${pathToFileURL(dir).href}`,
       "Relative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.",

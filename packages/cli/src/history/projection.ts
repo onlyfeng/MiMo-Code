@@ -32,6 +32,20 @@ export function projection(preview = false) {
   // Preview bounds the entire serialized metadata list below: even tiny
   // attachments form an unbounded driver payload when the list is long. Keep
   // an array-shaped notice for preview consumers; get reads original parts.
+  const toolOutput = () => {
+    if (!preview) return field("$.state.output")
+    const value = sql`json_extract(${PartTable.data}, '$.state.output')`
+    return sql`CASE
+      WHEN lower(substr(${value}, 1, 10)) = 'mimo-blob:' THEN
+        COALESCE(${field("$.state.metadata.outputPreview")}, '[large field omitted; use history get part_id]')
+      ELSE ${field("$.state.output")}
+    END`
+  }
+  // Under preview mode, outputPreview is already projected into state.output for externalized blobs;
+  // omit it from metadata to avoid duplicating up to 4000 chars or bypassing the 4000-byte preview cap.
+  const toolMetadata = preview
+    ? sql`NULL`
+    : sql`CASE WHEN json_extract(${PartTable.data}, '$.state.metadata.outputPreview') IS NOT NULL THEN json_object('outputPreview', json_extract(${PartTable.data}, '$.state.metadata.outputPreview')) END`
   return {
     id: PartTable.id,
     message_id: PartTable.message_id,
@@ -69,7 +83,8 @@ export function projection(preview = false) {
       'state', json_object(
         'status', json_extract(${PartTable.data}, '$.state.status'),
         'input', ${field("$.state.input")},
-        'output', ${field("$.state.output")},
+        'output', ${toolOutput()},
+        'metadata', ${toolMetadata},
         'error', ${field("$.state.error")},
         'attachments', json(${preview
           ? sql`CASE WHEN length(CAST(${attachments} AS BLOB)) > 4000

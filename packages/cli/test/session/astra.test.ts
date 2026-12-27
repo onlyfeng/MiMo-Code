@@ -5,6 +5,7 @@ import { Cause, Clock as EffectClock, Deferred, Duration, Effect, Exit, Fiber, L
 import * as TestClock from "effect/testing/TestClock"
 import z from "zod"
 import { Bus } from "../../src/bus"
+import { Flag } from "../../src/flag/flag"
 import { AppLayer } from "../../src/effect/app-runtime"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { Permission } from "../../src/permission"
@@ -1418,6 +1419,9 @@ it.live("Persistent can narrow a rejected directory search to an exact file in t
     Effect.fnUntraced(function* ({ dir, llm }) {
       const sessions = yield* Session.Service
       const prompt = yield* SessionPrompt.Service
+      const previous = Flag.MIMOCODE_ENABLE_GLOB_GREP
+      Flag.MIMOCODE_ENABLE_GLOB_GREP = true
+      yield* Effect.addFinalizer(() => Effect.sync(() => { Flag.MIMOCODE_ENABLE_GLOB_GREP = previous }))
       const session = yield* sessions.create({ title: "Bounded search" })
       yield* Effect.addFinalizer(() => prompt.cancel(session.id))
       yield* Effect.tryPromise(() => Bun.write(path.join(dir, "data", "example.txt"), "needle 42\n"))

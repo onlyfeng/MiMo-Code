@@ -7,10 +7,12 @@ import path from "path"
 import { pathToFileURL } from "node:url"
 import { Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import z from "zod"
+import { Shell } from "../../src/shell/shell"
+import { Flag } from "../../src/flag/flag"
+import { toolScriptRegistry } from "../../src/tool/tool-script-ref"
 import { ToolRegistry } from "../../src/tool"
 import * as Tool from "../../src/tool/tool"
 import { Agent } from "../../src/agent/agent"
-import { Flag } from "../../src/flag/flag"
 import { SessionID, MessageID } from "../../src/session/schema"
 import { ProviderID, ModelID } from "../../src/provider/schema"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
@@ -91,7 +93,7 @@ describe("ToolRegistry.tools: toolset selection", () => {
             expect(advertised.map((tool) => tool.id)).toContain("actor")
             const registered = yield* reg.registered(input)
             expect(registered.map((tool) => tool.id)).toEqual(
-              expect.arrayContaining(["bash", "apply_patch", "skill", "skill_search", "task", "exec"]),
+              expect.arrayContaining(["bash", "apply_patch", "skill", "task", "exec"]),
             )
             const exec = advertised.find((tool) => tool.id === "exec")
             expect(exec?.description).toContain("exec_command(input:")
@@ -173,7 +175,7 @@ describe("ToolRegistry.tools: toolset selection", () => {
             expect(denied.find((tool) => tool.id === "actor")).toBeUndefined()
             expect((yield* reg.registered(input)).find((tool) => tool.id === "actor")?.execute).toBe(actor?.execute)
           }),
-        { config: { compact_context: compact } },
+        { config: { compact_context: compact, experimental: { enable_task_tool: true } } },
       ),
     )
   }
@@ -336,7 +338,7 @@ describe("ToolRegistry.tools: toolset selection", () => {
     30000,
   )
 
-  it.live("registers skill_search for GPT and Claude models", () =>
+  it.live("keeps skill_search behind the same opt-in for each model family", () =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
         const reg = yield* ToolRegistry.Service
@@ -352,9 +354,9 @@ describe("ToolRegistry.tools: toolset selection", () => {
             })
             .pipe(Effect.map((tools) => tools.map((tool) => tool.id)))
 
-        expect(yield* ids("openai/gpt-5.4")).toContain("skill_search")
-        expect(yield* ids("anthropic/claude-sonnet-4-6")).toContain("skill_search")
-        expect(yield* ids("mimo-v2")).toContain("skill_search")
+        for (const model of ["openai/gpt-5.4", "anthropic/claude-sonnet-4-6", "mimo-v2"]) {
+          expect((yield* ids(model)).includes("skill_search")).toBe(Flag.MIMOCODE_ENABLE_SKILL_SEARCH)
+        }
       }),
     ),
   )
@@ -373,8 +375,9 @@ describe("ToolRegistry.tools: toolset selection", () => {
           agent: general,
         })
         const bash = tools.find((tool) => tool.id === "bash")
-        expect(bash?.description).toContain("the dedicated `read`, `write`, and `edit` tools are unavailable")
-        expect(bash?.description).toContain("Use `apply_patch`")
+        expect(bash?.description).toContain("Execute a command in a fresh")
+        const exec = tools.find((tool) => tool.id === "exec")
+        expect(exec?.description).toContain("apply_patch(input:")
         expect(bash?.description).not.toContain("DO NOT use it for file operations")
         expect(tools.some((tool) => tool.id === "notebook_edit")).toBeFalse()
         expect(tools.some((tool) => tool.id === "grep")).toBeFalse()
@@ -412,6 +415,7 @@ describe("ToolRegistry.tools: toolset selection", () => {
           harness: "codex",
         })
 
+        expect(normalDefault.some((tool) => tool.id === "cron")).toBe(Flag.MIMOCODE_EXPERIMENTAL_CRON)
         expect(normalDefault.map((tool) => tool.id)).toContain("bash")
         expect(normalDefault.map((tool) => tool.id)).not.toContain("exec")
         expect(responsesDefault.map((tool) => tool.id)).toContain("bash")
@@ -422,6 +426,19 @@ describe("ToolRegistry.tools: toolset selection", () => {
           modelID: ModelID.make("gpt-5.4"),
           agent: build,
         })
+        for (const tools of [normalDefault, responsesDefault, gptDefault]) {
+          const bash = tools.find((tool) => tool.id === "bash")!
+          const timeout = Flag.MIMOCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS || 120_000
+          expect(bash.description).toBe(`Execute a command in a fresh ${Shell.name(Shell.acceptable())} shell on ${process.platform} (${process.arch}). Default timeout: ${timeout} ms.`)
+          const schema = z.toJSONSchema(bash.parameters)
+          expect(Object.keys(schema.properties ?? {})).toEqual(["command", "workdir", "description", "timeout", "max_output_tokens"])
+          expect(schema.required).toEqual(["command"])
+        }
+        for (const tools of [normalCodex, responsesCodex]) {
+          const exec = tools.find((tool) => tool.id === "exec")
+          expect(exec?.description).toContain("workdir")
+          expect(exec?.description).toContain("exec_command(input: { cmd: string")
+        }
         expect(gptDefault.map((tool) => tool.id)).toContain("bash")
         expect(gptDefault.map((tool) => tool.id)).not.toContain("exec")
         expect(responsesCodex.map((tool) => tool.id)).toEqual(expect.arrayContaining(["exec", "actor", "question"]))
@@ -429,7 +446,7 @@ describe("ToolRegistry.tools: toolset selection", () => {
     ),
   )
 
-  it.live("keeps the specialized-tool bash description outside Codex mode", () =>
+  it.live("respects optional tool flags outside Codex mode", () =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
         const reg = yield* ToolRegistry.Service
@@ -441,13 +458,18 @@ describe("ToolRegistry.tools: toolset selection", () => {
           modelID: ModelID.make("opencode/claude-sonnet-4-6"),
           agent: general,
         })
-        const bash = tools.find((tool) => tool.id === "bash")
-        expect(bash?.description).toContain("DO NOT use it for file operations")
-        expect(bash?.description).not.toContain("the dedicated `read`, `write`, and `edit` tools are unavailable")
-        expect(tools.find((tool) => tool.id === "skill_search")?.description).not.toContain("first query")
-        expect(tools.some((tool) => tool.id === "notebook_edit")).toBeTrue()
-        expect(tools.some((tool) => tool.id === "grep")).toBeTrue()
-        expect(tools.some((tool) => tool.id === "glob")).toBeTrue()
+        expect(tools.some((tool) => tool.id === "skill_search")).toBe(Flag.MIMOCODE_ENABLE_SKILL_SEARCH)
+        expect(tools.some((tool) => tool.id === "skill")).toBeTrue()
+        const ids = yield* reg.ids()
+        for (const [id, enabled] of Object.entries({
+          grep: Flag.MIMOCODE_ENABLE_GLOB_GREP,
+          glob: Flag.MIMOCODE_ENABLE_GLOB_GREP,
+          memory: Flag.MIMOCODE_ENABLE_MEMORY_TOOL,
+          history: Flag.MIMOCODE_ENABLE_HISTORY_TOOL,
+        })) {
+          expect(ids.includes(id)).toBe(enabled)
+          expect(tools.some((tool) => tool.id === id)).toBe(enabled)
+        }
       }),
     ),
   )
@@ -629,6 +651,7 @@ describe("ToolRegistry.tools: toolset selection", () => {
         expect(schema.shape?.operation ?? schema._def?.shape?.operation).toBeDefined()
         expect(schema.shape?.script ?? schema._def?.shape?.script).toBeUndefined()
       }),
+      { config: { experimental: { enable_task_tool: true } } },
     ),
   )
 
@@ -738,7 +761,7 @@ describe("ToolRegistry compact profile", () => {
         }
 
         const bash = { full: pick(full, "bash"), compact: pick(compact, "bash") }
-        expect(bash.full.properties.command?.description).toBe("The command to execute")
+        expect(bash.full.properties.command?.description).toBeUndefined()
         expect(bash.compact.properties.command?.description).toBeUndefined()
         expect(bash.compact.properties.timeout?.description).toBe("Timeout in milliseconds.")
         for (const input of [{ command: "ls", description: "List files" }, { command: "ls" }, { command: 1 }])
@@ -750,15 +773,21 @@ describe("ToolRegistry compact profile", () => {
         expect(webfetch.url?.description).toBeUndefined()
         expect(webfetch.timeout?.description).toBe("Seconds, max 120.")
 
-        const cron = pick(compact, "cron").properties.operation?.anyOf ?? []
-        const loop = cron.find((option) => option.properties?.action?.const === "loop")
-        const schedule = cron.find((option) => option.properties?.action?.const === "schedule")
-        expect(loop?.properties?.prompt?.description).toBe("Keep the same prompt when rearming a loop.")
-        expect(schedule?.properties?.prompt?.description).toBeUndefined()
+        expect(compact.some((tool) => tool.id === "cron")).toBe(Flag.MIMOCODE_EXPERIMENTAL_CRON)
+        if (Flag.MIMOCODE_EXPERIMENTAL_CRON) {
+          const cron = pick(compact, "cron").properties.operation?.anyOf ?? []
+          const loop = cron.find((option) => option.properties?.action?.const === "loop")
+          const schedule = cron.find((option) => option.properties?.action?.const === "schedule")
+          expect(loop?.properties?.prompt?.description).toBe("Keep the same prompt when rearming a loop.")
+          expect(schedule?.properties?.prompt?.description).toBeUndefined()
+        }
 
-        const history = { full: pick(full, "history"), compact: pick(compact, "history") }
-        expect(history.compact.tool.description).not.toBe(history.full.tool.description)
-        expect(history.compact.tool.parameters).toBe(history.full.tool.parameters)
+        expect(compact.some((tool) => tool.id === "history")).toBe(Flag.MIMOCODE_ENABLE_HISTORY_TOOL)
+        if (Flag.MIMOCODE_ENABLE_HISTORY_TOOL) {
+          const history = { full: pick(full, "history"), compact: pick(compact, "history") }
+          expect(history.compact.tool.description).not.toBe(history.full.tool.description)
+          expect(history.compact.tool.parameters).toBe(history.full.tool.parameters)
+        }
       }),
     ),
   )
