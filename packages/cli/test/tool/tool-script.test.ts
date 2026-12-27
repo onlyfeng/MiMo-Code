@@ -1677,6 +1677,9 @@ describe("renderToolScriptDeclarations", () => {
     ]) {
       expect(TOOL_SCRIPT_EXCLUDED.has(id)).toBe(true)
     }
+    for (const id of ["bash", "task", "question", "actor", "skill", "cron"]) {
+      expect(TOOL_SCRIPT_EXCLUDED.has(id)).toBe(false)
+    }
   })
 
   test("renders bash and the strict exec_command adapter inside exec", () => {

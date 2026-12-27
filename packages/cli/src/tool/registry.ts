@@ -1,7 +1,8 @@
-import { PlanExitTool } from "./plan"
+import ACTOR_EXEC from "./actor.exec.txt"
+import TASK_EXEC from "./task.exec.txt"
 import { Session } from "../session"
 import { QuestionTool } from "./question"
-import { BashTool, bashDescription } from "./bash"
+import { BashTool } from "./bash"
 import { EditTool } from "./edit"
 import { MultiEditTool } from "./multiedit"
 import { GlobTool } from "./glob"
@@ -12,13 +13,12 @@ import { ReadTool } from "./read"
 import { ReadAudioTool, ReadImageTool, ReadVideoTool, supportsMedia } from "./read-media"
 import { mediaToolKind, type MediaKind } from "./media-kind"
 import { ViewImageTool } from "./view-image"
-import { ActorTool } from "./actor"
+import { ActorTool, actorControls, actorParameters, spawnableAgent, subagentMessaging } from "./actor"
 import { TaskTool } from "./task"
 import { CronTool } from "./cron"
 import { WorkflowTool } from "./workflow"
 import { WebFetchTool } from "./webfetch"
 import { WriteTool } from "./write"
-import { NotebookEditTool } from "./notebook-edit"
 import { InvalidTool } from "./invalid"
 import { SkillTool } from "./skill"
 import { SkillSearchTool } from "./skill-search"
@@ -32,7 +32,6 @@ import { Plugin } from "../plugin"
 import { Provider } from "../provider"
 import { Worktree } from "../worktree"
 import { Git } from "../git"
-import { ProviderID, type ModelID } from "../provider/schema"
 import { WebSearchTool } from "./websearch"
 import { CodeSearchTool } from "./codesearch"
 import { Flag } from "@/flag/flag"
@@ -54,7 +53,7 @@ import { Instruction } from "../session/instruction"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
 import { Bus } from "../bus"
 import { Agent } from "../agent/agent"
-import { hasActorTool } from "@/agent/config"
+import { sendOnlyActor } from "@/agent/config"
 import { Skill } from "../skill"
 import { Permission } from "@/permission"
 import { ActorRegistry } from "@/actor/registry"
@@ -69,8 +68,8 @@ import { Auth } from "@/auth"
 import * as BashInteractive from "./bash-interactive"
 import { BuiltinWorkflow } from "@/workflow/builtin"
 import { ToolScriptTool, renderToolScriptDeclarations } from "./tool-script"
-import { bindToolScriptRef, GPT_TOP_LEVEL_TOOLS, TOOL_SCRIPT_EXCLUDED, toolScriptRegistry } from "./tool-script-ref"
-import { type HarnessMode, usesCodexMode } from "./gpt"
+import { bindToolScriptRef, GPT_TOP_LEVEL_TOOLS, TOOL_SCRIPT_EXCLUDED, type ToolSelection, toolScriptRegistry } from "./tool-script-ref"
+import { usesCodexMode } from "./gpt"
 import { canSearchSkills } from "../skill/search-access"
 
 const log = Log.create({ service: "tool.registry" })
@@ -114,17 +113,8 @@ export interface Interface {
   readonly ids: () => Effect.Effect<string[]>
   readonly all: () => Effect.Effect<Tool.Def[]>
   readonly named: () => Effect.Effect<Named>
-  readonly tools: (model: {
-    providerID: ProviderID
-    modelID: ModelID
-    agent: Agent.Info
-    permission?: Permission.Ruleset
-    preserveMembership?: boolean
-    harness?: HarnessMode
-    tools?: Record<string, boolean>
-    additionalTools?: readonly string[]
-  }) => Effect.Effect<Tool.Def[]>
-  readonly registered: Interface["tools"]
+  readonly tools: (model: ToolSelection) => Effect.Effect<Tool.Def[]>
+  readonly registered: (model: ToolSelection) => Effect.Effect<Tool.Def[]>
   readonly reload: () => Effect.Effect<void>
 }
 
@@ -151,14 +141,13 @@ export const layer = Layer.effect(
     const viewimage = yield* ViewImageTool
     const question = yield* QuestionTool
     const lsptool = yield* LspTool
-    const planexit = yield* PlanExitTool
+    const planContext = yield* Effect.context<Effect.Services<typeof import("./plan").PlanExitTool>>()
     const webfetch = yield* WebFetchTool
     const websearch = yield* WebSearchTool
     const bash = yield* BashTool
     const codesearch = yield* CodeSearchTool
     const globtool = yield* GlobTool
     const writetool = yield* WriteTool
-    const notebookedit = yield* NotebookEditTool
     const edit = yield* EditTool
     const greptool = yield* GrepTool
     const patchtool = yield* ApplyPatchTool
@@ -225,10 +214,16 @@ export const layer = Layer.effect(
           }
         }
 
-        yield* config.get()
+        const cfg = yield* config.get()
         const questionEnabled =
           ["app", "cli", "desktop"].includes(Flag.MIMOCODE_CLIENT) || Flag.MIMOCODE_ENABLE_QUESTION_TOOL
 
+        const planExit = Agent.planEnabled(cfg)
+          ? yield* Effect.gen(function* () {
+              const { PlanExitTool } = yield* Effect.promise(() => import("./plan"))
+              return yield* Tool.init(yield* PlanExitTool)
+            }).pipe(Effect.provideContext(planContext))
+          : undefined
         const tool = yield* Effect.all({
           invalid: Tool.init(invalid),
           bash: Tool.init(bash),
@@ -241,7 +236,6 @@ export const layer = Layer.effect(
           grep: Tool.init(greptool),
           edit: Tool.init(edit),
           write: Tool.init(writetool),
-          notebookedit: Tool.init(notebookedit),
           actor: Tool.init(actor),
           fetch: Tool.init(webfetch),
           search: Tool.init(websearch),
@@ -252,7 +246,6 @@ export const layer = Layer.effect(
           patch: Tool.init(patchtool),
           question: Tool.init(question),
           lsp: Tool.init(lsptool),
-          planexit: Tool.init(planexit),
           memory: Tool.init(memorytool),
           history: Tool.init(historytool),
           task: Tool.init(tasktool),
@@ -272,23 +265,21 @@ export const layer = Layer.effect(
             tool.readaudio,
             tool.readvideo,
             tool.viewimage,
-            tool.glob,
-            tool.grep,
+            ...(Flag.MIMOCODE_ENABLE_GLOB_GREP ? [tool.glob, tool.grep] : []),
             tool.edit,
             tool.write,
-            tool.notebookedit,
             tool.actor,
             tool.fetch,
             tool.search,
             tool.code,
             tool.mcptoolsearch,
-            tool.skillsearch,
+            ...(Flag.MIMOCODE_ENABLE_SKILL_SEARCH ? [tool.skillsearch] : []),
             tool.skill,
             tool.patch,
             ...(Flag.MIMOCODE_EXPERIMENTAL_LSP_TOOL ? [tool.lsp] : []),
-            tool.planexit,
-            tool.memory,
-            tool.history,
+            ...(planExit ? [planExit] : []),
+            ...(Flag.MIMOCODE_ENABLE_MEMORY_TOOL ? [tool.memory] : []),
+            ...(Flag.MIMOCODE_ENABLE_HISTORY_TOOL ? [tool.history] : []),
             tool.task,
             tool.toolscript,
             ...(Flag.MIMOCODE_EXPERIMENTAL_CRON ? [tool.cron] : []),
@@ -324,35 +315,61 @@ export const layer = Layer.effect(
       return renderWorkflowCatalog()
     })
 
-    const describeToolScript = Effect.fn("ToolRegistry.describeToolScript")(function* (defs: Tool.Def[]) {
-      return renderToolScriptDeclarations(defs)
-    })
-
-    const describeTask = Effect.fn("ToolRegistry.describeTask")(function* (agent: Agent.Info) {
-      const items = (yield* agents.list()).filter(
-        (item) => item.mode !== "primary" && !item.hidden,
-      )
-      const filtered = items.filter(
-        (item) => Permission.evaluate("task", item.name, agent.permission).action !== "deny",
-      )
-      const list = filtered.toSorted((a, b) => a.name.localeCompare(b.name))
-      const description = list
-        .map(
-          (item) =>
-            `- ${item.name}: ${item.description ?? "This subagent should only be called manually by the user."}`,
-        )
+    const describeToolScript = Effect.fn("ToolRegistry.describeToolScript")(function* (defs: Tool.Def[], sendOnly: boolean) {
+      const ids = new Set(defs.map((def) => def.id))
+      return [
+        ids.has(TaskTool.id) && TASK_EXEC.trim(),
+        !sendOnly && ids.has(ActorTool.id) && ACTOR_EXEC.trim(),
+        renderToolScriptDeclarations(defs),
+      ]
+        .filter(Boolean)
         .join("\n")
-      return ["Available agent types and the tools they have access to:", description].join("\n")
     })
 
-    const available = Effect.fn("ToolRegistry.available")(function* (input: Parameters<Interface["tools"]>[0]) {
+    const describeActor = Effect.fn("ToolRegistry.describeActor")(function* (input: ToolSelection, tool: Tool.Def) {
+      const enabled = (yield* config.get()).experimental?.enable_actor_tool !== false
+      const list = (yield* agents.list())
+        .filter(spawnableAgent)
+        .filter((item) =>
+          input.mentionedAgents?.includes(item.name) ||
+          (enabled && Permission.evaluate("actor", item.name, Agent.runtimePermission(input.agent, input.permission)).action !== "deny"),
+        )
+        .sort((a, b) => a.name.localeCompare(b.name))
+      if (!list.length) {
+        return {
+          description: "Manage existing actors by ID. Send messages to an actor or main. No new actors can be launched.",
+          parameters: actorControls,
+        }
+      }
+      return {
+        description: [
+          tool.description,
+          "Available agent types:",
+          ...list.map((item) => `- ${item.name}: ${item.description ?? "Only use when explicitly requested."}`),
+        ].join("\n"),
+        parameters: actorParameters(list.map((item) => item.name)),
+      }
+    })
+
+    // Keep named runtime dispatch (commands, workflows and system actors) independent
+    // of the tools a model can call directly or through exec.
+    const modelTools = Effect.fn("ToolRegistry.modelTools")(function* (explicitActor = false) {
+      const flags = (yield* config.get()).experimental
+      return (yield* all()).filter((tool) => {
+        if (tool.id === TaskTool.id) return flags?.enable_task_tool === true
+        if (tool.id === ActorTool.id) return explicitActor || flags?.enable_actor_tool !== false
+        return true
+      })
+    })
+
+    const available = Effect.fn("ToolRegistry.available")(function* (input: ToolSelection) {
       const useGPTTools = usesCodexMode(input.harness)
       // Only built-in media readers require support from the active model and adapter.
       const model = yield* provider
         .getModel(input.providerID, input.modelID)
         .pipe(Effect.catchDefect(() => Effect.succeed(undefined)))
       const builtin = new Set((yield* InstanceState.get(state)).builtin)
-      let filtered = (yield* all()).filter((tool) => {
+      let filtered = (yield* modelTools(Boolean(input.mentionedAgents?.length))).filter((tool) => {
         const mediaKind = builtin.has(tool) ? mediaToolKind(tool.id) : undefined
         if (mediaKind) return !useGPTTools && supportsMedia(model, mediaKind)
         if (tool.id === ToolScriptTool.id) return useGPTTools || Flag.MIMOCODE_ENABLE_EXEC_TOOL
@@ -365,8 +382,7 @@ export const layer = Layer.effect(
           tool.id === WriteTool.id ||
           tool.id === ReadTool.id ||
           tool.id === GrepTool.id ||
-          tool.id === GlobTool.id ||
-          tool.id === NotebookEditTool.id
+          tool.id === GlobTool.id
         )
           return !useGPTTools
 
@@ -407,51 +423,39 @@ export const layer = Layer.effect(
         )
       }
 
-      // No subagent may spawn further subagents. `actor` is the only tool that
-      // spawns/runs child agents, so mask it out for every `mode: "subagent"`
-      // agent — native (general/explore) AND user-config-defined, which default
-      // to `"*": "allow"` and would otherwise recurse. Gate on mode rather than
-      // agent name so a custom subagent cannot opt itself back in.
-      //
-      // SYSTEM_SPAWNED_AGENT_TYPES are exempt: they are spawned by the runtime,
-      // never by a model, so they pose no recursive-delegation risk. The
-      // exemption is also load-bearing for checkpoint-writer, a fork agent whose
-      // LLM-visible tool schema must stay byte-identical to its (primary) parent's
-      // captured ForkContext.tools or the prefix cache breaks — see ForkContext
-      // JSDoc in actor/spawn.ts. Its real tool authority is the actor.tools
-      // whitelist set in tryStartCheckpointWriter, which already omits `actor`.
-      if (!hasActorTool(input.agent)) {
-        filtered = filtered.filter((tool) => tool.id !== ActorTool.id)
+      // Project before rendering both direct tools and exec declarations.
+      const sendOnly = !input.preserveMembership && sendOnlyActor(input.agent)
+      if (sendOnly) {
+        filtered = filtered.map((tool) => tool.id === ActorTool.id ? { ...tool, ...subagentMessaging } : tool)
       }
 
-      return { filtered, useGPTTools }
+      return { filtered, useGPTTools, sendOnly }
     })
 
     // Late-bound ref (see tool-script-ref.ts): exec dispatches through the same
     // model- and agent-filtered definitions advertised by the outer tool set.
     // The optional fallback is only for direct tool tests without model context.
     const releaseToolScriptRegistry = bindToolScriptRef(toolScriptRegistry, (input) =>
-      input ? available(input).pipe(Effect.map((result) => result.filtered)) : all(),
+      input ? available(input).pipe(Effect.map((result) => result.filtered)) : modelTools(),
     )
     yield* Effect.addFinalizer(() => Effect.sync(releaseToolScriptRegistry))
 
     const registered: Interface["registered"] = Effect.fn("ToolRegistry.registered")(function* (input) {
       const availableTools = yield* available(input)
+      const builtinActor = (yield* InstanceState.get(state)).actor
 
       const definitions = yield* Effect.forEach(
         availableTools.filtered,
         Effect.fnUntraced(function* (tool: Tool.Def) {
           using _ = log.time(tool.id)
-          const output = {
-            description: tool.id === BashTool.id && availableTools.useGPTTools ? bashDescription(true) : tool.description,
-            parameters: tool.parameters,
-          }
+          const output = tool === builtinActor && !availableTools.useGPTTools
+            ? yield* describeActor(input, tool)
+            : { description: tool.description, parameters: tool.parameters }
           yield* plugin.trigger("tool.definition", { toolID: tool.id }, output)
           return {
             id: tool.id,
             description: [
               output.description,
-              tool.id === ActorTool.id ? yield* describeTask(input.agent) : undefined,
               tool.id === WorkflowTool.id ? yield* describeWorkflow() : undefined,
             ]
               .filter(Boolean)
@@ -466,7 +470,7 @@ export const layer = Layer.effect(
         { concurrency: "unbounded" },
       )
       if (!definitions.some((tool) => tool.id === ToolScriptTool.id)) return definitions
-      const declarations = yield* describeToolScript(definitions)
+      const declarations = yield* describeToolScript(definitions, availableTools.sendOnly)
       return definitions.map((tool) =>
         tool.id === ToolScriptTool.id ? { ...tool, description: `${tool.description}\n${declarations}` } : tool,
       )

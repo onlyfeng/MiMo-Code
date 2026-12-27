@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Layer } from "effect"
 import { eq, sql } from "drizzle-orm"
@@ -6,7 +7,7 @@ import { Config } from "../../src/config"
 import { Agent } from "../../src/agent/agent"
 import { Memory } from "../../src/memory"
 import { ActorRegistry } from "../../src/actor/registry"
-import { Actor, type AgentOutcome } from "../../src/actor/spawn"
+import { Actor, type AgentOutcome, type SpawnInput } from "../../src/actor/spawn"
 import { spawnRef } from "../../src/actor/spawn-ref"
 import { prefixCaptureRef, type PrefixCaptureFn } from "../../src/session/prefix-capture-ref"
 import { agentModelRef } from "../../src/session/agent-model-ref"
@@ -45,6 +46,8 @@ const spawnLog: {
     mode: string
     forkContext?: unknown
     forkModelID?: string
+    task: string
+    tools?: SpawnInput["tools"]
     model?: { providerID: string; modelID: string }
   }
 } = { count: 0 }
@@ -77,6 +80,8 @@ const recordingActor = Layer.effect(
             mode: input.mode,
             forkContext: input.forkContext,
             forkModelID: input.forkContext?.model.modelID,
+            task: input.task,
+            tools: input.tools,
             model: input.model,
           }
           const outcome = yield* Deferred.make<AgentOutcome>()
@@ -309,6 +314,8 @@ describe("checkpoint writer forkContext shape per mode", () => {
 
           const svc = yield* SessionCheckpoint.Service
           const { info, u2 } = yield* seedFourMessages()
+          const tasks = yield* TaskRegistry.Service
+          const task = yield* tasks.create({ session_id: info.id, summary: "Parent task example" })
 
           const outcome = yield* svc.tryStartCheckpointWriter({
             sessionID: info.id,
@@ -316,6 +323,10 @@ describe("checkpoint writer forkContext shape per mode", () => {
             promptOps: {} as never,
           })
           expect(outcome).toBe("started")
+
+          expect(spawnLog.lastInput?.sessionID).not.toBe(info.id)
+          expect(spawnLog.lastInput?.task).toContain(task.summary)
+          expect(spawnLog.lastInput?.tools).not.toContain("task")
 
           // Capture invoked exactly once — for the parent's watermark slice.
           expect(captureLog.calls.length).toBe(1)
@@ -1015,3 +1026,4 @@ for (const fork of [true, false]) {
     ),
   )
 }
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

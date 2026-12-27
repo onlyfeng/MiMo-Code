@@ -1,5 +1,5 @@
 import z from "zod"
-import { Effect, Option } from "effect"
+import { Effect, Option, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
 import * as Tool from "./tool"
 import TurndownService from "turndown"
@@ -12,27 +12,26 @@ const DEFAULT_TIMEOUT = 30 * 1000 // 30 seconds
 const MAX_TIMEOUT = 120 * 1000 // 2 minutes
 const MAX_REDIRECTS = 10
 
+const DEFAULT_FORMAT = "markdown"
 const parameters = z.object({
-  url: z.string().describe("The URL to fetch content from"),
-  format: z
-    .enum(["text", "markdown", "html"])
-    .default("markdown")
-    .describe("The format to return the content in (text, markdown, or html). Defaults to markdown."),
-  timeout: z.number().describe("Optional timeout in seconds (max 120)").optional(),
+  url: z.string(),
+  format: z.enum(["text", "markdown", "html"]).optional().meta({ default: DEFAULT_FORMAT }),
+  timeout: z.number().optional(),
 })
 
 export const WebFetchTool = Tool.define(
   "webfetch",
   Effect.gen(function* () {
-    const http = yield* HttpClient.HttpClient
+    const http = HttpClient.withScope(yield* HttpClient.HttpClient)
 
     return {
       description: DESCRIPTION,
       parameters,
-      execute: (params: z.infer<typeof parameters>, ctx: Tool.Context) =>
+      execute: (params: z.input<typeof parameters>, ctx: Tool.Context) =>
         Effect.gen(function* () {
           assertHttpUrl(params.url)
           yield* Effect.promise(() => assertSafeUrl(params.url))
+          const format = params.format ?? DEFAULT_FORMAT
 
           const ask = (url: string) =>
             ctx.ask({
@@ -41,7 +40,7 @@ export const WebFetchTool = Tool.define(
               always: ["*"],
               metadata: {
                 url,
-                format: params.format,
+                format,
                 timeout: params.timeout,
               },
             })
@@ -52,7 +51,7 @@ export const WebFetchTool = Tool.define(
 
           // Build Accept header based on requested format with q parameters for fallbacks
           let acceptHeader = "*/*"
-          switch (params.format) {
+          switch (format) {
             case "markdown":
               acceptHeader = "text/markdown;q=1.0, text/x-markdown;q=0.9, text/plain;q=0.8, text/html;q=0.7, */*;q=0.1"
               break
@@ -84,7 +83,7 @@ export const WebFetchTool = Tool.define(
           const fetchUrl = (
             url: string,
             redirects = 0,
-          ): Effect.Effect<HttpClientResponse.HttpClientResponse, unknown> =>
+          ): Effect.Effect<HttpClientResponse.HttpClientResponse, unknown, import("effect").Scope.Scope> =>
             Effect.gen(function* () {
               const browserResponse = yield* executeRequest(url, headers)
               const response =
@@ -107,27 +106,39 @@ export const WebFetchTool = Tool.define(
               return yield* HttpClientResponse.filterStatusOk(response)
             })
 
-          const response = yield* fetchUrl(params.url).pipe(
-            Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.die(new Error("Request timed out")) }),
-          )
+          const { body, contentType } = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const response = yield* fetchUrl(params.url)
+              const tooLarge = () => Effect.fail(new Error("Response too large (exceeds 5MB limit)"))
+              if (Number(response.headers["content-length"]) > MAX_RESPONSE_SIZE) return yield* tooLarge()
 
-          // Check content length
-          const contentLength = response.headers["content-length"]
-          if (contentLength && parseInt(contentLength) > MAX_RESPONSE_SIZE) {
-            throw new Error("Response too large (exceeds 5MB limit)")
-          }
+              const contentType = response.headers["content-type"] ?? ""
+              let buffer = Buffer.alloc(0)
+              let size = 0
+              if (response.status !== 204 && response.status !== 205) {
+                yield* Stream.runForEach(response.stream, (chunk) => {
+                  const next = size + chunk.byteLength
+                  if (next > MAX_RESPONSE_SIZE) return tooLarge()
+                  if (next > buffer.length) {
+                    const capacity = Math.min(MAX_RESPONSE_SIZE, Math.max(next, buffer.length * 2, 8192))
+                    const grown = Buffer.allocUnsafe(capacity)
+                    buffer.copy(grown, 0, 0, size)
+                    buffer = grown
+                  }
+                  buffer.set(chunk, size)
+                  size = next
+                  return Effect.void
+                })
+              }
+              return { body: buffer.subarray(0, size), contentType }
+            }),
+          ).pipe(Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.die(new Error("Request timed out")) }))
 
-          const arrayBuffer = yield* response.arrayBuffer
-          if (arrayBuffer.byteLength > MAX_RESPONSE_SIZE) {
-            throw new Error("Response too large (exceeds 5MB limit)")
-          }
-
-          const contentType = response.headers["content-type"] || ""
           const mime = contentType.split(";")[0]?.trim().toLowerCase() || ""
           const title = `${params.url} (${contentType})`
 
           if (isImageAttachment(mime)) {
-            const base64Content = Buffer.from(arrayBuffer).toString("base64")
+            const base64Content = body.toString("base64")
             return {
               title,
               output: "Image fetched successfully",
@@ -142,10 +153,10 @@ export const WebFetchTool = Tool.define(
             }
           }
 
-          const content = new TextDecoder().decode(arrayBuffer)
+          const content = new TextDecoder().decode(body)
 
           // Handle content based on requested format and actual content type
-          switch (params.format) {
+          switch (format) {
             case "markdown":
               if (contentType.includes("text/html")) {
                 const markdown = convertHTMLToMarkdown(content)

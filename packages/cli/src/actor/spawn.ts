@@ -273,7 +273,7 @@ export interface SpawnInput {
   // Carries the exact generation's cleanup across the caller's yield boundary.
   onAdmitted?: (result: SpawnResult) => void
   parentActorID?: string
-  task_id?: string // Spec ②: bound user-task ID for postStop progress.md validation
+  task_id?: string // Bound user-task ID for automatic progress recording
   // Peer-only: directory the child session runs in. When set, the child's work
   // fiber is bound to that directory's Instance (via InstanceRef) so all its
   // file tools / write boundary resolve against it — i.e. real isolation. A

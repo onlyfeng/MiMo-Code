@@ -55,7 +55,7 @@ const canNest = (def: Tool.Def) => {
 }
 
 const ExecCommandParameters = z.strictObject({
-  cmd: z.string().describe("Shell command to execute."),
+  cmd: z.string().min(1).describe("Shell command to execute."),
   yield_time_ms: z.number().int().positive().optional().describe("Command timeout in milliseconds; defaults to 10000."),
   max_output_tokens: z.number().int().positive().optional().describe("Inline output token budget; defaults to 10000."),
   workdir: z.string().optional().describe("Working directory; prefer an absolute path."),
@@ -101,8 +101,8 @@ function execCommandArgs(args: unknown) {
     command: input.cmd,
     timeout: input.yield_time_ms ?? EXEC_COMMAND_DEFAULT_YIELD_TIME_MS,
     max_output_tokens: input.max_output_tokens ?? EXEC_COMMAND_DEFAULT_MAX_OUTPUT_TOKENS,
-    workdir: input.workdir,
-    description: description.length > 80 ? `${description.slice(0, 77)}...` : description,
+    ...(input.workdir ? { workdir: input.workdir } : {}),
+    ...(input.description ? { description: description.slice(0, 80) } : {}),
   }
 }
 

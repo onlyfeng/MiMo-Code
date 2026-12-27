@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Layer } from "effect"
 import { Bus } from "../../src/bus"
@@ -271,3 +272,5 @@ describe("SessionCheckpoint.tryStartCheckpointWriter main-slice", () => {
     ),
   )
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

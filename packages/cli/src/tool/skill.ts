@@ -10,7 +10,8 @@ import { renderSkillContent } from "./skill-content"
 import DESCRIPTION from "./skill.txt"
 
 const Parameters = z.object({
-  name: z.string().describe("The name of the skill from available_skills"),
+  skill: z.string(),
+  args: z.string().optional(),
 })
 
 export const SkillTool = Tool.define(
@@ -42,20 +43,20 @@ export const SkillTool = Tool.define(
           const authorized = Effect.fnUntraced(function* () {
             return yield* skill.available({ ...agent, permission })
           })
-          let info = (yield* authorized()).find((item) => item.name === params.name)
+          let info = (yield* authorized()).find((item) => item.name === params.skill)
           if (!info) {
             yield* skill.refresh()
-            info = (yield* authorized()).find((item) => item.name === params.name)
+            info = (yield* authorized()).find((item) => item.name === params.skill)
           }
           if (!info) {
             // A common miss: the name is a built-in WORKFLOW, not a skill (e.g.
             // the user said "run the naming workflow"). Redirect instead of
             // dead-ending, so the model calls the workflow tool rather than
             // giving up and improvising.
-            if (BuiltinWorkflow.get(params.name)) {
+            if (BuiltinWorkflow.get(params.skill)) {
               throw new Error(
-                `"${params.name}" is a built-in WORKFLOW, not a skill. Run it with the workflow tool: ` +
-                  `workflow({ operation: "run", name: "${params.name}", args: { ... } }). Do NOT use the skill tool for it.`,
+                `"${params.skill}" is a built-in WORKFLOW, not a skill. Run it with the workflow tool: ` +
+                  `workflow({ operation: "run", name: "${params.skill}", args: { ... } }). Do NOT use the skill tool for it.`,
               )
             }
             // Use the same permission-filtered set as the catalog reminder,
@@ -63,7 +64,7 @@ export const SkillTool = Tool.define(
             const names = (yield* skill.modelInvocable({ ...agent, permission }))
               .map((item) => item.name)
               .join(", ")
-            throw new Error(`Skill "${params.name}" not found. Available skills: ${names || "none"}`)
+            throw new Error(`Skill "${params.skill}" not found. Available skills: ${names || "none"}`)
           }
 
           // Model reachability gate. The user can still load this skill by
@@ -79,12 +80,12 @@ export const SkillTool = Tool.define(
 
           yield* ctx.ask({
             permission: "skill",
-            patterns: [params.name],
-            always: [params.name],
+            patterns: [params.skill],
+            always: [params.skill],
             metadata: {},
           })
 
-          const rendered = yield* renderSkillContent(info, rg, ctx.abort)
+          const rendered = yield* renderSkillContent(info, rg, ctx.abort, params.args)
 
           return {
             title: `Loaded skill: ${info.name}`,

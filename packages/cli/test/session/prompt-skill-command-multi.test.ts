@@ -464,6 +464,10 @@ describe("skill command with additional mentions", () => {
       ),
     30_000,
   )
+})
+
+describe("skill catalog inheritance with memory enabled", () => {
+  withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })
 
   // FC-005: a session pinned by the fork's schema-3 layout gets its exact
   // non-catalog bytes back after upgrade. The legacy-records migration drops
@@ -618,7 +622,9 @@ describe("skill command with additional mentions", () => {
       ),
     30_000,
   )
+})
 
+describe("skill command visibility and invocation", () => {
   it.live(
     "does not catalog or auto-load skills denied by session permission",
     () =>

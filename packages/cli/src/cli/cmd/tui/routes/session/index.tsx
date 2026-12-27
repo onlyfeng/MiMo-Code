@@ -41,6 +41,7 @@ import {
   type RecoverCandidate,
 } from "./recover-flow"
 import { verifySessionRenderable, type SessionActorInput } from "@/session/visibility"
+import { AttachmentBlob } from "@/session/attachment-blob"
 import type { Tool } from "@/tool"
 import type { ReadTool } from "@/tool/read"
 import type { WriteTool } from "@/tool/write"
@@ -100,7 +101,6 @@ import { usePromptRef } from "../../context/prompt"
 import { useExit } from "../../context/exit"
 import { Filesystem } from "@/util"
 import { trimDiff } from "@/util/trim-diff"
-import { Global } from "@/global"
 import { PermissionPrompt } from "./permission"
 import { QuestionPrompt } from "./question"
 import { DialogExportOptions } from "../../ui/dialog-export-options"
@@ -2251,7 +2251,9 @@ function ToolPart(props: { last: boolean; part: ToolPart; message: AssistantMess
       return dispatched()?.input ?? props.part.state.input ?? {}
     },
     get output() {
-      return props.part.state.status === "completed" ? props.part.state.output : undefined
+      return props.part.state.status === "completed"
+        ? AttachmentBlob.resolveDisplayOutput(props.part.state.output, props.part.state.metadata)
+        : undefined
     },
     get permission() {
       const permissions = sync.data.permission[props.message.sessionID] ?? []
@@ -2344,7 +2346,7 @@ type ToolProps<T> = {
   part: ToolPart
   message: AssistantMessage
 }
-function PlanExit(props: ToolProps<any>) {
+function PlanExit(props: ToolProps<typeof import("@/tool/plan").PlanExitTool>) {
   const { theme } = useTheme()
   const dismissed = createMemo(
     () => props.part.state.status === "completed" && props.part.state.metadata?.switched === false,
@@ -2450,7 +2452,7 @@ function ExecSubtoolRow(props: {
           time: state.time,
         } : state.status === "completed" ? {
           title: state.title ?? props.part.tool,
-          output: state.output ?? "",
+          output: AttachmentBlob.resolveDisplayOutput(state.output ?? "", state.metadata),
           metadata: state.metadata ?? {},
           time: { start: state.time.start, end: state.time.end ?? state.time.start },
           ...(state.attachments ? { attachments: state.attachments } : {}),
@@ -3182,9 +3184,15 @@ function hasLongDisplayLine(content: string) {
 function Bash(props: ToolProps<typeof BashTool>) {
   const { theme } = useTheme()
   const ctx = use()
-  const sync = useSync()
   const isRunning = createMemo(() => props.part.state.status === "running")
-  const output = createMemo(() => stripAnsi(props.metadata.output?.trim() ?? ""))
+  const output = createMemo(() =>
+    stripAnsi(
+      (typeof props.metadata.output === "string"
+        ? AttachmentBlob.resolveDisplayOutput(props.metadata.output, props.metadata)
+        : ""
+      ).trim(),
+    ),
+  )
   const [expanded, setExpanded] = createSignal(false)
   const columns = createMemo(() => Collapse.columns(ctx.width))
   const overflow = createMemo(() => Collapse.rows(output(), columns()) > TOOL_BLOCK_COLLAPSE_MAX_ROWS)
@@ -3193,36 +3201,11 @@ function Bash(props: ToolProps<typeof BashTool>) {
     return Collapse.clip(output(), columns(), TOOL_BLOCK_COLLAPSE_MAX_ROWS)
   })
 
-  const workdirDisplay = createMemo(() => {
-    const workdir = props.input.workdir
-    if (!workdir || workdir === ".") return undefined
-
-    const base = sync.path.directory
-    if (!base) return undefined
-
-    const absolute = path.resolve(base, workdir)
-    if (absolute === base) return undefined
-
-    const home = Global.Path.home
-    if (!home) return absolute
-
-    const match = absolute === home || absolute.startsWith(home + path.sep)
-    return match ? absolute.replace(home, "~") : absolute
-  })
-
-  const title = createMemo(() => {
-    const desc = props.input.description ?? "Shell"
-    const wd = workdirDisplay()
-    const prefix = props.tool === "exec_command" ? "# exec_command" : `# ${desc}`
-    if (!wd || (props.tool !== "exec_command" && desc.includes(wd))) return prefix
-    return `${prefix} in ${wd}`
-  })
-
   return (
     <Switch>
       <Match when={props.metadata.output !== undefined}>
         <BlockTool
-          title={title()}
+          title={props.tool === "exec_command" ? "# exec_command" : "# Shell"}
           part={props.part}
           spinner={isRunning()}
           onClick={overflow() ? () => setExpanded((prev) => !prev) : undefined}
@@ -3803,9 +3786,10 @@ function Question(props: ToolProps<typeof QuestionTool>) {
 }
 
 function Skill(props: ToolProps<typeof SkillTool>) {
+  const name = () => props.input.skill ?? props.metadata.name
   return (
-    <InlineTool icon="→" pending="Loading skill..." complete={props.input.name} part={props.part}>
-      Skill "{props.input.name}"
+    <InlineTool icon="→" pending="Loading skill..." complete={name()} part={props.part}>
+      Skill "{name()}"
     </InlineTool>
   )
 }

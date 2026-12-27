@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { afterEach, describe, expect, mock, test } from "bun:test"
 import { Context, Effect, Layer } from "effect"
 import { Bus } from "../../src/bus"
@@ -1008,3 +1009,5 @@ describe("defaultThresholdsFor (Part 2 density)", () => {
     }
   })
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

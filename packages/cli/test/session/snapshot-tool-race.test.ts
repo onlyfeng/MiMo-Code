@@ -262,7 +262,6 @@ it.live("tool execution produces non-empty session diff (snapshot race)", () =>
       const command = `echo 'snapshot race test content' > ${path.join(dir, "race-test.txt")}`
       yield* llm.tool("bash", {
         command,
-        description: "create test file",
       })
       yield* llm.text("done")
 

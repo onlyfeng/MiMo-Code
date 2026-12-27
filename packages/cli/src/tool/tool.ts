@@ -9,6 +9,11 @@ import { RecoverableError } from "./recoverable"
 import { Agent } from "@/agent/agent"
 import { isRecord } from "@/util/record"
 
+export function mentionedAgents(messages: MessageV2.WithParts[]) {
+  const user = messages.findLast((message) => message.info.role === "user")
+  return user?.parts.flatMap((part) => (part.type === "agent" ? [part.name] : [])) ?? []
+}
+
 export interface Metadata {
   [key: string]: any
 }
@@ -35,6 +40,7 @@ export type Context<M extends Metadata = Metadata> = {
   agent: string
   actorID?: string
   taskId?: string
+  mentionedAgents?: readonly string[]
   abort: AbortSignal
   callID?: string
   extra?: { [key: string]: unknown }

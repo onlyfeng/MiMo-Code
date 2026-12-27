@@ -1,11 +1,11 @@
 import z from "zod"
 import { childProcessEnv } from "@/util/child-process-env"
 import os from "os"
+import { ProcessSignalError } from "@/effect/cross-spawn-spawner"
 import { createWriteStream, existsSync, realpathSync } from "node:fs"
 import * as Tool from "./tool"
 import path from "path"
 import DESCRIPTION from "./bash.txt"
-import GPT_DESCRIPTION from "./bash.gpt.txt"
 import { Log } from "../util"
 import { Instance } from "../project/instance"
 import { lazy } from "@/util/lazy"
@@ -16,6 +16,7 @@ import { fileURLToPath } from "url"
 import { Flag } from "@/flag/flag"
 import { Shell } from "@/shell/shell"
 
+import { ToolResultError } from "./result-error"
 import { SessionCwd } from "./session-cwd"
 import * as MergeConflict from "./merge-conflict-notice"
 import { BashArity } from "@/permission/arity"
@@ -23,14 +24,14 @@ import { Permission } from "@/permission"
 import * as Truncate from "./truncate"
 import { Plugin } from "@/plugin"
 import { Git } from "@/git"
-import { Effect, Fiber, Stream } from "effect"
+import { Deferred, Effect, Fiber, Stream } from "effect"
 import { ChildProcess } from "effect/unstable/process"
 import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
-import * as BashInteractive from "./bash-interactive"
 import * as BashTokenEfficient from "./bash_token_efficient_pipeline"
 import * as BashTokenEfficientHeuristic from "./bash_token_efficient_heuristic"
 
 const MAX_METADATA_LENGTH = 30_000
+export const METADATA_THROTTLE_MS = 150
 export const DEFAULT_MAX_OUTPUT_TOKENS = 30_000
 const DEFAULT_TIMEOUT = Flag.MIMOCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS || 2 * 60 * 1000
 const PS = new Set(["powershell", "pwsh"])
@@ -107,20 +108,6 @@ const FILES = new Set([
 const FLAGS = new Set(["-destination", "-literalpath", "-path"])
 const SWITCHES = new Set(["-confirm", "-debug", "-force", "-nonewline", "-recurse", "-verbose", "-whatif"])
 
-export function bashDescription(gpt = false) {
-  const name = Shell.name(Shell.acceptable())
-  const chaining =
-    name === "powershell"
-      ? "If the commands depend on each other and must run sequentially, avoid '&&' in this shell because Windows PowerShell 5.1 does not support it. Use PowerShell conditionals such as `cmd1; if ($?) { cmd2 }` when later commands must depend on earlier success."
-      : "If the commands depend on each other and must run sequentially, use a single `bash` call with '&&' to chain them together (e.g., `git add . && git commit -m \"message\" && git push`). For instance, if one operation must complete before another starts (like mkdir before cp, or git add before git commit), run these operations sequentially in one command instead of assuming they will interleave correctly across calls."
-  return (gpt ? GPT_DESCRIPTION : DESCRIPTION)
-    .replaceAll("${directory}", Instance.directory)
-    .replaceAll("${os}", process.platform)
-    .replaceAll("${shell}", name)
-    .replaceAll("${chaining}", chaining)
-    .replaceAll("${maxTokens}", String(DEFAULT_MAX_OUTPUT_TOKENS))
-}
-
 // Irreversible file/directory removal commands. Names are matched
 // case-insensitively for PowerShell; bash is case-sensitive.
 const DELETE_COMMANDS = new Set([
@@ -151,34 +138,12 @@ const GIT_DESTRUCTIVE = new Map<string, Set<string>>([
   ["stash", new Set(["drop", "clear"])],
 ])
 
-const Parameters = z.object({
-  command: z.string().describe("The command to execute"),
-  timeout: z.number().describe("Optional timeout in milliseconds").optional(),
-  max_output_tokens: z
-    .number()
-    .int()
-    .positive()
-    .describe(
-      `Maximum approximate tokens returned inline. Defaults to ${DEFAULT_MAX_OUTPUT_TOKENS}. Full output is saved to tool storage when this limit is exceeded.`,
-    )
-    .optional(),
-  workdir: z
-    .string()
-    .describe(
-      `Working directory for the command.`,
-    )
-    .optional(),
-  interactive: z
-    .boolean()
-    .describe(
-      "Set to true when the command requires user interaction (password input, y/N confirmation, SSH key passphrase, etc). The terminal will be handed to the user for direct interaction.",
-    )
-    .optional(),
-  description: z
-    .string()
-    .describe(
-      "Clear, concise description of what this command does in 5-10 words. Examples:\nInput: ls\nOutput: Lists files in current directory\n\nInput: git status\nOutput: Shows working tree status\n\nInput: npm install\nOutput: Installs package dependencies\n\nInput: mkdir foo\nOutput: Creates directory 'foo'",
-    ),
+const Parameters = z.strictObject({
+  command: z.string().min(1),
+  workdir: z.string().optional(),
+  description: z.string().optional(),
+  timeout: z.number().int().positive().optional(),
+  max_output_tokens: z.number().int().positive().optional(),
 })
 
 type Part = {
@@ -392,10 +357,11 @@ function tail(text: string, maxBytes: number) {
   for (let i = lines.length - 1; i >= 0; i--) {
     const size = Buffer.byteLength(lines[i], "utf-8") + (out.length > 0 ? 1 : 0)
     if (bytes + size > maxBytes) {
-      if (out.length === 0) {
-        const buf = Buffer.from(lines[i], "utf-8")
-        let start = buf.length - maxBytes
-        if (start < 0) start = 0
+      // A final newline alone is not a useful tail. Keep the suffix of the long line.
+      if (out.length === 0 || (out.length === 1 && out[0] === "")) {
+        const buf = Buffer.from(lines[i].replace(/\r$/, ""), "utf-8")
+        let start = Math.max(0, buf.length - maxBytes)
+        out.length = 0
         while (start < buf.length && (buf[start] & 0xc0) === 0x80) start++
         out.unshift(buf.subarray(start).toString("utf-8"))
       }
@@ -479,6 +445,56 @@ const askDelete = Effect.fn("BashTool.askDelete")(function* (ctx: Tool.Context, 
     }),
   )
 })
+
+function pipelineCommand(command: string, name: string, root: Node) {
+  if ((name !== "bash" && name !== "zsh") || !command.includes("|")) return command
+  const pipelines = root.descendantsOfType("pipeline")
+  if (!pipelines.length) return command
+
+  // Keep explicit status inspection intact. Never edit a partially parsed script.
+  const prefix = "set -o pipefail\n"
+  if (root.hasError || /\$\{?(?:PIPESTATUS|pipestatus)\b/.test(command)) return prefix + command
+  if (
+    command.includes("pipefail") &&
+    commands(root).some((node) => /^(?:set|setopt|unsetopt)\s.*\bpipefail\b/.test(node.text))
+  ) return command
+
+  // Filter expected statuses in the producing stage, before the shell evaluates
+  // && / ||. Inspect $? after the stage. Putting it on the left of || disables
+  // errexit inside functions and subshells, even when they set -e themselves.
+  const edits: { at: number; text: string }[] = []
+  const seen = new Set<number>()
+  function stages(node: Node | null): Node[] {
+    if (!node || node.type === "comment") return []
+    // A redirect can group earlier stages or a leading "cd ... &&" into its body.
+    if (node.type === "redirected_statement") return stages(node.childForFieldName("body"))
+    if (node.type === "list") return stages(node.lastNamedChild)
+    if (node.type !== "pipeline") return [node]
+    seen.add(node.id)
+    return node.namedChildren.flatMap(stages)
+  }
+  for (const pipeline of pipelines) {
+    if (!pipeline || seen.has(pipeline.id)) continue
+    let beforeHead = false
+    const chain = stages(pipeline)
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const stage = chain[i]
+      if (stage.type !== "command" && stage.type !== "subshell") continue
+      const tool = stage.childForFieldName("name")?.text.split("/").pop()
+      const codes: number[] = []
+      if (beforeHead) codes.push(141)
+      if (tool === "grep" && i < chain.length - 1) codes.push(1)
+      if (tool === "head") beforeHead = true
+      if (!codes.length) continue
+      edits.push({ at: stage.startIndex, text: "{ " })
+      edits.push({ at: stage.endIndex, text: `; case $? in 0|${codes.join("|")}) : ;; *) exit $? ;; esac; }` })
+    }
+  }
+  for (const edit of edits.sort((a, b) => b.at - a.at)) {
+    command = command.slice(0, edit.at) + edit.text + command.slice(edit.at)
+  }
+  return prefix + command
+}
 
 function cmd(shell: string, name: string, command: string, cwd: string, env: NodeJS.ProcessEnv) {
   if (process.platform === "win32" && PS.has(name)) {
@@ -744,6 +760,7 @@ export const BashTool = Tool.define(
         shell: string
         name: string
         command: string
+        root: Node
         cwd: string
         env: NodeJS.ProcessEnv
         timeout: number
@@ -754,18 +771,81 @@ export const BashTool = Tool.define(
       ctx: Tool.Context,
     ) {
       const bytes = input.maxOutputTokens * 4
+      const halfBytes = Math.floor(bytes / 2)
       const keep = bytes * 2
       let full = ""
+      let fullBytes = 0
       let first = ""
+      let firstBytes = 0
+      let firstFull = halfBytes <= 0
       let last = ""
-      const list: Chunk[] = []
+      let list: (Chunk | undefined)[] = []
+      let listHead = 0
       let used = 0
       let total = 0
+      let previewChunks: (string | undefined)[] = []
+      let previewHead = 0
+      let previewChars = 0
+      let previewTruncated = false
       let file = ""
       let sink: ReturnType<typeof createWriteStream> | undefined
       let cut = false
       let expired = false
       let aborted = false
+      let signal: NodeJS.Signals | undefined
+
+      const pushPreviewChunk = (chunk: string) => {
+        if (!chunk) return
+        if (chunk.length > MAX_METADATA_LENGTH) {
+          previewChunks = [chunk.slice(-MAX_METADATA_LENGTH)]
+          previewHead = 0
+          previewChars = MAX_METADATA_LENGTH
+          previewTruncated = true
+          return
+        }
+        previewChunks.push(chunk)
+        previewChars += chunk.length
+        while (
+          previewChunks.length - previewHead > 1 &&
+          previewChars - (previewChunks[previewHead]?.length ?? 0) >= MAX_METADATA_LENGTH
+        ) {
+          previewChars -= previewChunks[previewHead]!.length
+          previewChunks[previewHead] = undefined
+          previewHead++
+          previewTruncated = true
+        }
+        if (previewHead >= 1024 && previewHead * 2 >= previewChunks.length) {
+          previewChunks = previewChunks.slice(previewHead)
+          previewHead = 0
+        }
+      }
+
+      const buildPreview = () => {
+        if (previewChars === 0) return ""
+        let joined: string
+        if (previewChunks.length - previewHead === 1) {
+          joined = previewChunks[previewHead] ?? ""
+        } else {
+          const acc: string[] = []
+          for (let i = previewHead; i < previewChunks.length; i++) {
+            const c = previewChunks[i]
+            if (c) acc.push(c)
+          }
+          joined = acc.join("")
+        }
+        if (!previewTruncated && joined.length <= MAX_METADATA_LENGTH) {
+          previewChunks = [joined]
+          previewHead = 0
+          previewChars = joined.length
+          return joined
+        }
+        const tailText = joined.slice(-MAX_METADATA_LENGTH)
+        previewChunks = [tailText]
+        previewHead = 0
+        previewChars = tailText.length
+        previewTruncated = true
+        return "...\n\n" + tailText
+      }
 
       yield* ctx.metadata({
         metadata: {
@@ -776,31 +856,105 @@ export const BashTool = Tool.define(
 
       const code: number | null = yield* Effect.scoped(
         Effect.gen(function* () {
-          const handle = yield* spawner.spawn(cmd(input.shell, input.name, input.command, input.cwd, input.env))
+          const command = pipelineCommand(input.command, input.name, input.root)
+          const handle = yield* spawner.spawn(cmd(input.shell, input.name, command, input.cwd, input.env))
+
+          const finished = Deferred.makeUnsafe<void>()
+          let isFinished = false
+          let wake = Deferred.makeUnsafe<void>()
+          let wakeSignaled = false
+          let metadataDirty = false
+          let lastEmittedAt = -Infinity
+
+          const signalWake = () =>
+            Effect.suspend(() => {
+              if (wakeSignaled) return Effect.void
+              wakeSignaled = true
+              return Deferred.succeed(wake, undefined).pipe(Effect.asVoid)
+            })
+
+          const emitMetadata = () =>
+            Effect.suspend(() => {
+              if (!metadataDirty) return Effect.void
+              metadataDirty = false
+              const snapshot = buildPreview()
+              last = snapshot
+              lastEmittedAt = performance.now()
+              return ctx.metadata({
+                metadata: {
+                  output: snapshot,
+                  description: input.description,
+                },
+              })
+            })
+
+          const metadataFlusher = yield* Effect.forkScoped(
+            Effect.gen(function* () {
+              while (!isFinished) {
+                const done = yield* Effect.raceFirst(
+                  Deferred.await(wake).pipe(Effect.as(false)),
+                  Deferred.await(finished).pipe(Effect.as(true)),
+                )
+                if (done || isFinished) break
+                wake = Deferred.makeUnsafe<void>()
+                wakeSignaled = false
+                if (!metadataDirty) continue
+                const wait = METADATA_THROTTLE_MS - (performance.now() - lastEmittedAt)
+                if (wait > 0) {
+                  yield* Effect.raceFirst(
+                    Effect.sleep(`${wait} millis`),
+                    Deferred.await(finished),
+                  )
+                }
+                if (metadataDirty) {
+                  yield* emitMetadata()
+                }
+              }
+              if (metadataDirty) {
+                yield* emitMetadata()
+              }
+            }),
+          )
 
           const output = yield* Effect.forkScoped(
             Stream.runForEach(Stream.decodeText(handle.all), (chunk) => {
               const size = Buffer.byteLength(chunk, "utf-8")
               total += size
-              if (Buffer.byteLength(first, "utf-8") < Math.floor(bytes / 2)) {
-                first = headBytes(first + chunk, Math.floor(bytes / 2))
+              if (!firstFull) {
+                if (firstBytes + size <= halfBytes) {
+                  first += chunk
+                  firstBytes += size
+                  if (firstBytes === halfBytes) firstFull = true
+                } else {
+                  first = headBytes(first + chunk, halfBytes)
+                  firstBytes = Buffer.byteLength(first, "utf-8")
+                  firstFull = true
+                }
               }
               list.push({ text: chunk, size })
               used += size
-              while (used > keep && list.length > 1) {
-                const item = list.shift()
+              while (used > keep && list.length - listHead > 1) {
+                const item = list[listHead]
                 if (!item) break
+                list[listHead] = undefined
+                listHead++
                 used -= item.size
                 cut = true
               }
+              if (listHead >= 1024 && listHead * 2 >= list.length) {
+                list = list.slice(listHead)
+                listHead = 0
+              }
 
-              last = preview(last + chunk)
+              pushPreviewChunk(chunk)
+              metadataDirty = true
 
               if (file) {
                 sink?.write(chunk)
               } else {
                 full += chunk
-                if (Buffer.byteLength(full, "utf-8") > bytes) {
+                fullBytes += size
+                if (fullBytes > bytes) {
                   return trunc.write(full).pipe(
                     Effect.andThen((next) =>
                       Effect.sync(() => {
@@ -808,26 +962,15 @@ export const BashTool = Tool.define(
                         cut = true
                         sink = createWriteStream(next, { flags: "a" })
                         full = ""
+                        fullBytes = 0
                       }),
                     ),
-                    Effect.andThen(
-                      ctx.metadata({
-                        metadata: {
-                          output: last,
-                          description: input.description,
-                        },
-                      }),
-                    ),
+                    Effect.andThen(() => signalWake()),
                   )
                 }
               }
 
-              return ctx.metadata({
-                metadata: {
-                  output: last,
-                  description: input.description,
-                },
-              })
+              return signalWake()
             }),
           )
 
@@ -840,8 +983,18 @@ export const BashTool = Tool.define(
 
           const timeout = Effect.sleep(`${input.timeout + 100} millis`)
 
-          const exit = yield* Effect.raceAll([
-            handle.exitCode.pipe(Effect.map((code) => ({ kind: "exit" as const, code }))),
+          // A failed exitCode must settle the race before the timeout can mask it.
+          const exit = yield* Effect.raceAllFirst([
+            handle.exitCode.pipe(
+              Effect.map((code) => ({ kind: "exit" as const, code })),
+              Effect.catch((error) => {
+                const cause = error.cause
+                if (!(cause instanceof ProcessSignalError)) return Effect.fail(error)
+                const number = os.constants.signals[cause.signal]
+                if (number == null) return Effect.fail(error)
+                return Effect.succeed({ kind: "signal" as const, code: 128 + number, signal: cause.signal })
+              }),
+            ),
             abort.pipe(Effect.map(() => ({ kind: "abort" as const, code: null }))),
             timeout.pipe(Effect.map(() => ({ kind: "timeout" as const, code: null }))),
           ])
@@ -855,10 +1008,20 @@ export const BashTool = Tool.define(
             yield* handle.kill({ forceKillAfter: "3 seconds" }).pipe(Effect.orDie)
           }
 
-          if (exit.kind === "exit") yield* Fiber.join(output)
-          return exit.kind === "exit" ? exit.code : null
+          if (exit.kind === "signal") signal = exit.signal
+          if (exit.kind === "exit" || exit.kind === "signal") {
+            yield* Fiber.join(output)
+          } else {
+            yield* Fiber.interrupt(output)
+          }
+          isFinished = true
+          yield* Deferred.succeed(finished, undefined)
+          yield* Fiber.join(metadataFlusher)
+          return exit.code
         }),
       ).pipe(Effect.orDie)
+
+      last = buildPreview()
 
       const meta: string[] = []
       if (expired) {
@@ -868,8 +1031,14 @@ export const BashTool = Tool.define(
             : `bash tool terminated command after exceeding timeout ${input.timeout} ms. If this command is expected to take longer and is not waiting for interactive input, retry with a larger timeout value in milliseconds.`,
         )
       }
+      if (signal) meta.push(`Command terminated by signal ${signal}`)
       if (aborted) meta.push("User aborted the command")
-      const raw = list.map((item) => item.text).join("")
+      const tailParts: string[] = []
+      for (let i = listHead; i < list.length; i++) {
+        const item = list[i]
+        if (item) tailParts.push(item.text)
+      }
+      const raw = tailParts.join("")
       const end = tail(raw, bytes)
       if (end.cut) cut = true
       if (!file && end.cut) {
@@ -912,11 +1081,12 @@ export const BashTool = Tool.define(
       }
 
       let output = heuristic?.text ?? cleaned?.text ?? end.text
-      if (!output) output = "(no output)"
+      const emptyOutput = !output
+      if (emptyOutput) output = "(no output)"
 
       if (cut && file) {
-        const suffix = tail(raw, bytes - Buffer.byteLength(first, "utf-8")).text
-        const shown = Buffer.byteLength(first, "utf-8") + Buffer.byteLength(suffix, "utf-8")
+        const suffix = tail(raw, bytes - firstBytes).text
+        const shown = firstBytes + Buffer.byteLength(suffix, "utf-8")
         output = `Warning: truncated output (original token count: ${Math.ceil(total / 4)})\n\n${first}\n…${Math.ceil((total - shown) / 4)} tokens truncated…\n${suffix}`
       }
 
@@ -949,17 +1119,25 @@ export const BashTool = Tool.define(
         )
       }
 
-      return {
-        title: input.description,
-        metadata: {
-          output: last || preview(output),
-          exit: code,
-          description: input.description,
-          truncated: cut,
-          ...(cut && file ? { outputPath: file } : {}),
-        },
-        output,
+      const metadata = {
+        output: last || preview(output),
+        exit: code,
+        ...(signal ? { signal } : {}),
+        ...(emptyOutput ? { emptyOutput: true } : {}),
+        description: input.description,
+        truncated: cut,
+        ...(cut && file ? { outputPath: file } : {}),
       }
+      if (expired) {
+        // Use the timeout utility's status only when our timer won the race.
+        return yield* Effect.die(new ToolResultError(output, {
+          ...metadata,
+          exit: 124,
+          timedOut: true,
+          timeoutMs: input.timeout,
+        }))
+      }
+      return { title: input.description, metadata, output }
     })
 
     return () =>
@@ -969,17 +1147,16 @@ export const BashTool = Tool.define(
         log.info("bash tool using shell", { shell })
 
         return {
-          description: bashDescription(),
+          description: DESCRIPTION.trim()
+            .replaceAll("${shell}", () => name)
+            .replaceAll("${platform}", process.platform)
+            .replaceAll("${arch}", process.arch)
+            .replaceAll("${timeout}", String(DEFAULT_TIMEOUT)),
           parameters: Parameters,
           execute: (params: z.infer<typeof Parameters>, ctx: Tool.Context) =>
             Effect.gen(function* () {
-              const effectiveCwd = SessionCwd.get(ctx.sessionID)
-              const cwd = params.workdir
-                ? yield* resolvePath(params.workdir, effectiveCwd, shell)
-                : effectiveCwd
-              if (params.timeout !== undefined && params.timeout < 0) {
-                throw new Error(`Invalid timeout value: ${params.timeout}. Timeout must be a positive number.`)
-              }
+              const sessionCwd = SessionCwd.get(ctx.sessionID)
+              const cwd = params.workdir ? yield* resolvePath(params.workdir, sessionCwd, shell) : sessionCwd
               const timeout = params.timeout ?? DEFAULT_TIMEOUT
               const ps = PS.has(name)
               const root = yield* parse(params.command, ps)
@@ -997,50 +1174,17 @@ export const BashTool = Tool.define(
                 yield* ask(ctx, scan)
               }
 
-              // Interactive mode: hand terminal to user for direct interaction
-              if (params.interactive) {
-                const env = yield* shellEnv(ctx, cwd)
-                yield* ctx.metadata({
-                  metadata: {
-                    output: "(waiting for user interaction...)",
-                    description: params.description,
-                  },
-                })
-                const interactiveResult = yield* Effect.tryPromise(() =>
-                  BashInteractive.request({
-                    sessionID: ctx.sessionID,
-                    messageID: ctx.messageID,
-                    callID: ctx.callID,
-                    command: params.command,
-                    cwd,
-                    env: env as Record<string, string>,
-                    description: params.description,
-                  }),
-                ).pipe(Effect.orDie)
-                return {
-                  title: params.description,
-                  metadata: {
-                    output: interactiveResult.output || "(interactive command completed)",
-                    exit: interactiveResult.exitCode,
-                    description: params.description,
-                    truncated: false,
-                  },
-                  output:
-                    interactiveResult.output ||
-                    `(interactive command completed with exit code ${interactiveResult.exitCode})`,
-                }
-              }
-
               return yield* run(
                 {
                   shell,
                   name,
                   command: params.command,
+                  root,
                   cwd,
                   env: yield* shellEnv(ctx, cwd),
                   timeout,
                   maxOutputTokens: params.max_output_tokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
-                  description: params.description,
+                  description: params.description ?? params.command.split("\n", 1)[0].slice(0, 80),
                   remote,
                 },
                 ctx,

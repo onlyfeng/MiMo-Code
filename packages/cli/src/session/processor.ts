@@ -15,7 +15,7 @@ import { LLM } from "./llm"
 import { MessageV2 } from "./message-v2"
 import { isOverflow } from "./overflow"
 import { PartID } from "./schema"
-import type { SessionID } from "./schema"
+import type { MessageID, SessionID } from "./schema"
 import { SessionRetry } from "./retry"
 import { SessionStatus } from "./status"
 import { SessionSummary } from "./summary"
@@ -25,10 +25,10 @@ import { Question } from "@/question"
 import { errorMessage } from "@/util/error"
 import { ToolGate, FAIL_CASCADE_MESSAGE } from "@/tool/gate"
 import { ResultRef } from "@/tool/settlement"
-import { isRecoverableError } from "@/tool/recoverable"
+import { isRecoverableError, RecoverableError } from "@/tool/recoverable"
 import { getToolResultAttachments, getToolResultMetadata } from "@/tool/result-error"
-import { Log } from "@/util"
-import { isRecord } from "@/util/record"
+import { Log, ToolCompat } from "@/util"
+import { isPlainRecord, isRecord } from "@/util/record"
 import { createTextNgramMonitor, type TextNgramMonitor } from "./prompt/text-ngram-detection"
 import { Flag } from "@/flag/flag"
 import { MCP_TOOL_USE_ID } from "@/tool/mcp-tool-search"
@@ -36,6 +36,10 @@ import { monitor as tryBestMonitor, type TryBestIncident } from "./try-best-dete
 
 const DOOM_LOOP_THRESHOLD = 3
 const log = Log.create({ service: "session.processor" })
+
+function optionalRecord(value: unknown): Record<string, any> | undefined {
+  return isPlainRecord(value) ? value : undefined
+}
 
 // A dispatched MCP call reports under the MCP tool it ran, matching the
 // success metric published by the MCP execution pipeline.
@@ -300,6 +304,51 @@ export const layer: Layer.Layer<
     const scope = yield* Scope.Scope
     const status = yield* SessionStatus.Service
 
+    // Per-session coalesced background trigger so rapid finish-step ticks do
+    // not fork overlapping fibers into `scope`.
+    const summarizeState = new Map<SessionID, { running: boolean; nextMessageID?: MessageID }>()
+    const clearSummarizeEntry = (
+      sessionID: SessionID,
+      entry: { running: boolean; nextMessageID?: MessageID },
+    ) => {
+      entry.running = false
+      if (summarizeState.get(sessionID) === entry) {
+        summarizeState.delete(sessionID)
+      }
+    }
+    const scheduleSummarize = (sessionID: SessionID, messageID: MessageID) =>
+      Effect.uninterruptible(
+        Effect.suspend(() => {
+          const existing = summarizeState.get(sessionID)
+          if (existing?.running) {
+            existing.nextMessageID = messageID
+            return Effect.void
+          }
+          const entry: { running: boolean; nextMessageID?: MessageID } = { running: true }
+          summarizeState.set(sessionID, entry)
+          const loop = Effect.gen(function* () {
+            let current: MessageID = messageID
+            while (true) {
+              const target = current
+              entry.nextMessageID = undefined
+              yield* summary.summarize({ sessionID, messageID: target }).pipe(Effect.ignore)
+              const next = entry.nextMessageID
+              if (!next) {
+                clearSummarizeEntry(sessionID, entry)
+                return
+              }
+              current = next
+            }
+          }).pipe(Effect.ensuring(Effect.sync(() => clearSummarizeEntry(sessionID, entry))))
+          return Effect.forkIn(loop, scope).pipe(
+            Effect.onExit((exit) =>
+              Exit.isFailure(exit) ? Effect.sync(() => clearSummarizeEntry(sessionID, entry)) : Effect.void,
+            ),
+            Effect.asVoid,
+          )
+        }),
+      )
+
     const create = Effect.fn("SessionProcessor.create")(function* (input: Input) {
       // Pre-capture snapshot before the LLM stream starts. The AI SDK
       // may execute tools internally before emitting start-step events,
@@ -313,11 +362,12 @@ export const layer: Layer.Layer<
         yield* Scope.close(toolScope, Exit.void)
       })
       const localTools = new Set<string>()
-      const ready = new Map<string, Deferred.Deferred<void>>()
+      const invalidCalls = new Set<string>()
+      const ready = new Map<string, Deferred.Deferred<boolean>>()
       const toolReady = (callID: string) => {
         let value = ready.get(callID)
         if (!value) {
-          value = Deferred.makeUnsafe<void>()
+          value = Deferred.makeUnsafe<boolean>()
           ready.set(callID, value)
         }
         return value
@@ -464,6 +514,7 @@ export const layer: Layer.Layer<
         providerMetadata?: Record<string, any>,
       ) {
         const result = isToolExecutionResult(output) ? output : undefined
+        const safeProviderMetadata = optionalRecord(providerMetadata)
         let changed = false
         const part = yield* updateToolCall(toolCallID, (current) => {
           if (current.state.status !== "running") return current
@@ -476,8 +527,8 @@ export const layer: Layer.Layer<
               input: current.state.input,
               output: result?.output ?? displayToolOutput(output),
               ...(structured ? { providerOutput: jsonToolOutput(output) } : {}),
-              ...(providerMetadata ? { providerMetadata } : {}),
-              metadata: { ...current.state.metadata, ...result?.metadata },
+              ...(safeProviderMetadata ? { providerMetadata: safeProviderMetadata } : {}),
+              metadata: { ...optionalRecord(current.state.metadata), ...result?.metadata },
               title: result?.title ?? "",
               time: { start: current.state.time.start, end: Date.now() },
               attachments: result?.attachments,
@@ -529,8 +580,14 @@ export const layer: Layer.Layer<
       const executeTool: Handle["executeTool"] = (tool, callID, body, options) => Effect.gen(function* () {
         if (toolsClosed || options?.signal?.aborted) return yield* Effect.fail(new Error("Tool execution is closed"))
         const execution = Effect.gen(function* () {
-          yield* Deferred.await(toolReady(callID))
-          return yield* toolGate.run(options?.gateTool ?? tool, callID, Effect.gen(function* () {
+          const validInput = yield* Deferred.await(toolReady(callID))
+          const gateTool = validInput ? (options?.gateTool ?? tool) : "invalid"
+          return yield* toolGate.run(gateTool, callID, Effect.gen(function* () {
+            if (!validInput) {
+              const error = new RecoverableError(`Invalid arguments for the ${tool} tool: expected a JSON object.`)
+              yield* failToolCall(callID, error)
+              return yield* Effect.fail(error)
+            }
             const call = ctx.toolcalls[callID]
             if (!call) return yield* Effect.fail(new Error("Tool call is not registered"))
             yield* session.mutateToolPart(call, (part) => {
@@ -595,7 +652,7 @@ export const layer: Layer.Layer<
               // displayed thinking duration reflects the real candidate latency
               // instead of the ~1ms synthetic replay. Live streams omit `time`.
               time: { start: (value as { time?: { start: number } }).time?.start ?? Date.now() },
-              metadata: value.providerMetadata,
+              metadata: optionalRecord(value.providerMetadata),
             }
             yield* session.updatePart(ctx.reasoningMap[value.id])
             ctx.stepPartIds.push(ctx.reasoningMap[value.id].id)
@@ -606,7 +663,10 @@ export const layer: Layer.Layer<
             if (!(value.id in ctx.reasoningMap)) return
             ctx.reasoningMap[value.id].text += value.text
             checkTextNgram(value.text)
-            if (value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
+            {
+              const meta = optionalRecord(value.providerMetadata)
+              if (meta) ctx.reasoningMap[value.id].metadata = meta
+            }
             yield* session.updatePartDelta({
               sessionID: ctx.reasoningMap[value.id].sessionID,
               messageID: ctx.reasoningMap[value.id].messageID,
@@ -621,7 +681,10 @@ export const layer: Layer.Layer<
             // oxlint-disable-next-line no-self-assign -- reactivity trigger
             ctx.reasoningMap[value.id].text = ctx.reasoningMap[value.id].text
             ctx.reasoningMap[value.id].time = { ...ctx.reasoningMap[value.id].time, end: Date.now() }
-            if (value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
+            {
+              const meta = optionalRecord(value.providerMetadata)
+              if (meta) ctx.reasoningMap[value.id].metadata = meta
+            }
             yield* session.updatePart(ctx.reasoningMap[value.id])
             delete ctx.reasoningMap[value.id]
             return
@@ -676,21 +739,68 @@ export const layer: Layer.Layer<
             // A tool call may already have caused an external side effect before
             // the provider stream fails. Replaying the whole model step is unsafe.
             ctx.retrySafe = false
+            const normalizedInput = ToolCompat.coerceToolInputRecord(value.input)
+            const safeProviderMetadata = optionalRecord(value.providerMetadata)
+            const isInvalidCall = "invalid" in value && value.invalid === true
+            // The stored representation of malformed input must never authorize execution.
+            const validInput = !isInvalidCall && isPlainRecord(value.input)
+            if (!validInput) invalidCalls.add(value.toolCallId)
+            if (!(value.toolCallId in ctx.toolcalls) && !toolsClosed) {
+              const partID = PartID.ascending()
+              const created = yield* session.mutateToolPart(
+                { partID, messageID: ctx.assistantMessage.id, sessionID: ctx.sessionID },
+                (current) =>
+                  current ?? {
+                    id: partID,
+                    messageID: ctx.assistantMessage.id,
+                    sessionID: ctx.assistantMessage.sessionID,
+                    type: "tool",
+                    tool: value.toolName,
+                    callID: value.toolCallId,
+                    execution:
+                      !isInvalidCall && !value.providerExecuted && localTools.has(value.toolName)
+                        ? "not-started"
+                        : undefined,
+                    state: { status: "pending", input: {}, raw: "" },
+                    metadata: value.providerExecuted ? { providerExecuted: true } : undefined,
+                  },
+              )
+              if (created) {
+                ctx.stepPartIds.push(created.id)
+                ctx.toolcalls[value.toolCallId] = {
+                  partID: created.id,
+                  messageID: created.messageID,
+                  sessionID: created.sessionID,
+                }
+              }
+            }
             yield* updateToolCall(value.toolCallId, (match) => ({
               ...match,
               tool: value.toolName,
-              execution: match.execution ?? (match.state.status === "pending" && localTools.has(value.toolName) &&
-                !match.metadata?.providerExecuted && !value.providerExecuted ? "not-started" : undefined),
-              state: match.state.status !== "pending" ? match.state : {
-                status: "running",
-                input: value.input,
-                time: { start: Date.now() },
-              },
-              metadata: match.metadata?.providerExecuted || value.providerExecuted
-                ? { ...value.providerMetadata, providerExecuted: true }
-                : value.providerMetadata,
+              execution: isInvalidCall
+                ? undefined
+                : (match.execution ??
+                  (match.state.status === "pending" &&
+                  localTools.has(value.toolName) &&
+                  !match.metadata?.providerExecuted &&
+                  !value.providerExecuted
+                    ? "not-started"
+                    : undefined)),
+              state:
+                match.state.status !== "pending"
+                  ? match.state
+                  : {
+                      status: "running",
+                      input: normalizedInput,
+                      time: { start: Date.now() },
+                    },
+              metadata:
+                match.metadata?.providerExecuted || value.providerExecuted
+                  ? { ...safeProviderMetadata, providerExecuted: true }
+                  : safeProviderMetadata,
             }))
-            yield* Deferred.succeed(toolReady(value.toolCallId), undefined)
+            yield* Deferred.succeed(toolReady(value.toolCallId), validInput)
+            if (!validInput) return
 
             const parts = MessageV2.parts(ctx.assistantMessage.id)
             const recentParts = parts.slice(-DOOM_LOOP_THRESHOLD)
@@ -702,7 +812,7 @@ export const layer: Layer.Layer<
                   part.type === "tool" &&
                   part.tool === value.toolName &&
                   part.state.status !== "pending" &&
-                  JSON.stringify(part.state.input) === JSON.stringify(value.input),
+                  JSON.stringify(part.state.input) === JSON.stringify(normalizedInput),
               )
             ) {
               return
@@ -713,7 +823,7 @@ export const layer: Layer.Layer<
               permission: "doom_loop",
               patterns: [value.toolName],
               sessionID: ctx.assistantMessage.sessionID,
-              metadata: { tool: value.toolName, input: value.input },
+              metadata: { tool: value.toolName, input: normalizedInput },
               always: [value.toolName],
               ruleset: agent.permission,
               // System-spawned background agents have no human to answer — fail clean.
@@ -731,10 +841,15 @@ export const layer: Layer.Layer<
           }
 
           case "tool-error": {
+            const wasInvalidCall = invalidCalls.delete(value.toolCallId)
+            const error =
+              wasInvalidCall && !isRecoverableError(value.error)
+                ? new RecoverableError(errorMessage(value.error))
+                : value.error
             if (value.providerExecuted) yield* updateToolCall(value.toolCallId, (part) => ({
               ...part, metadata: { ...part.metadata, providerExecuted: true },
             }))
-            yield* failToolCall(value.toolCallId, value.error)
+            yield* failToolCall(value.toolCallId, error)
             yield* bus
               .publish(Metrics.ToolCall, {
                 sessionID: ctx.sessionID,
@@ -743,6 +858,7 @@ export const layer: Layer.Layer<
                 output_bytes: 0,
                 tool_call_id: value.toolCallId,
                 tool_call_status: "error",
+                ...Metrics.bashExit(value.toolName, getToolResultMetadata(value.error)),
               })
               .pipe(Effect.ignore)
             return
@@ -860,12 +976,7 @@ export const layer: Layer.Layer<
                 total_tokens_out: stepTokensOut,
               })
               .pipe(Effect.ignore)
-            yield* summary
-              .summarize({
-                sessionID: ctx.sessionID,
-                messageID: ctx.assistantMessage.parentID,
-              })
-              .pipe(Effect.ignore, Effect.forkIn(scope))
+            if (isMain) yield* scheduleSummarize(ctx.sessionID, ctx.assistantMessage.parentID)
             if (
               !ctx.assistantMessage.summary &&
               ctx.compactsOnUsage !== false &&
@@ -886,14 +997,15 @@ export const layer: Layer.Layer<
               type: "text",
               text: "",
               time: { start: Date.now() },
-              metadata: value.providerMetadata,
+              metadata: optionalRecord(value.providerMetadata),
             }
             ctx.textPartPersisted = false
             return
 
           case "text-delta":
             if (!ctx.currentText) return
-            if (value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
+            const meta = optionalRecord(value.providerMetadata)
+            if (meta) ctx.currentText.metadata = meta
             if (!value.text) return
             if (!ctx.firstTokenAt) ctx.firstTokenAt = Date.now()
             if (!ctx.textPartPersisted) {
@@ -903,6 +1015,10 @@ export const layer: Layer.Layer<
             }
             ctx.currentText.text += value.text
             checkTextNgram(value.text)
+            {
+              const meta = optionalRecord(value.providerMetadata)
+              if (meta) ctx.currentText.metadata = meta
+            }
             yield* session.updatePartDelta({
               sessionID: ctx.currentText.sessionID,
               messageID: ctx.currentText.messageID,
@@ -1090,6 +1206,7 @@ export const layer: Layer.Layer<
             ctx.stepTiming = undefined
             ctx.stepPartIds = []
             ctx.toolcalls = {}
+            invalidCalls.clear()
             if (toolsClosed) {
               toolScope = yield* Scope.make()
               toolsClosed = false
@@ -1421,6 +1538,7 @@ export const layer: Layer.Layer<
             ctx.currentText = undefined
             ctx.reasoningMap = {}
             ctx.stepTiming = input.timing
+            invalidCalls.clear()
 
             // Mirror a real model call: start → start-step → reasoning → text →
             // (tool-input-start → tool-call → execute → tool-result)* → finish-step
@@ -1480,6 +1598,8 @@ export const layer: Layer.Layer<
 
             for (const call of input.toolCalls) {
               if (ctx.needsOverflowHandling || ctx.blocked) break
+              const checkedInput = ToolCompat.validateObjectToolInput(call.input)
+              const persistedInput = ToolCompat.coerceToolInputRecord(call.input)
               yield* handleEvent({
                 type: "tool-input-start",
                 id: call.toolCallId,
@@ -1490,9 +1610,21 @@ export const layer: Layer.Layer<
                 type: "tool-call",
                 toolCallId: call.toolCallId,
                 toolName: call.toolName,
-                input: call.input,
+                input: persistedInput,
                 providerMetadata: call.providerMetadata,
+                ...(!checkedInput.success ? { invalid: true } : {}),
               } as unknown as StreamEvent)
+
+              if (!checkedInput.success) {
+                yield* handleEvent({
+                  type: "tool-error",
+                  toolCallId: call.toolCallId,
+                  toolName: call.toolName,
+                  input: persistedInput,
+                  error: new RecoverableError(checkedInput.error.message),
+                } as unknown as StreamEvent)
+                continue
+              }
 
               const t = input.tools[call.toolName]
               if (!t || !t.execute) {
@@ -1500,7 +1632,7 @@ export const layer: Layer.Layer<
                   type: "tool-error",
                   toolCallId: call.toolCallId,
                   toolName: call.toolName,
-                  input: call.input,
+                  input: checkedInput.value,
                   error: new Error(`Tool "${call.toolName}" has no executor`),
                 } as unknown as StreamEvent)
                 continue
@@ -1508,7 +1640,7 @@ export const layer: Layer.Layer<
 
               const outcome = yield* Effect.tryPromise({
                 try: () =>
-                  t.execute!(call.input, {
+                  t.execute!(checkedInput.value, {
                     toolCallId: call.toolCallId,
                     messages: input.messages,
                     abortSignal: ctrl.signal,
@@ -1524,7 +1656,7 @@ export const layer: Layer.Layer<
                   type: "tool-error",
                   toolCallId: call.toolCallId,
                   toolName: call.toolName,
-                  input: call.input,
+                  input: checkedInput.value,
                   error: outcome.error,
                 } as unknown as StreamEvent)
               } else {
@@ -1536,7 +1668,7 @@ export const layer: Layer.Layer<
                   type: "tool-result",
                   toolCallId: call.toolCallId,
                   toolName: call.toolName,
-                  input: call.input,
+                  input: checkedInput.value,
                   output: outcome.output,
                 } as unknown as StreamEvent)
               }
