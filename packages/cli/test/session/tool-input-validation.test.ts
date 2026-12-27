@@ -212,7 +212,7 @@ describe("session.tool-input-validation", () => {
             id: "call_nested_str",
             name: "task",
             args: JSON.stringify({
-              operation: JSON.stringify({ action: "create", summary: "Should not run" }),
+              operation: JSON.stringify({ action: "create", summary: 7 }),
             }),
           }),
         },

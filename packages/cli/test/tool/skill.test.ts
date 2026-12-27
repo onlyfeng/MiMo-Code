@@ -111,8 +111,8 @@ Use this skill.
             modelID: "gpt-5" as any,
             harness: "codex",
             agent,
-          })).find((tool) => tool.id === SkillTool.id)
-          if (!tool) throw new Error("Skill tool not found")
+          })).find((tool) => tool.id === "exec")
+          if (!tool) throw new Error("Exec tool not found")
 
           const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
           const ctx: Tool.Context = {
@@ -162,8 +162,8 @@ return {
             modelID: "gpt-5" as any,
             harness: "codex",
             agent,
-          })).find((tool) => tool.id === SkillTool.id)
-          if (!tool) throw new Error("Skill tool not found")
+          })).find((tool) => tool.id === "exec")
+          if (!tool) throw new Error("Exec tool not found")
           const ctx: Tool.Context = { ...baseCtx, ask: () => Effect.void }
           const result = yield* tool.execute(
             {
@@ -227,12 +227,12 @@ description: Secret skill that must not be enumerated.
             ask: () => Effect.void,
           }
 
-          const denied = yield* Effect.exit(tool.execute({ name: "restricted-tool-skill" }, ctx))
+          const denied = yield* Effect.exit(tool.execute({ skill: "restricted-tool-skill" }, ctx))
           expect(denied._tag).toBe("Failure")
           const deniedMessage = denied._tag === "Failure" ? Cause.pretty(denied.cause) : ""
           expect(deniedMessage).not.toContain("Secret skill")
 
-          const missing = yield* Effect.exit(tool.execute({ name: "does-not-exist" }, ctx))
+          const missing = yield* Effect.exit(tool.execute({ skill: "does-not-exist" }, ctx))
           const missingMessage = missing._tag === "Failure" ? Cause.pretty(missing.cause) : ""
           expect(missingMessage).not.toContain("restricted-tool-skill")
         }),
@@ -266,10 +266,10 @@ description: Exact skill for direct load boundary tests.
           }
 
           const messageDisabled = yield* Effect.exit(
-            tool.execute({ name: "direct-load" }, { ...base, agent: "build", messages: messages({ skill: false }) }),
+            tool.execute({ skill: "direct-load" }, { ...base, agent: "build", messages: messages({ skill: false }) }),
           )
           const allowlistHidden = yield* Effect.exit(
-            tool.execute({ name: "direct-load" }, { ...base, agent: "title", messages: [] }),
+            tool.execute({ skill: "direct-load" }, { ...base, agent: "title", messages: [] }),
           )
 
           expect([messageDisabled, allowlistHidden].map((exit) => exit._tag)).toEqual(["Failure", "Failure"])
@@ -317,8 +317,8 @@ description: Anyone may start this one.
             modelID: "gpt-5" as any,
             harness: "codex",
             agent,
-          })).find((tool) => tool.id === SkillTool.id)
-          if (!tool) throw new Error("Skill tool not found")
+          })).find((tool) => tool.id === "exec")
+          if (!tool) throw new Error("Exec tool not found")
 
           const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
           const ctx: Tool.Context = {

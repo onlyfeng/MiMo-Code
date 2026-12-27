@@ -1767,7 +1767,7 @@ export const layer = Layer.effect(
           tools: userMessage.info.role === "user" ? userMessage.info.tools : undefined,
         }
         const available =
-          canLoadSkills(skillAccess) || canSearchSkills(skillAccess)
+          canLoadSkills(skillAccess) || (Flag.MIMOCODE_ENABLE_SKILL_SEARCH && canSearchSkills(skillAccess))
             ? new Set(
                 (yield* sys.available({ ...input.agent, permission: effectivePermission })).map((skill) => skill.name),
               )
@@ -4501,14 +4501,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
             if (controller && (yield* controller.getEpoch(meta.sessionID)) !== prepared.receiptEpoch)
               yield* Effect.interrupt
           })
-          const promptMeta: ReceiptPromptMeta = {
-            sessionID: meta.sessionID,
-            agentID: meta.agentID,
-            source: meta.source,
-            task_id: meta.task_id,
-            titleLocale: meta.titleLocale,
-            runID: meta.runID,
-          }
+          const promptMeta = receiptPrompts.get(prepared.receiptId) ?? meta
           yield* laneKick({ sessionID: meta.sessionID, agentID: meta.agentID ?? "main" }, guard, promptMeta).pipe(
             Effect.catchCause((cause) => Cause.hasInterruptsOnly(cause)
               ? cancelAcceptedPrompt(meta.sessionID, prepared.receiptId!)

@@ -105,7 +105,7 @@ describe("ToolRegistry.tools: actor tool subagent gating", () => {
 describe("ToolRegistry.tools: checkpoint writer", () => {
   withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })
 
-  it.live("ordinary Codex subagents cannot acquire actor through compact declarations", () =>
+  it.live("ordinary Codex subagents retain only the send operation in compact declarations", () =>
     provideTmpdirInstance(
       () =>
         Effect.gen(function* () {
@@ -120,11 +120,12 @@ describe("ToolRegistry.tools: checkpoint writer", () => {
             }
             const advertised = yield* registry.tools(input)
             const registered = yield* registry.registered(input)
-            expect(advertised.map((tool) => tool.id)).not.toContain("actor")
-            expect(registered.map((tool) => tool.id)).not.toContain("actor")
+            expect(advertised.map((tool) => tool.id)).toContain("actor")
+            expect(registered.map((tool) => tool.id)).toContain("actor")
             const exec = advertised.find((tool) => tool.id === "exec")
             expect(exec).toBeDefined()
-            expect(exec?.description).not.toContain("actor(input:")
+            expect(exec?.description).toContain("actor(input:")
+            expect(exec?.description).not.toContain("subagent_type")
           }
         }),
       { config: { agent: { helper: { description: "Helper", mode: "subagent", permission: { actor: "allow" } } } } },

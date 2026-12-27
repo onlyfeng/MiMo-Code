@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto"
+import { TOOL_OUTPUT_EXTERNALIZE_BYTES } from "../migration/attachment-blob-version"
 import fs from "node:fs"
 import path from "node:path"
 import { Global } from "../global"
@@ -22,7 +23,7 @@ import { Global } from "../global"
 export const ROOT = path.join(Global.Path.data, "attachments")
 
 export const SCHEME = "mimo-blob:"
-export const TOOL_OUTPUT_EXTERNALIZE_BYTES = 32 * 1024
+export { TOOL_OUTPUT_EXTERNALIZE_BYTES } from "../migration/attachment-blob-version"
 export const TOOL_OUTPUT_PREVIEW_CHARS = 4000
 export const MISSING_TOOL_OUTPUT_TEXT = "[Tool output is no longer available]"
 const REFERENCE = /^mimo-blob:\/\/([0-9a-f]{64})$/i

@@ -139,7 +139,7 @@ export const layer = Layer.effect(
       ) {
         const permission = input?.permission ?? agent.permission
         const access = { permission, toolAllowlist: agent.toolAllowlist, tools: input?.tools }
-        if (!canLoadSkills(access) && !canSearchSkills(access)) return []
+        if (!canLoadSkills(access) && !(Flag.MIMOCODE_ENABLE_SKILL_SEARCH && canSearchSkills(access))) return []
         return yield* skill.modelInvocable({ ...agent, permission })
       }),
 

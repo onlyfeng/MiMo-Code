@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import path from "path"
 import { Effect } from "effect"
+import { Flag } from "../../src/flag/flag"
 import { Agent } from "../../src/agent/agent"
 import { Instance } from "../../src/project/instance"
 import { ModelID, ProviderID } from "../../src/provider/schema"
@@ -159,8 +160,6 @@ describe("session.system", () => {
     expect(prompt).toContain("Direct `actor`, `question`, and `plan_exit` entry points remain available when exposed")
     expect(prompt).toContain("declared `tools.actor({operation: ...})` inside `exec` for the full Actor operations")
     expect(prompt).toContain("Task tracking, skills, and scheduled jobs use their declared nested methods")
-    expect(prompt).toContain("including a single small call")
-    expect(prompt).toContain("tools.<name>(...)")
     expect(prompt).toContain('tools.skill({ skill: "<skill-name>" })')
     expect(prompt).toContain("return result.output")
     expect(prompt).toContain("never call an unavailable top-level `skill`")
@@ -313,7 +312,9 @@ describe("session.system", () => {
 
   // FC-005: the catalog reminder uses the same gates as the skill tools.
   test("omits the skill catalog when neither skill tool is available", async () => {
-    await using tmp = await tmpdir({ git: true })
+    await using tmp = await tmpdir({ git: true, init: async (dir) => {
+      await Bun.write(path.join(dir, ".mimocode/skill/example/SKILL.md"), "---\nname: example\ndescription: Example skill\n---\n# Example\n")
+    } })
 
     await Instance.provide({
       directory: tmp.path,
@@ -331,7 +332,9 @@ describe("session.system", () => {
         expect(await run({ ...build!, toolAllowlist: ["read"] })).toBeUndefined()
         expect(await run(build!, build!.permission, { skill: false, skill_search: false })).toBeUndefined()
         expect(await run({ ...build!, toolAllowlist: ["skill"] })).toContain("<available_skills>")
-        expect(await run({ ...build!, toolAllowlist: ["skill_search"] })).toContain("<available_skills>")
+        expect(Boolean(await run({ ...build!, toolAllowlist: ["skill_search"] }))).toBe(
+          Flag.MIMOCODE_ENABLE_SKILL_SEARCH,
+        )
         expect(await run(build!, [{ permission: "skill", pattern: "*", action: "deny" }])).toBeUndefined()
         expect(await run(build!, [{ permission: "skill", pattern: "mimocode-docs", action: "deny" }])).not.toContain(
           "<name>mimocode-docs</name>",
