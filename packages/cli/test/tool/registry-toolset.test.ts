@@ -36,12 +36,12 @@ describe("ToolRegistry.tools: toolset selection", () => {
         expect(advertised.map((tool) => tool.id)).toContain("actor")
         const registered = yield* reg.registered(input)
         expect(registered.map((tool) => tool.id)).toEqual(
-          expect.arrayContaining(["bash", "apply_patch", "skill", "skill_search", "task", "exec"]),
+          expect.arrayContaining(["bash", "apply_patch", "skill", "exec"]),
         )
         const exec = advertised.find((tool) => tool.id === "exec")
         expect(exec?.description).toContain("exec_command(input:")
         expect(exec?.description).toContain("apply_patch(input:")
-        expect(exec?.description).toContain("task(input:")
+        expect(registered.map((tool) => tool.id)).not.toContain("task")
         const actorDeclaration = exec?.description
           .split("\n")
           .find((line) => line.trimStart().startsWith("actor(input:"))
@@ -228,7 +228,7 @@ describe("ToolRegistry.tools: toolset selection", () => {
     30000,
   )
 
-  it.live("registers skill_search for GPT and Claude models", () =>
+  it.live("keeps skill_search behind the same opt-in for each model family", () =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
         const reg = yield* ToolRegistry.Service
@@ -244,9 +244,9 @@ describe("ToolRegistry.tools: toolset selection", () => {
             })
             .pipe(Effect.map((tools) => tools.map((tool) => tool.id)))
 
-        expect(yield* ids("openai/gpt-5.4")).toContain("skill_search")
-        expect(yield* ids("anthropic/claude-sonnet-4-6")).toContain("skill_search")
-        expect(yield* ids("mimo-v2")).toContain("skill_search")
+        for (const model of ["openai/gpt-5.4", "anthropic/claude-sonnet-4-6", "mimo-v2"]) {
+          expect((yield* ids(model)).includes("skill_search")).toBe(Flag.MIMOCODE_ENABLE_SKILL_SEARCH)
+        }
       }),
     ),
   )
@@ -265,8 +265,9 @@ describe("ToolRegistry.tools: toolset selection", () => {
           agent: general,
         })
         const bash = tools.find((tool) => tool.id === "bash")
-        expect(bash?.description).toContain("the dedicated `read`, `write`, and `edit` tools are unavailable")
-        expect(bash?.description).toContain("Use `apply_patch`")
+        expect(bash?.description).toContain("Execute a command in a fresh")
+        const exec = tools.find((tool) => tool.id === "exec")
+        expect(exec?.description).toContain("apply_patch(input:")
         expect(bash?.description).not.toContain("DO NOT use it for file operations")
         expect(tools.some((tool) => tool.id === "notebook_edit")).toBeFalse()
         expect(tools.some((tool) => tool.id === "grep")).toBeFalse()
@@ -320,13 +321,13 @@ describe("ToolRegistry.tools: toolset selection", () => {
           const timeout = Flag.MIMOCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS || 120_000
           expect(bash.description).toBe(`Execute a command in a fresh ${Shell.name(Shell.acceptable())} shell on ${process.platform} (${process.arch}). Default timeout: ${timeout} ms.`)
           const schema = z.toJSONSchema(bash.parameters)
-          expect(Object.keys(schema.properties ?? {})).toEqual(["command", "timeout", "max_output_tokens"])
+          expect(Object.keys(schema.properties ?? {})).toEqual(["command", "workdir", "description", "timeout", "max_output_tokens"])
           expect(schema.required).toEqual(["command"])
-          expect(JSON.stringify(schema)).not.toContain('"description"')
         }
         for (const tools of [normalCodex, responsesCodex]) {
-          expect(tools[0].description).not.toContain("workdir")
-          expect(tools[0].description).toContain("exec_command(input: { cmd: string")
+          const exec = tools.find((tool) => tool.id === "exec")
+          expect(exec?.description).toContain("workdir")
+          expect(exec?.description).toContain("exec_command(input: { cmd: string")
         }
         expect(gptDefault.map((tool) => tool.id)).toContain("bash")
         expect(gptDefault.map((tool) => tool.id)).not.toContain("exec")

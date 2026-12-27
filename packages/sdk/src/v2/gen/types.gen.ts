@@ -881,31 +881,6 @@ export type EventSessionCwd = {
   }
 }
 
-export type EventBashInteractiveAsked = {
-  type: "bash.interactive.asked"
-  properties: {
-    id: string
-    sessionID?: string
-    messageID?: string
-    callID?: string
-    command: string
-    cwd: string
-    env?: {
-      [key: string]: string
-    }
-    description: string
-  }
-}
-
-export type EventBashInteractiveReplied = {
-  type: "bash.interactive.replied"
-  properties: {
-    id: string
-    output: string
-    exitCode: number
-  }
-}
-
 export type EventVcsBranchUpdated = {
   type: "vcs.branch.updated"
   properties: {
@@ -992,6 +967,31 @@ export type EventTodoUpdated = {
   properties: {
     sessionID: string
     todos: Array<Todo>
+  }
+}
+
+export type EventBashInteractiveAsked = {
+  type: "bash.interactive.asked"
+  properties: {
+    id: string
+    sessionID?: string
+    messageID?: string
+    callID?: string
+    command: string
+    cwd: string
+    env?: {
+      [key: string]: string
+    }
+    description: string
+  }
+}
+
+export type EventBashInteractiveReplied = {
+  type: "bash.interactive.replied"
+  properties: {
+    id: string
+    output: string
+    exitCode: number
   }
 }
 
@@ -2018,8 +2018,6 @@ export type GlobalEvent = {
     | EventQuestionReplied
     | EventQuestionRejected
     | EventSessionCwd
-    | EventBashInteractiveAsked
-    | EventBashInteractiveReplied
     | EventVcsBranchUpdated
     | EventMcpToolsChanged
     | EventMcpBrowserOpenFailed
@@ -2030,6 +2028,8 @@ export type GlobalEvent = {
     | EventWorktreeReady
     | EventWorktreeFailed
     | EventTodoUpdated
+    | EventBashInteractiveAsked
+    | EventBashInteractiveReplied
     | EventSessionGoal
     | EventPtyCreated
     | EventPtyUpdated
@@ -3114,7 +3114,7 @@ export type Config = {
   }
   memory?: {
     /**
-     * Stop WRITING new memory. Default: false (memory is written). When true, no new memory is produced — session checkpoint.md, project MEMORY.md, notes.md and per-task progress.md are never written, the high-pressure 'save your learnings to memory' nudge is suppressed, and automatic dream/distill runs are skipped. Existing memory stays READABLE on demand: the builtin `memory` search tool keeps working and the files can still be read directly. What does stop is the AUTOMATIC injection — checkpoint rebuild is short-circuited to compaction while writing is off, and the memory dumps that a rebuild would have placed in context are only produced by that rebuild, so nothing is loaded on its own; an agent that wants memory has to search or read for it. Nothing is ever deleted — set it back to false to resume writing on top of the existing files.
+     * Memory requires MIMOCODE_ENABLE_MEMORY=1. When enabled, disable_write defaults to false. When true, no new memory is produced — session checkpoint.md, project MEMORY.md, notes.md and per-task progress.md are never written, the high-pressure 'save your learnings to memory' nudge is suppressed, and automatic dream/distill runs are skipped. Existing memory stays READABLE on demand: the builtin `memory` search tool keeps working and the files can still be read directly. What does stop is the AUTOMATIC injection — checkpoint rebuild is short-circuited to compaction while writing is off, and the memory dumps that a rebuild would have placed in context are only produced by that rebuild, so nothing is loaded on its own; an agent that wants memory has to search or read for it. Nothing is ever deleted — set it back to false to resume writing on top of the existing files.
      */
     disable_write?: boolean
     /**
@@ -3714,8 +3714,6 @@ export type Event =
   | EventQuestionReplied
   | EventQuestionRejected
   | EventSessionCwd
-  | EventBashInteractiveAsked
-  | EventBashInteractiveReplied
   | EventVcsBranchUpdated
   | EventMcpToolsChanged
   | EventMcpBrowserOpenFailed
@@ -3726,6 +3724,8 @@ export type Event =
   | EventWorktreeReady
   | EventWorktreeFailed
   | EventTodoUpdated
+  | EventBashInteractiveAsked
+  | EventBashInteractiveReplied
   | EventSessionGoal
   | EventPtyCreated
   | EventPtyUpdated

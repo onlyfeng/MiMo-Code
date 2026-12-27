@@ -189,7 +189,7 @@ const mustTruncate = (result: {
 }
 
 describe("tool.bash", () => {
-  test("exposes only command and optional limits without argument descriptions", async () => {
+  test("exposes command, optional limits and legacy arguments", async () => {
     await Instance.provide({
       directory: projectRoot,
       fn: async () => {
@@ -197,11 +197,12 @@ describe("tool.bash", () => {
         const timeout = Flag.MIMOCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS || 120_000
         expect(bash.description).toBe(`Execute a command in a fresh ${sh()} shell on ${process.platform} (${process.arch}). Default timeout: ${timeout} ms.`)
         const schema = z.toJSONSchema(bash.parameters)
-        expect(Object.keys(schema.properties ?? {})).toEqual(["command", "timeout", "max_output_tokens"])
+        expect(Object.keys(schema.properties ?? {})).toEqual(["command", "workdir", "description", "timeout", "max_output_tokens"])
         expect(schema.required).toEqual(["command"])
         expect(schema.additionalProperties).toBe(false)
-        expect(JSON.stringify(schema)).not.toContain('"description"')
-        for (const extra of [{ workdir: "." }, { interactive: true }, { description: "example" }, { timeout: -1 }, { max_output_tokens: 1.5 }]) {
+        expect(schema.properties?.workdir).toMatchObject({ type: "string" })
+        expect(schema.properties?.description).toMatchObject({ type: "string" })
+        for (const extra of [{ interactive: true }, { timeout: -1 }, { max_output_tokens: 1.5 }]) {
           const args = { command: "echo example", ...extra }
           await expect(Effect.runPromise(bash.execute(args, ctx))).rejects.toThrow()
         }

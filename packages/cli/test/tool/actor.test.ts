@@ -40,7 +40,7 @@ beforeAll(() => {
 })
 
 describe("Actor tool subagent messaging", () => {
-  it.live("routes text both ways in one session and rejects invalid destinations and nested delegation", () =>
+  it.live("allows direct sibling messaging and limits nested Actor sends to the parent", () =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
         const { chat, assistant } = yield* seed()
@@ -56,7 +56,8 @@ describe("Actor tool subagent messaging", () => {
         }
         for (const [index, agent] of agents.entries()) {
           const actorID = agent + "-1"
-          const receiver = agents[1 - index] + "-1"
+          const sibling = agents[1 - index] + "-1"
+          const receiver = index === 1 ? "main" : sibling
           const ctx = {
             sessionID: chat.id, messageID: assistant.id, agent, actorID,
             abort: new AbortController().signal, messages: [], metadata: () => Effect.void,
@@ -73,6 +74,7 @@ describe("Actor tool subagent messaging", () => {
             { ...send, to_session_id: other.id, to_actor_id: "main" },
             { ...send, type: "actor_notification" },
             { ...send, to_actor_id: actorID },
+            ...(index === 1 ? [{ ...send, to_actor_id: sibling }] : []),
           ]) {
             expect((yield* Effect.exit(def.execute({ operation }, ctx)))._tag).toBe("Failure")
           }
@@ -355,6 +357,7 @@ function reply(input: SessionPrompt.PromptInput, text: string): MessageV2.WithPa
 }
 
 describe("tool.actor", () => {
+  withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })
   it.live("description sorts subagents by name and is stable across calls", () =>
     provideTmpdirInstance(
       () =>

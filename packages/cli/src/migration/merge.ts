@@ -25,7 +25,7 @@
 
 import { createHash } from "node:crypto"
 import { importedPart } from "./imported-part"
-import { ATTACHMENT_BLOB_MIGRATION_VERSION } from "../session/attachment-blob-version"
+import { ATTACHMENT_BLOB_MIGRATION_VERSION, TOOL_OUTPUT_EXTERNALIZE_BYTES } from "./attachment-blob-version"
 
 export interface SqlStatement {
   all(...params: unknown[]): unknown[]
@@ -210,7 +210,8 @@ function upgradeImportedParts(db: SqlHandle, sessions: readonly string[]) {
                 AND instr(p.data, ';base64,') > 0
                 AND json_type(p.data, '$.state.attachments') = 'array')
               OR (json_extract(p.data, '$.state.status') = 'completed'
-                AND json_type(p.data, '$.state.output') = 'text')
+                AND json_type(p.data, '$.state.output') = 'text'
+                AND length(CAST(p.data AS BLOB)) >= ${TOOL_OUTPUT_EXTERNALIZE_BYTES})
             )
           )
         )

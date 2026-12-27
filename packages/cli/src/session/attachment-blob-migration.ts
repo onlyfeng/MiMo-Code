@@ -1,7 +1,7 @@
 import { and, asc, eq, gt, lte, sql } from "drizzle-orm"
 import type { Database } from "../storage"
 import { AttachmentBlobMigrationTable as State, PartTable } from "./session.sql"
-import { ATTACHMENT_BLOB_MIGRATION_VERSION } from "./attachment-blob-version"
+import { ATTACHMENT_BLOB_MIGRATION_VERSION } from "../migration/attachment-blob-version"
 import { AttachmentBlob } from "./attachment-blob"
 import { Log } from "../util"
 

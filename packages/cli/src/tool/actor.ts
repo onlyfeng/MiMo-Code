@@ -405,7 +405,7 @@ export const ActorTool = Tool.define(
           : undefined
         if (sender?.mode === "subagent") {
           if (op.action !== "send")
-            return yield* Effect.fail(new RecoverableError("Subagents cannot spawn other subagents. Use actor send."))
+            return yield* Effect.fail(new RecoverableError("Subagents can only use actor send within this session."))
           if (op.to_session_id != null && op.to_session_id !== ctx.sessionID)
             return yield* Effect.fail(new RecoverableError("Subagents cannot send across sessions."))
           if (op.type != null && op.type !== "text")
