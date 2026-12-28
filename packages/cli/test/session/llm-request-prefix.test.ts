@@ -517,4 +517,69 @@ describe("buildLLMRequestPrefix", () => {
       },
     })
   })
+
+  test("reusing resolved active tools returns identical system and messages while skipping tool schema generation", async () => {
+    await using tmp = await tmpdir({ git: true })
+      await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await AppRuntime.runPromise(SessionNs.Service.use((svc) => svc.create({})))
+        const userID = MessageID.ascending()
+        await AppRuntime.runPromise(
+          SessionNs.Service.use((svc) =>
+            svc.updateMessage({
+              id: userID,
+              sessionID: session.id,
+              role: "user",
+              time: { created: Date.now() },
+              agent: "build",
+              model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
+              tools: {},
+              mode: "",
+            } as unknown as MessageV2.Info),
+          ),
+        )
+        await AppRuntime.runPromise(
+          SessionNs.Service.use((svc) =>
+            svc.updatePart({
+              id: PartID.ascending(),
+              sessionID: session.id,
+              messageID: userID,
+              type: "text",
+              text: "prefix without tools",
+            }),
+          ),
+        )
+        const msgs = await AppRuntime.runPromise(SessionNs.Service.use((svc) => svc.messages({ sessionID: session.id })))
+        const agent = makeAgent()
+        const model = ProviderTest.model()
+
+        const full = await AppRuntime.runPromise(
+          buildLLMRequestPrefix({
+            sessionID: session.id,
+            agent,
+            model,
+            msgs,
+            additions: ["extra-system"],
+          }),
+        )
+        const withoutTools = await AppRuntime.runPromise(
+          buildLLMRequestPrefix({
+            sessionID: session.id,
+            agent,
+            model,
+            msgs,
+            additions: ["extra-system"],
+            resolvedActiveTools: full.activeTools,
+          }),
+        )
+
+        expect(Object.keys(full.tools).length).toBeGreaterThan(0)
+        expect(withoutTools.tools).toEqual({})
+        expect(withoutTools.activeTools).toEqual(full.activeTools)
+        expect(withoutTools.system).toEqual(full.system)
+        expect(withoutTools.inheritedMessages).toEqual(full.inheritedMessages)
+      },
+    })
+  })
 })
