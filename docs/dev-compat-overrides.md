@@ -10,10 +10,10 @@ registry/history commit does not advance either behavior reference below.
 
 ## Current review record
 
-- Last reviewed on 2026-12-27. Audited `44ba96d6c4eb6d15a79889995be752dda9499f2a..ab58b8649af506895906ec22740ef079f9f0d5bd`, upstream pull requests #2939, #2940, #2941, #2942 and #2938.
-- Scope covers C01–C20. See the [synchronization record](upstream-sync-2026-12-27-ab58b864.md) for per-capability disposition, validation and hosted CI status.
-- Starting main was `f9633ab3cbc5a563c4ca93a815db1ca93c50621c`. Starting compat was `ab5f1d6296be5c3d8a11f21cb21385c90334da41`. The published source and test snapshots are `ae3ba5af39db77f006d158c8cc5bdf72c6db97ac` on main and `a95a2f00503f5cbb3ae40d340fb97ff306d39622` on compat.
-- The compact profile applies the same opt-ins and preserves Actor help and variant handling. Blob replay retains its size cap. Native WebSearch keeps its request route. Direct WebFetch uses the inherited bounded reader with private-target and hosted route policy. The owner tests exercised live peer admission and wake delivery. SDK regeneration matched the published compat SDK.
+- Last reviewed on 2026-12-28. Audited `ab58b8649af506895906ec22740ef079f9f0d5bd..0435afc6d4baa958db409c4d9da2e3957e033e86` for upstream #2943, #2944 and #2945.
+- Scope covers C01–C08. See the [synchronization record](upstream-sync-2026-12-28-0435afc6.md) for the main, compat and Astra results.
+- Starting main was `b4826a60536b48c31a462ab68380a3c4048ce35d`. Starting compat was `d5529c8c6d432fe3117f102bdceda979934eb61f`. The published source and test snapshots are `344668c1d9730d8232ae2bb86da9854373cffac6` on main and `f949fd1862360a2a260d35e8a05dbd44fca8b1f9` on compat.
+- Retained the loaded MCP tool hash, compact system guidance, actor-local media reads and active-turn recovery floor. Verified native WebSearch downgrade and retry, per-agent MaxMode and the final tool-free step. The conflict test now opens its fixture within the server's directory boundary.
 
 Earlier review records and dated propagation notes (75 sections, dated 2026-09-09 to 2026-11-06) moved verbatim to [the compat history](dev-compat-registry-history.md#2026-11-07-registry-normalization). They record past decisions; the DC entries below and the current review record above are the live contract.
 
