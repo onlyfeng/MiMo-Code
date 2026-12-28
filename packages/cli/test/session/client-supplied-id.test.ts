@@ -62,7 +62,7 @@ describe("client-supplied session id", () => {
   })
 
   test("POST /session answers a taken id with 409 and the conflicting id", async () => {
-    await using tmp = await tmpdir({ git: true })
+    await using tmp = await tmpdir({ git: true, root: "cwd" })
     await Instance.provide({
       directory: tmp.path,
       fn: async () => {
