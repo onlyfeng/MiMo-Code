@@ -253,6 +253,17 @@ export type StreamInput = {
   }) => Effect.Effect<void>
   /** Authoritative per-attempt stream timing (captured directly around `doStream`, before local tool execution). */
   onTiming?: (timing: StreamTiming) => void
+  /**
+   * Caller-owned set of `data:<mime>;base64,...` URLs freshly produced by `AttachmentBlob`
+   * during this step. Read-only inside `LLM.stream` so retries and concurrent callers
+   * (such as MaxMode candidates) can safely share it; lifecycle cleanup belongs to the caller.
+   */
+  trustedInlineUrls?: ReadonlySet<string>
+  /**
+   * Caller-owned set of already-verified raw base64 payloads (for example from tool-result
+   * attachments converted in `toModelMessagesEffect`). Read-only inside `LLM.stream`.
+   */
+  verifiedRawBase64?: ReadonlySet<string>
 }
 
 export type StreamRequest = StreamInput & {
@@ -741,7 +752,7 @@ const live: Layer.Layer<
         registeredToolCount: Object.keys(tools).length,
         activeToolCount: activeTools.length,
       })
-      if (!input.ephemeral)
+      if (!input.ephemeral && (yield* plugin.hasHook("session.llm.request")))
         yield* plugin
           .trigger(
             "session.llm.request",
@@ -763,7 +774,10 @@ const live: Layer.Layer<
       const executionScope = !input.ephemeral && (!input.agentID || input.agentID === "main")
         && execution?.sessionID === input.sessionID && execution.userMessageID === input.user.id
         ? { executionAttempt: execution.attempt, directory: execution.directory } : {}
+      const verifiedRawBase64 = new Set<string>(input.verifiedRawBase64)
+      const unwrappedMessages = unwrapInlineDataUrls(wireMessages, input.trustedInlineUrls, verifiedRawBase64)
       const result = streamText({
+        experimental_include: { requestBody: false },
         onError({ error }) {
           l.debug("streamText error", {
             messageID: input.user.id,
@@ -833,7 +847,7 @@ const live: Layer.Layer<
         // Keep one SDK-level retry for a failure before response headers. The
         // processor owns the persistent stream retry budget below this layer.
         maxRetries: input.retries ?? 0,
-        messages: unwrapInlineDataUrls(wireMessages),
+        messages: unwrappedMessages,
         model: wrapLanguageModel({
           model: language,
           middleware: [
@@ -934,7 +948,7 @@ const live: Layer.Layer<
                 // moment a non-streaming call is added here.
                 if (args.type === "generate" || args.type === "stream") {
                   // @ts-expect-error
-                  args.params.prompt = ProviderTransform.message(args.params.prompt, input.model, options)
+                  args.params.prompt = ProviderTransform.message(args.params.prompt, input.model, options, verifiedRawBase64)
                 }
                 return args.params
               },
@@ -951,7 +965,7 @@ const live: Layer.Layer<
           },
         },
       })
-      return { result }
+      return { result, verifiedRawBase64 }
     })
 
     const stream: Interface["stream"] = (input) => {
@@ -967,6 +981,7 @@ const live: Layer.Layer<
                 (ctrl) => Effect.sync(() => ctrl.abort()),
               )
               const result = yield* run({ ...input, abort: ctrl.signal, dropAssistantPrefill })
+              yield* Effect.addFinalizer(() => Effect.sync(() => result.verifiedRawBase64.clear()))
 
               // Request retry is valid only before provider output. Once output
               // starts, turn a raw stream fault into the ordinary in-band error
@@ -1146,7 +1161,10 @@ export function resolveTools(
 
 const SIMPLE_DATA_URL_MIME = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i
 
-export function unwrapInlineDataUrl(value: unknown): { data: string; mediaType: string } | undefined {
+export function unwrapInlineDataUrl(
+  value: unknown,
+  trustedUrls?: ReadonlySet<string>,
+): { data: string; mediaType: string } | undefined {
   if (typeof value !== "string" || value.length < 14) return undefined
   if (value.slice(0, 5).toLowerCase() !== "data:") return undefined
   const comma = value.indexOf(",")
@@ -1155,7 +1173,7 @@ export function unwrapInlineDataUrl(value: unknown): { data: string; mediaType: 
   if (header.slice(-7).toLowerCase() !== ";base64") return undefined
   const mediaType = header.slice(0, -7)
   if (!SIMPLE_DATA_URL_MIME.test(mediaType)) return undefined
-  if (!isValidInlineBase64(value, comma + 1)) return undefined
+  if (!trustedUrls?.has(value) && !isValidInlineBase64(value, comma + 1)) return undefined
   return { data: value.slice(comma + 1), mediaType: mediaType.toLowerCase() }
 }
 
@@ -1165,21 +1183,27 @@ export function unwrapInlineDataUrl(value: unknown): { data: string; mediaType: 
  * `downloadAssets` → `fetch(data:...)` → undici `dataURLProcessor` decode and
  * the provider adapter's subsequent re-encode back to base64.
  */
-export function unwrapInlineDataUrls(messages: ModelMessage[]): ModelMessage[] {
+export function unwrapInlineDataUrls(
+  messages: ModelMessage[],
+  trustedUrls?: ReadonlySet<string>,
+  verifiedRawBase64?: Set<string>,
+): ModelMessage[] {
   let changed = false
   const next = messages.map((message) => {
     if (message.role !== "user" || !Array.isArray(message.content)) return message
     let partChanged = false
     const content = message.content.map((part) => {
       if (part.type === "file") {
-        const parsed = unwrapInlineDataUrl(part.data)
+        const parsed = unwrapInlineDataUrl(part.data, trustedUrls)
         if (!parsed) return part
+        verifiedRawBase64?.add(parsed.data)
         partChanged = true
         return { ...part, data: parsed.data, mediaType: parsed.mediaType || part.mediaType }
       }
       if (part.type === "image") {
-        const parsed = unwrapInlineDataUrl(part.image)
+        const parsed = unwrapInlineDataUrl(part.image, trustedUrls)
         if (!parsed) return part
+        verifiedRawBase64?.add(parsed.data)
         partChanged = true
         return { ...part, image: parsed.data, mediaType: parsed.mediaType || part.mediaType }
       }

@@ -149,6 +149,7 @@ import { buildLLMRequestPrefix } from "./llm-request-prefix"
 import {
   serializeTrajectoryMessages,
   withAssistantParts,
+  withAssistantTrajectory,
   userQueryText,
   assistantFinalText,
   sessionErrorText,
@@ -1613,6 +1614,7 @@ export const layer = Layer.effect(
       const started = Date.now()
       const result = yield* Effect.tryPromise(() =>
         generateText({
+          experimental_include: { requestBody: false },
           model: wrapped,
           system: PREDICT_SYSTEM,
           messages: [...msgs, { role: "user", content: PREDICT_NUDGE }],
@@ -4945,8 +4947,9 @@ End your turn by requesting a necessary clarification or by submitting the finis
               cancelled || interrupted ? "cancelled" : failed || finalIsError ? "error" : "completed"
             yield* Effect.all(
               [
-                plugin
-                  .trigger(
+                Effect.gen(function* () {
+                  if (!(yield* plugin.hasHook("session.post"))) return
+                  yield* plugin.trigger(
                     "session.post",
                     {
                       sessionID,
@@ -4961,7 +4964,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     },
                     {},
                   )
-                  .pipe(Effect.ignore),
+                }).pipe(Effect.ignore),
                 mcp.clients().pipe(
                   Effect.flatMap((clients) => MCP.notifyTurnLifecycle(clients, mcpContext, lifecycleStatus)),
                   Effect.ignore,
@@ -6786,11 +6789,13 @@ End your turn by requesting a necessary clarification or by submitting the finis
 
                 // The parent prefix is frozen. Only this actor's own turns need media
                 // before the plugin transform, sharing the same bounded read queue.
-                const current = msgs
-                msgs = yield* Effect.promise(() =>
-                  MessageV2.hydrateMedia(current, false, forkCtx ? lastUser.agentID : undefined),
+                const rawMsgs = msgs
+                const trustedInlineUrls = new Set<string>()
+                const verifiedRawBase64 = new Set<string>()
+                let hydratedMsgs: MessageV2.WithParts[] | undefined = yield* Effect.promise(() =>
+                  MessageV2.hydrateMedia(rawMsgs, false, forkCtx ? lastUser.agentID : undefined, trustedInlineUrls),
                 )
-                yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
+                yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: hydratedMsgs })
 
                 const format = lastUser.format ?? { type: "text" as const }
 
@@ -6800,13 +6805,17 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 if (forkCtx) {
                   // The watermark identifies the parent snapshot, not child-session
                   // chronology. Caller-supplied child IDs can predate that watermark.
-                  const ownNew = msgs.filter((m) => m.info.agentID === lastUser.agentID)
-                  const ownNewModelMsgs = yield* MessageV2.toModelMessagesEffect(ownNew, model, {
+                  let ownNew: MessageV2.WithParts[] | undefined = hydratedMsgs.filter((m) => m.info.agentID === lastUser.agentID)
+                  let ownNewModelMsgs: ModelMessage[] | undefined = yield* MessageV2.toModelMessagesEffect(ownNew, model, {
                     languageProvider: (yield* provider.getLanguage(model)).provider,
+                    trustedUrls: trustedInlineUrls,
+                    verifiedRawBase64,
                   })
+                  ownNew = undefined
                   const prebuiltSystem = forkCtx.system
                   lastSystemPrompt = prebuiltSystem
-                  const modelMsgs: ModelMessage[] = [...forkCtx.inheritedMessages, ...ownNewModelMsgs]
+                  let modelMsgs: ModelMessage[] | undefined = [...forkCtx.inheritedMessages, ...ownNewModelMsgs]
+                  ownNewModelMsgs = undefined
                   // additions is empty for fork agents: system is taken verbatim from
                   // forkCtx.system. Passed as `system` to handle.process for logging/replay.
                   const additions: string[] = []
@@ -6857,86 +6866,112 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     }).toObject()
                     handle.message.finish = "cancelled"
                     yield* sessions.updateMessage(handle.message)
-                    yield* plugin.trigger(
-                      "session.userQuery.post",
-                      {
-                        sessionID,
-                        agentID: resolvedAgentID,
-                        step,
-                        messageID: lastUser.id,
-                        query,
-                        assistantMessageID: handle.message.id,
-                        finish: handle.message.finish,
-                        error: preQuery.cancelReason,
-                        trajectory: trajectoryForStep(msgs, handle.message),
-                        systemPrompt: lastSystemPrompt,
-                      },
-                      {},
-                    )
+                    if (yield* plugin.hasHook("session.userQuery.post")) {
+                      yield* plugin.trigger(
+                        "session.userQuery.post",
+                        {
+                          sessionID,
+                          agentID: resolvedAgentID,
+                          step,
+                          messageID: lastUser.id,
+                          query,
+                          assistantMessageID: handle.message.id,
+                          finish: handle.message.finish,
+                          error: preQuery.cancelReason,
+                          trajectory: trajectoryForStep(hydratedMsgs, handle.message),
+                          systemPrompt: lastSystemPrompt,
+                        },
+                        {},
+                      )
+                    }
+                    trustedInlineUrls.clear()
+                    verifiedRawBase64.clear()
+                    hydratedMsgs = undefined
+                    modelMsgs = undefined
                     return "break" as const
                   }
-                  yield* recordDelivery(handle.message.id, msgs)
-                  const result = yield* handle
-                    .process({
-                      user: lastUser,
-                      // LLM.resolveTools must not apply the child allowlist a
-                      // second time: forkTools already carries the exact frozen
-                      // parent membership. Live closures still enforce that
-                      // allowlist before dispatch in resolveTools above.
-                      agent: { ...agent, toolAllowlist: undefined },
-                      // Fork inherits the parent's effective permission (agent + session +
-                      // hardPermission), captured at spawn into ForkContext. Together with
-                      // forkTools above, this keeps the frozen system, tool schemas, and live
-                      // execute closures aligned with the parent's visibility boundary. The
-                      // `?? session.permission` is defense-in-depth only:
-                      // parentPermission is a required field (empty `[]` on a missed capture,
-                      // which `??` does NOT override), so the fallback fires solely if a future
-                      // refactor makes the field optional.
-                      permission: forkCtx.parentPermission ?? session.permission,
-                      sessionID,
-                      parentSessionID: session.parentID,
-                      system: additions,
-                      prebuiltSystem,
-                      messages: [...modelMsgs, ...(isLastStep ? [{ role: "user" as const, content: MAX_STEPS }] : [])],
-                      mergeTurnContextIntoLastUser: true,
-                      tools: forkTools,
-                      activeTools: activeTools.filter(
-                        (id) =>
-                          forkTools[id] &&
-                          (id === "StructuredOutput" ||
-                            !forkCtx.activeTools ||
-                            forkCtx.activeTools.includes(id) ||
-                            resolvedTools.loadedMcpTools.includes(id)),
-                      ),
-                      model,
-                      toolChoice: isLastStep ? "none" : format.type === "json_schema" ? "required" : undefined,
-                      agentID: lastUser.agentID,
-                    })
-                    .pipe(
-                      Effect.onExit((exit) =>
-                        plugin
-                          .trigger(
-                            "session.userQuery.post",
-                            {
-                              sessionID,
-                              agentID: resolvedAgentID,
-                              step,
-                              messageID: lastUser.id,
-                              query,
-                              assistantMessageID: handle.message.id,
-                              finish: handle.message.finish,
-                              error: Exit.isFailure(exit)
-                                ? Cause.pretty(exit.cause)
-                                : sessionErrorText(handle.message.error),
-                              finalText: assistantFinalText(handle.message, MessageV2.parts(handle.message.id)),
-                              trajectory: trajectoryForStep(msgs, handle.message),
-                              systemPrompt: lastSystemPrompt,
-                            },
-                            {},
-                          )
-                          .pipe(Effect.ignore),
-                      ),
-                    )
+                  yield* recordDelivery(handle.message.id, hydratedMsgs)
+                  const preStepTrajectory = (yield* plugin.hasHook("session.userQuery.post"))
+                    ? serializeTrajectoryMessages(hydratedMsgs)
+                    : undefined
+                  hydratedMsgs = undefined
+                  const forkStepEffect = handle.process({
+                    user: lastUser,
+                    // LLM.resolveTools must not apply the child allowlist a
+                    // second time: forkTools already carries the exact frozen
+                    // parent membership. Live closures still enforce that
+                    // allowlist before dispatch in resolveTools above.
+                    agent: { ...agent, toolAllowlist: undefined },
+                    // Fork inherits the parent's effective permission (agent + session +
+                    // hardPermission), captured at spawn into ForkContext. Together with
+                    // forkTools above, this keeps the frozen system, tool schemas, and live
+                    // execute closures aligned with the parent's visibility boundary. The
+                    // `?? session.permission` is defense-in-depth only:
+                    // parentPermission is a required field (empty `[]` on a missed capture,
+                    // which `??` does NOT override), so the fallback fires solely if a future
+                    // refactor makes the field optional.
+                    permission: forkCtx.parentPermission ?? session.permission,
+                    sessionID,
+                    parentSessionID: session.parentID,
+                    system: additions,
+                    prebuiltSystem,
+                    messages: [...modelMsgs, ...(isLastStep ? [{ role: "user" as const, content: MAX_STEPS }] : [])],
+                    mergeTurnContextIntoLastUser: true,
+                    tools: forkTools,
+                    activeTools: activeTools.filter(
+                      (id) =>
+                        forkTools[id] &&
+                        (id === "StructuredOutput" ||
+                          !forkCtx.activeTools ||
+                          forkCtx.activeTools.includes(id) ||
+                          resolvedTools.loadedMcpTools.includes(id)),
+                    ),
+                    model,
+                    toolChoice: isLastStep ? "none" : format.type === "json_schema" ? "required" : undefined,
+                    agentID: lastUser.agentID,
+                    trustedInlineUrls,
+                    verifiedRawBase64,
+                  })
+                  modelMsgs = undefined
+                  const result = yield* forkStepEffect.pipe(
+                    Effect.ensuring(
+                      Effect.sync(() => {
+                        trustedInlineUrls.clear()
+                        verifiedRawBase64.clear()
+                      }),
+                    ),
+                    Effect.onExit((exit) =>
+                      Effect.gen(function* () {
+                        if (!preStepTrajectory && !(yield* plugin.hasHook("session.userQuery.post"))) return
+                        const trajectory = preStepTrajectory
+                          ? withAssistantTrajectory(
+                              preStepTrajectory,
+                              handle.message,
+                              MessageV2.parts(handle.message.id),
+                            )
+                          : trajectoryForStep(rawMsgs, handle.message)
+                        yield* plugin.trigger(
+                          "session.userQuery.post",
+                          {
+                            sessionID,
+                            agentID: resolvedAgentID,
+                            step,
+                            messageID: lastUser.id,
+                            query,
+                            assistantMessageID: handle.message.id,
+                            finish: handle.message.finish,
+                            error: Exit.isFailure(exit)
+                              ? Cause.pretty(exit.cause)
+                              : sessionErrorText(handle.message.error),
+                            finalText: assistantFinalText(handle.message, MessageV2.parts(handle.message.id)),
+                            trajectory,
+                            systemPrompt: lastSystemPrompt,
+                          },
+                          {},
+                        )
+                      }).pipe(Effect.ignore),
+                    ),
+                  )
 
                   if (result === "superseded") return "continue" as const
 
@@ -7063,45 +7098,43 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     ...(Flag.MIMOCODE_DISABLE_INSTRUCTIONS ? [] : instructions.content),
                   ]
                 })
-                // Note: `buildLLMRequestPrefix` also returns a `tools` field, but we
-                // intentionally don't use it here — the `tools` variable from `resolveTools`
-                // (set earlier via `handle.process({tools: ...})`) carries `execute` closures
-                // the AI SDK needs for runtime tool dispatch, while `buildLLMRequestPrefix`
-                // produces schema-only tools. Schema bytes match between both paths (both call
-                // registry.tools with identical args), so prefix cache parity holds.
+                // Reuse the live tool visibility for guidance. Fork capture builds schema-only tools separately.
                 // Main runLoop: no watermark — LLM must see the full msgs list,
                 // including this turn's intermediate assistant turns (tool reads,
                 // task creates, etc.) so each step doesn't replay from the bare
                 // user prompt. Snapshot watermarks are boundary metadata, never a
                 // reason to slice the main request history.
-                const initialPrefix = yield* buildLLMRequestPrefix({
+                const currentToolsHash = SessionPrefixSnapshot.toolsHash(resolvedTools.snapshotTools, activeTools)
+                const reusable = frozen?.tools && frozen.tools_hash === currentToolsHash ? frozen : undefined
+                const prefix = yield* buildLLMRequestPrefix({
                   sessionID,
                   agent,
                   runtimePermission,
                   model,
                   languageProvider: (yield* provider.getLanguage(model)).provider,
-                  msgs,
+                  msgs: hydratedMsgs,
                   permission: session.permission,
-                  additions: frozen ? [] : yield* currentAdditions(),
-                  prebuiltSystem: frozen?.system,
+                  additions: reusable ? [] : yield* currentAdditions(),
+                  prebuiltSystem: reusable?.system,
                   prompt: sessionPrompt,
                   // Rebuild tails collapse into an activity log so hollow
                   // tool_results never look like a live transcript (anti-hallucination).
                   collapseCheckpointTail: true,
+                  resolvedActiveTools: activeTools,
+                  trustedUrls: trustedInlineUrls,
+                  verifiedRawBase64,
                 }).pipe(
                   Effect.provideService(LLM.Service, llm),
                   Effect.provideService(ToolRegistry.Service, registry),
                 )
-                const currentToolsHash = SessionPrefixSnapshot.toolsHash(resolvedTools.snapshotTools, activeTools)
-                const currentTools = yield* Effect.promise(() =>
-                  SessionPrefixSnapshot.snapshotTools(resolvedTools.snapshotTools, activeTools),
-                )
-                const resolvedPrefix = yield* Effect.gen(function* () {
+                const snapshot = yield* Effect.gen(function* () {
+                  if (reusable) return reusable
+                  const currentTools = yield* Effect.promise(() => SessionPrefixSnapshot.snapshotTools(resolvedTools.snapshotTools, activeTools))
                   if (!frozen) {
                     const pinned = yield* SessionPrefixSnapshot.pin({
                       sessionID,
                       profileKey: prefixProfileKey,
-                      system: initialPrefix.system,
+                      system: prefix.system,
                       toolsHash: currentToolsHash,
                       tools: currentTools,
                       loadedMcpTools: resolvedTools.loadedMcpTools,
@@ -7118,35 +7151,9 @@ End your turn by requesting a necessary clarification or by submitting the finis
                         hostSystem: sessionPrompt.system,
                       })) ?? pinned
                     if (winner.tools && winner.tools_hash === currentToolsHash)
-                      return { snapshot: winner, prefix: { ...initialPrefix, system: winner.system } }
-                    const snapshot = yield* SessionPrefixSnapshot.rotate({
-                      sessionID,
-                      profileKey: prefixProfileKey,
-                      system: initialPrefix.system,
-                      toolsHash: currentToolsHash,
-                      tools: currentTools,
-                      loadedMcpTools: resolvedTools.loadedMcpTools,
-                      watermarkMessageID: lastUser.id,
-                    })
-                    return { snapshot, prefix: initialPrefix }
+                      return winner
                   }
-                  if (frozen.tools && frozen.tools_hash === currentToolsHash) return { prefix: initialPrefix, snapshot: frozen }
-                  const prefix = yield* buildLLMRequestPrefix({
-                    sessionID,
-                    agent,
-                    runtimePermission,
-                    model,
-                    languageProvider: (yield* provider.getLanguage(model)).provider,
-                    msgs,
-                    additions: yield* currentAdditions(),
-                    permission: session.permission,
-                    prompt: sessionPrompt,
-                    collapseCheckpointTail: true,
-                  }).pipe(
-                    Effect.provideService(LLM.Service, llm),
-                    Effect.provideService(ToolRegistry.Service, registry),
-                  )
-                  const snapshot = yield* SessionPrefixSnapshot.rotate({
+                  return yield* SessionPrefixSnapshot.rotate({
                     sessionID,
                     profileKey: prefixProfileKey,
                     system: prefix.system,
@@ -7155,17 +7162,18 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     loadedMcpTools: resolvedTools.loadedMcpTools,
                     watermarkMessageID: lastUser.id,
                   })
-                  return { prefix, snapshot }
                 })
-                const prebuiltSystem = resolvedPrefix.prefix.system
-                const modelMsgs = resolvedPrefix.prefix.inheritedMessages
+                const snapshotRevision = snapshot.revision
+                const prebuiltSystem = snapshot.system
+                let modelMsgs: ModelMessage[] | undefined = prefix.inheritedMessages
+                prefix.inheritedMessages = []
                 lastSystemPrompt = prebuiltSystem
                 const cfg = yield* config.get()
                 const maxModeCfg = cfg.experimental?.maxMode
                 const useMaxMode =
                   agent.name === MaxMode.MAX_MODE_AGENT && maxModeCfg !== undefined && format.type !== "json_schema"
 
-                const processArgs = {
+                let processArgs: Parameters<typeof handle.process>[0] | undefined = {
                   user: lastUser,
                   agent,
                   permission: session.permission,
@@ -7180,7 +7188,10 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   model,
                   toolChoice: isLastStep ? ("none" as const) : format.type === "json_schema" ? ("required" as const) : undefined,
                   agentID: lastUser.agentID,
+                  trustedInlineUrls,
+                  verifiedRawBase64,
                 }
+                modelMsgs = undefined
 
                 const queryParts =
                   turnMsgs.findLast((m) => m.info.role === "user" && m.info.id === lastUser.id)?.parts ?? []
@@ -7202,24 +7213,39 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   }).toObject()
                   handle.message.finish = "cancelled"
                   yield* sessions.updateMessage(handle.message)
-                  yield* plugin.trigger(
-                    "session.userQuery.post",
-                    {
-                      sessionID,
-                      agentID: resolvedAgentID,
-                      step,
-                      messageID: lastUser.id,
-                      query,
-                      assistantMessageID: handle.message.id,
-                      finish: handle.message.finish,
-                      error: preQuery.cancelReason,
-                      trajectory: trajectoryForStep(msgs, handle.message),
-                      systemPrompt: lastSystemPrompt,
-                    },
-                    {},
-                  )
+                  if (yield* plugin.hasHook("session.userQuery.post")) {
+                    yield* plugin.trigger(
+                      "session.userQuery.post",
+                      {
+                        sessionID,
+                        agentID: resolvedAgentID,
+                        step,
+                        messageID: lastUser.id,
+                        query,
+                        assistantMessageID: handle.message.id,
+                        finish: handle.message.finish,
+                        error: preQuery.cancelReason,
+                        trajectory: trajectoryForStep(hydratedMsgs, handle.message),
+                        systemPrompt: lastSystemPrompt,
+                      },
+                      {},
+                    )
+                  }
+                  trustedInlineUrls.clear()
+                  verifiedRawBase64.clear()
+                  hydratedMsgs = undefined
+                  processArgs = undefined
                   return "break" as const
                 }
+
+                yield* recordDelivery(handle.message.id, hydratedMsgs)
+                const preStepTrajectory = (yield* plugin.hasHook("session.userQuery.post"))
+                  ? serializeTrajectoryMessages(hydratedMsgs)
+                  : undefined
+                // Release hydrated base64 payloads before entering the long-lived stream /
+                // tool execution step; any registered `session.userQuery.post` hook receives
+                // the post-transform pre-serialized trajectory (with `data:` URLs summarized).
+                hydratedMsgs = undefined
 
                 // Skip maxMode on the final step: it must honor `toolChoice: "none"` to force
                 // a text-only response and end the loop. runMaxStep ignores toolChoice, so it
@@ -7266,12 +7292,26 @@ End your turn by requesting a necessary clarification or by submitting the finis
                         },
                    })
                   : handle.process(processArgs)
+                processArgs = undefined
 
-                yield* recordDelivery(handle.message.id, msgs)
                 const result = yield* stepEffect.pipe(
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      trustedInlineUrls.clear()
+                      verifiedRawBase64.clear()
+                    }),
+                  ),
                   Effect.onExit((exit) =>
-                    plugin
-                      .trigger(
+                    Effect.gen(function* () {
+                      if (!preStepTrajectory && !(yield* plugin.hasHook("session.userQuery.post"))) return
+                      const trajectory = preStepTrajectory
+                        ? withAssistantTrajectory(
+                            preStepTrajectory,
+                            handle.message,
+                            MessageV2.parts(handle.message.id),
+                          )
+                        : trajectoryForStep(rawMsgs, handle.message)
+                      yield* plugin.trigger(
                         "session.userQuery.post",
                         {
                           sessionID,
@@ -7285,12 +7325,12 @@ End your turn by requesting a necessary clarification or by submitting the finis
                             ? Cause.pretty(exit.cause)
                             : sessionErrorText(handle.message.error),
                           finalText: assistantFinalText(handle.message, MessageV2.parts(handle.message.id)),
-                          trajectory: trajectoryForStep(msgs, handle.message),
+                          trajectory,
                           systemPrompt: lastSystemPrompt,
                         },
                         {},
                       )
-                      .pipe(Effect.ignore),
+                    }).pipe(Effect.ignore),
                   ),
                 )
 
@@ -7300,7 +7340,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   yield* SessionPrefixSnapshot.advance({
                     sessionID,
                     profileKey: prefixProfileKey,
-                    revision: resolvedPrefix.snapshot.revision,
+                    revision: snapshotRevision,
                     watermarkMessageID: handle.message.id,
                   })
                 }

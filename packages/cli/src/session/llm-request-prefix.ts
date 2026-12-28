@@ -79,6 +79,15 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
    * full-fidelity recent history.
    */
   collapseCheckpointTail?: boolean
+  /**
+   * Build schema-only tool definitions alongside system/messages. Fork capture
+   * needs this; the main runLoop already resolved runtime tools with `execute`
+   * closures and discards `prefix.tools`, so passing their active names skips redundant
+   * `z.toJSONSchema` work on every step.
+   */
+  resolvedActiveTools?: string[]
+  trustedUrls?: Set<string>
+  verifiedRawBase64?: Set<string>
 }) {
   const llm = yield* LLM.Service
   const toolRegistry = yield* ToolRegistry.Service
@@ -89,6 +98,8 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
   const inheritedMessages = yield* MessageV2.toModelMessagesEffect(input.msgs, input.model, {
     collapseCheckpointTail: input.collapseCheckpointTail,
     languageProvider: input.languageProvider,
+    trustedUrls: input.trustedUrls,
+    verifiedRawBase64: input.verifiedRawBase64,
   })
 
   // Find the last user message; required for system "user.system" pass-through
@@ -103,6 +114,24 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
         harness: input.prompt.harness,
       }
     : (lastUserMsg.info as MessageV2.User)
+
+  const systemFor = (activeTools: string[]) =>
+    input.prebuiltSystem
+      ? Effect.succeed(input.prebuiltSystem)
+      : llm.buildSystemArray({
+          agent: input.agent,
+          model: input.model,
+          system: input.additions,
+          user: lastUser,
+          sessionID: input.sessionID,
+          agentID: lastUser.agentID,
+          activeTools,
+        })
+  if (input.resolvedActiveTools) {
+    const activeTools = input.resolvedActiveTools
+    const system = yield* systemFor(activeTools)
+    return { system, tools: {}, activeTools, inheritedMessages, loadedMcpTools: [] }
+  }
 
   // Resolve tools using parent agent's permission and toolAllowlist
   const toolDefs = yield* toolRegistry.registered({
@@ -178,17 +207,7 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
     return deferred ? localToolNames.has(id) : id !== MCP_TOOL_SEARCH_ID
   })
   // Freeze guidance with the same visible tools as the request, after permission and user filters.
-  const system =
-    input.prebuiltSystem ??
-    (yield* llm.buildSystemArray({
-      agent: input.agent,
-      model: input.model,
-      system: input.additions,
-      user: lastUser,
-      sessionID: input.sessionID,
-      agentID: lastUser.agentID,
-      activeTools,
-    }))
+  const system = yield* systemFor(activeTools)
 
   return {
     system,

@@ -88,6 +88,7 @@ describe("session.llm GitLab workflow system prompt", () => {
         const plugin = Layer.succeed(
           Plugin.Service,
           Plugin.Service.of({
+            hasHook: () => Effect.succeed(true),
             trigger: (name, input, output) =>
               Effect.sync(() => {
                 const parsed = z.object({ systemPrompt: z.array(z.string()) }).safeParse(input)

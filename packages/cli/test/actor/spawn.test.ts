@@ -389,6 +389,7 @@ let postStopReentry: { calls: number; finished: Deferred.Deferred<void> } | unde
 const pausePreStopPlugin = Layer.succeed(
   Plugin.Service,
   Plugin.Service.of({
+    hasHook: () => Effect.succeed(true),
     trigger: (name, input, output) => Effect.sync(() => {
       if (recoveryHooks && (name === "session.pre" || name === "session.post"))
         recoveryHooks[name === "session.pre" ? "pre" : "post"].push((input as { task_id?: string }).task_id)

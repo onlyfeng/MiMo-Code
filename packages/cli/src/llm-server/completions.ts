@@ -233,6 +233,7 @@ export async function start(input: {
   return {
     id: requestID,
     result: streamText({
+      experimental_include: { requestBody: false },
       model: wrapLanguageModel({
         model: resolved.language,
         middleware: [

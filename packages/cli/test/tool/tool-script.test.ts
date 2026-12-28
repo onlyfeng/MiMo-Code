@@ -101,6 +101,7 @@ const hookCalls = { before: [] as string[], after: [] as string[] }
 const plugin = Layer.succeed(
   Plugin.Service,
   Plugin.Service.of({
+    hasHook: () => Effect.succeed(true),
     trigger: (name, input, output) =>
       Effect.sync(() => {
         const tool = (input as { tool?: string }).tool
