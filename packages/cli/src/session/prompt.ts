@@ -152,6 +152,7 @@ import { buildLLMRequestPrefix } from "./llm-request-prefix"
 import {
   serializeTrajectoryMessages,
   withAssistantParts,
+  withAssistantTrajectory,
   userQueryText,
   assistantFinalText,
   sessionErrorText,
@@ -1685,6 +1686,7 @@ export const layer = Layer.effect(
       const started = Date.now()
       const result = yield* Effect.tryPromise(() =>
         generateText({
+          experimental_include: { requestBody: false },
           model: wrapped,
           system: PREDICT_SYSTEM,
           messages: [...msgs, { role: "user", content: PREDICT_NUDGE }],
@@ -5092,8 +5094,9 @@ End your turn by requesting a necessary clarification or by submitting the finis
               cancelled || interrupted ? "cancelled" : failed || finalIsError ? "error" : "completed"
             yield* Effect.all(
               [
-                plugin
-                  .trigger(
+                Effect.gen(function* () {
+                  if (!(yield* plugin.hasHook("session.post"))) return
+                  yield* plugin.trigger(
                     "session.post",
                     {
                       sessionID,
@@ -5108,7 +5111,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     },
                     {},
                   )
-                  .pipe(Effect.ignore),
+                }).pipe(Effect.ignore),
                 mcp.clients().pipe(
                   Effect.flatMap((clients) => MCP.notifyTurnLifecycle(clients, mcpContext, lifecycleStatus)),
                   Effect.ignore,
@@ -7087,11 +7090,13 @@ End your turn by requesting a necessary clarification or by submitting the finis
 
                 // The parent prefix is frozen. Only this actor's own turns need media
                 // before the plugin transform, sharing the same bounded read queue.
-                const current = msgs
-                msgs = yield* Effect.promise(() =>
-                  MessageV2.hydrateMedia(current, false, forkCtx ? lastUser.agentID : undefined),
+                const rawMsgs = msgs
+                const trustedInlineUrls = new Set<string>()
+                const verifiedRawBase64 = new Set<string>()
+                let hydratedMsgs: MessageV2.WithParts[] | undefined = yield* Effect.promise(() =>
+                  MessageV2.hydrateMedia(rawMsgs, false, forkCtx ? lastUser.agentID : undefined, trustedInlineUrls),
                 )
-                yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
+                yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: hydratedMsgs })
 
                 const format = lastUser.format ?? { type: "text" as const }
                 const cfg = yield* config.get()
@@ -7326,16 +7331,23 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   // live in the child session. Actor ownership is therefore the durable
                   // boundary; comparing caller-supplied child IDs to the parent ID can
                   // drop a newly committed request whose ID was allocated earlier.
-                  const ownNew = msgs.filter((m) => m.info.agentID === lastUser.agentID)
-                  const ownNewModelMsgs = yield* MessageV2.toModelMessagesWithCurrentTurnEffect(
+                  let ownNew: MessageV2.WithParts[] | undefined = hydratedMsgs.filter((m) => m.info.agentID === lastUser.agentID)
+                  let ownNewModelMsgs: { messages: ModelMessage[]; recoveryFloorMessages: ModelMessage[] } | undefined = yield* MessageV2.toModelMessagesWithCurrentTurnEffect(
                     ownNew,
                     model,
                     lastUser.id,
-                    { languageProvider: (yield* provider.getLanguage(model)).provider },
+                    {
+                      languageProvider: (yield* provider.getLanguage(model)).provider,
+                      trustedUrls: trustedInlineUrls,
+                      verifiedRawBase64,
+                    },
                   )
+                  ownNew = undefined
                   const prebuiltSystem = forkCtx.system
                   lastSystemPrompt = prebuiltSystem
-                  const modelMsgs: ModelMessage[] = [...forkCtx.inheritedMessages, ...ownNewModelMsgs.messages]
+                  let modelMsgs: ModelMessage[] | undefined = [...forkCtx.inheritedMessages, ...ownNewModelMsgs.messages]
+                  let floor: ModelMessage[] | undefined = [...forkCtx.inheritedMessages, ...ownNewModelMsgs.recoveryFloorMessages, ...dispatchSyntheticMessages]
+                  ownNewModelMsgs = undefined
                   // additions is empty for fork agents: system is taken verbatim from
                   // forkCtx.system. Passed as `system` to handle.process for logging/replay.
                   const additions: string[] = []
@@ -7386,26 +7398,36 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     }).toObject()
                     handle.message.finish = "cancelled"
                     yield* sessions.updateMessage(handle.message)
-                    yield* plugin.trigger(
-                      "session.userQuery.post",
-                      {
-                        sessionID,
-                        agentID: resolvedAgentID,
-                        step,
-                        messageID: lastUser.id,
-                        query,
-                        assistantMessageID: handle.message.id,
-                        finish: handle.message.finish,
-                        error: preQuery.cancelReason,
-                        trajectory: trajectoryForStep(msgs, handle.message),
-                        systemPrompt: lastSystemPrompt,
-                      },
-                      {},
-                    )
+                    if (yield* plugin.hasHook("session.userQuery.post")) {
+                      yield* plugin.trigger(
+                        "session.userQuery.post",
+                        {
+                          sessionID,
+                          agentID: resolvedAgentID,
+                          step,
+                          messageID: lastUser.id,
+                          query,
+                          assistantMessageID: handle.message.id,
+                          finish: handle.message.finish,
+                          error: preQuery.cancelReason,
+                          trajectory: trajectoryForStep(hydratedMsgs, handle.message),
+                          systemPrompt: lastSystemPrompt,
+                        },
+                        {},
+                      )
+                    }
+                    trustedInlineUrls.clear()
+                    verifiedRawBase64.clear()
+                    hydratedMsgs = undefined
+                    modelMsgs = undefined
                     return "break" as const
                   }
-                  yield* recordDelivery(handle.message.id, msgs)
-                  const result = yield* runStep(
+                  yield* recordDelivery(handle.message.id, hydratedMsgs)
+                  const preStepTrajectory = (yield* plugin.hasHook("session.userQuery.post"))
+                    ? serializeTrajectoryMessages(hydratedMsgs)
+                    : undefined
+                  hydratedMsgs = undefined
+                  const forkStepEffect = runStep(
                     {
                       user: { ...lastUser, system: forkCtx.turnContext },
                       // LLM.resolveTools must not apply the child allowlist a
@@ -7440,12 +7462,31 @@ End your turn by requesting a necessary clarification or by submitting the finis
                       model,
                       toolChoice: isLastStep ? "none" : format.type === "json_schema" ? "required" : undefined,
                       agentID: lastUser.agentID,
+                      trustedInlineUrls,
+                      verifiedRawBase64,
                     },
-                    [...forkCtx.inheritedMessages, ...ownNewModelMsgs.recoveryFloorMessages, ...dispatchSyntheticMessages],
-                  ).pipe(
+                    floor,
+                  )
+                  floor = undefined
+                  modelMsgs = undefined
+                  const result = yield* forkStepEffect.pipe(
+                    Effect.ensuring(
+                      Effect.sync(() => {
+                        trustedInlineUrls.clear()
+                        verifiedRawBase64.clear()
+                      }),
+                    ),
                     Effect.onExit((exit) =>
-                      plugin
-                        .trigger(
+                      Effect.gen(function* () {
+                        if (!preStepTrajectory && !(yield* plugin.hasHook("session.userQuery.post"))) return
+                        const trajectory = preStepTrajectory
+                          ? withAssistantTrajectory(
+                              preStepTrajectory,
+                              handle.message,
+                              MessageV2.parts(handle.message.id),
+                            )
+                          : trajectoryForStep(rawMsgs, handle.message)
+                        yield* plugin.trigger(
                           "session.userQuery.post",
                           {
                             sessionID,
@@ -7455,14 +7496,16 @@ End your turn by requesting a necessary clarification or by submitting the finis
                             query,
                             assistantMessageID: handle.message.id,
                             finish: handle.message.finish,
-                            error: Exit.isFailure(exit) ? Cause.pretty(exit.cause) : sessionErrorText(handle.message.error),
+                            error: Exit.isFailure(exit)
+                              ? Cause.pretty(exit.cause)
+                              : sessionErrorText(handle.message.error),
                             finalText: assistantFinalText(handle.message, MessageV2.parts(handle.message.id)),
-                            trajectory: trajectoryForStep(msgs, handle.message),
+                            trajectory,
                             systemPrompt: lastSystemPrompt,
                           },
                           {},
                         )
-                        .pipe(Effect.ignore),
+                      }).pipe(Effect.ignore),
                     ),
                   )
 
@@ -7600,25 +7643,22 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     ...(Flag.MIMOCODE_DISABLE_INSTRUCTIONS ? [] : instructions.content),
                   ]
                 })
-                // Note: `buildLLMRequestPrefix` also returns a `tools` field, but we
-                // intentionally don't use it here — the `tools` variable from `resolveTools`
-                // (set earlier via `handle.process({tools: ...})`) carries `execute` closures
-                // the AI SDK needs for runtime tool dispatch, while `buildLLMRequestPrefix`
-                // produces schema-only tools. Schema bytes match between both paths (both call
-                // registry.tools with identical args), so prefix cache parity holds.
+                // Reuse the live tool visibility for guidance. Fork capture builds schema-only tools separately.
                 // Main runLoop: no watermark — LLM must see the full msgs list,
                 // including this turn's intermediate assistant turns (tool reads,
                 // task creates, etc.) so each step doesn't replay from the bare
                 // user prompt. Snapshot watermarks are boundary metadata, never a
                 // reason to slice the main request history.
-                const requestMessages = hosted
-                  ? yield* Effect.try({ try: () => hosted.project(msgs), catch: (cause) => cause }).pipe(Effect.orElseSucceed(() => undefined))
-                  : msgs
+                let requestMessages: MessageV2.WithParts[] | undefined = hosted
+                  ? yield* Effect.try({ try: hosted.project.bind(hosted, hydratedMsgs), catch: (cause) => cause }).pipe(Effect.orElseSucceed(() => undefined))
+                  : hydratedMsgs
                 if (!requestMessages) {
                   yield* writeModelError({ assistant: handle.message, reason: "Could not serialize Astra hosted history. Check message transforms before retrying." })
                   return "break" as const
                 }
-                const initialPrefix = yield* buildLLMRequestPrefix({
+                const currentToolsHash = SessionPrefixSnapshot.toolsHash(resolvedTools.snapshotTools, activeTools, resolvedTools.loadedMcpTools)
+                const reusable = frozen?.tools && frozen.tools_hash === currentToolsHash ? frozen : undefined
+                const prefix = yield* buildLLMRequestPrefix({
                   sessionID,
                   agent,
                   runtimePermission,
@@ -7628,27 +7668,28 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   currentUserID: lastUser.id,
                   compactContext,
                   permission: session.permission,
-                  additions: frozen ? [] : yield* currentAdditions(),
-                  prebuiltSystem: frozen?.system,
+                  additions: reusable ? [] : yield* currentAdditions(),
+                  prebuiltSystem: reusable?.system,
                   prompt: sessionPrompt,
                   // Rebuild tails collapse into an activity log so hollow
                   // tool_results never look like a live transcript (anti-hallucination).
                   collapseCheckpointTail: true,
-                }).pipe(Effect.provideService(LLM.Service, llm), Effect.provideService(ToolRegistry.Service, registry))
-                const currentToolsHash = SessionPrefixSnapshot.toolsHash(
-                  resolvedTools.snapshotTools,
-                  activeTools,
-                  resolvedTools.loadedMcpTools,
+                  resolvedActiveTools: activeTools,
+                  trustedUrls: trustedInlineUrls,
+                  verifiedRawBase64,
+                }).pipe(
+                  Effect.provideService(LLM.Service, llm),
+                  Effect.provideService(ToolRegistry.Service, registry),
                 )
-                const currentTools = yield* Effect.promise(() =>
-                  SessionPrefixSnapshot.snapshotTools(resolvedTools.snapshotTools, activeTools),
-                )
-                const resolvedPrefix = yield* Effect.gen(function* () {
+                requestMessages = undefined
+                const snapshot = yield* Effect.gen(function* () {
+                  if (reusable) return reusable
+                  const currentTools = yield* Effect.promise(() => SessionPrefixSnapshot.snapshotTools(resolvedTools.snapshotTools, activeTools))
                   if (!frozen) {
                     const pinned = yield* SessionPrefixSnapshot.pin({
                       sessionID,
                       profileKey: prefixProfileKey,
-                      system: initialPrefix.system,
+                      system: prefix.system,
                       toolsHash: currentToolsHash,
                       tools: currentTools,
                       loadedMcpTools: resolvedTools.loadedMcpTools,
@@ -7665,37 +7706,9 @@ End your turn by requesting a necessary clarification or by submitting the finis
                         hostSystem: sessionPrompt.system,
                       })) ?? pinned
                     if (winner.tools && winner.tools_hash === currentToolsHash)
-                      return { snapshot: winner, prefix: { ...initialPrefix, system: winner.system } }
-                    const snapshot = yield* SessionPrefixSnapshot.rotate({
-                      sessionID,
-                      profileKey: prefixProfileKey,
-                      system: initialPrefix.system,
-                      toolsHash: currentToolsHash,
-                      tools: currentTools,
-                      loadedMcpTools: resolvedTools.loadedMcpTools,
-                      watermarkMessageID: lastUser.id,
-                    })
-                    return { snapshot, prefix: initialPrefix }
+                      return winner
                   }
-                  if (frozen.tools && frozen.tools_hash === currentToolsHash) return { prefix: initialPrefix, snapshot: frozen }
-                  const prefix = yield* buildLLMRequestPrefix({
-                    sessionID,
-                    agent,
-                    runtimePermission,
-                    model,
-                    languageProvider: (yield* provider.getLanguage(model)).provider,
-                    msgs: requestMessages,
-                    currentUserID: lastUser.id,
-                    compactContext,
-                    additions: yield* currentAdditions(),
-                    permission: session.permission,
-                    prompt: sessionPrompt,
-                    collapseCheckpointTail: true,
-                  }).pipe(
-                    Effect.provideService(LLM.Service, llm),
-                    Effect.provideService(ToolRegistry.Service, registry),
-                  )
-                  const snapshot = yield* SessionPrefixSnapshot.rotate({
+                  return yield* SessionPrefixSnapshot.rotate({
                     sessionID,
                     profileKey: prefixProfileKey,
                     system: prefix.system,
@@ -7704,25 +7717,24 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     loadedMcpTools: resolvedTools.loadedMcpTools,
                     watermarkMessageID: lastUser.id,
                   })
-                  return { prefix, snapshot }
                 })
-                const prebuiltSystem = resolvedPrefix.prefix.system
-                const modelMsgs = resolvedPrefix.prefix.inheritedMessages
+                const snapshotRevision = snapshot.revision
+                const prebuiltSystem = snapshot.system
                 const astraRoute = clock?.configurationUpdate
                   ? Provider.languageCacheKey(model, (yield* provider.getProvider(model.providerID)).options)
                   : undefined
                 const configurationUpdate = (() => {
                   if (astraReminders || recovery || !clock?.configurationUpdate) return undefined
-                  const turn = resolvedPrefix.prefix.currentTurnMessages
+                  const turn = prefix.currentTurnMessages
                   // Conversion returns the entire input by reference when it cannot prove the user boundary.
-                  if (turn === modelMsgs || turn[0]?.role !== "user") return undefined
-                  const at = modelMsgs.length - turn.length
+                  if (turn === prefix.inheritedMessages || turn[0]?.role !== "user") return undefined
+                  const at = prefix.inheritedMessages.length - turn.length
                   // Earlier turns retain their calls but not their request-only tool declarations.
-                  if (modelMsgs.some((msg, i) => i < at && msg.role === "assistant" && Array.isArray(msg.content) &&
+                  if (prefix.inheritedMessages.some((msg, i) => i < at && msg.role === "assistant" && Array.isArray(msg.content) &&
                     msg.content.some((part) => part.type === "tool-call" && Astra.isLocalClock(part.toolName)))) return undefined
-                  const start = msgs.findLastIndex((msg) => msg.info.id === lastUser.id)
-                  if (start < 0 || msgs.slice(start + 1).some((msg) => msg.info.role === "assistant" && msg.info.id !== handle.message.id)) return undefined
-                  const previous = msgs.slice(0, start).findLast(({ info, parts }) =>
+                  const start = hydratedMsgs.findLastIndex((msg) => msg.info.id === lastUser.id)
+                  if (start < 0 || hydratedMsgs.slice(start + 1).some((msg) => msg.info.role === "assistant" && msg.info.id !== handle.message.id)) return undefined
+                  const previous = hydratedMsgs.slice(0, start).findLast(({ info, parts }) =>
                     info.role === "assistant" && info.providerID === model.providerID && info.modelID === model.id &&
                     info.variant !== "persistent" && !info.summary && !info.error && info.time.completed != null &&
                     parts.some((part) => part.type === "step-finish"),
@@ -7736,7 +7748,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 const reminders = timing
                   ? yield* Effect.try({
                       try: () => AstraClock.reminders(
-                        modelMsgs,
+                        prefix.inheritedMessages,
                         timing,
                         JSON.stringify([
                           model.providerID, model.id, model.api,
@@ -7755,7 +7767,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 astraReminders = reminders?.state
                 lastSystemPrompt = prebuiltSystem
                 let baseline: Astra.Baseline | undefined
-                const processArgs = {
+                let processArgs: LLM.StreamInput | undefined = {
                   user: lastUser,
                   agent,
                   permission: session.permission,
@@ -7763,7 +7775,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   parentSessionID: session.parentID,
                   system: [],
                   prebuiltSystem,
-                  messages: [...(reminders?.messages ?? modelMsgs), ...dispatchSyntheticMessages],
+                  messages: [...(reminders?.messages ?? prefix.inheritedMessages), ...dispatchSyntheticMessages],
                   mergeTurnContextIntoLastUser: true,
                   tools,
                   activeTools: [...activeTools, ...resolvedTools.turnToolIDs],
@@ -7781,7 +7793,10 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   model,
                   toolChoice: isLastStep ? ("none" as const) : format.type === "json_schema" ? ("required" as const) : undefined,
                   agentID: lastUser.agentID,
+                  trustedInlineUrls,
+                  verifiedRawBase64,
                 }
+                prefix.inheritedMessages = []
 
                 const queryParts =
                   turnMsgs.findLast((m) => m.info.role === "user" && m.info.id === lastUser.id)?.parts ?? []
@@ -7803,37 +7818,68 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   }).toObject()
                   handle.message.finish = "cancelled"
                   yield* sessions.updateMessage(handle.message)
-                  yield* plugin.trigger(
-                    "session.userQuery.post",
-                    {
-                      sessionID,
-                      agentID: resolvedAgentID,
-                      step,
-                      messageID: lastUser.id,
-                      query,
-                      assistantMessageID: handle.message.id,
-                      finish: handle.message.finish,
-                      error: preQuery.cancelReason,
-                      trajectory: trajectoryForStep(msgs, handle.message),
-                      systemPrompt: lastSystemPrompt,
-                    },
-                    {},
-                  )
+                  if (yield* plugin.hasHook("session.userQuery.post")) {
+                    yield* plugin.trigger(
+                      "session.userQuery.post",
+                      {
+                        sessionID,
+                        agentID: resolvedAgentID,
+                        step,
+                        messageID: lastUser.id,
+                        query,
+                        assistantMessageID: handle.message.id,
+                        finish: handle.message.finish,
+                        error: preQuery.cancelReason,
+                        trajectory: trajectoryForStep(hydratedMsgs, handle.message),
+                        systemPrompt: lastSystemPrompt,
+                      },
+                      {},
+                    )
+                  }
+                  trustedInlineUrls.clear()
+                  verifiedRawBase64.clear()
+                  hydratedMsgs = undefined
+                  processArgs = undefined
                   return "break" as const
                 }
 
+                yield* recordDelivery(handle.message.id, hydratedMsgs)
+                const preStepTrajectory = (yield* plugin.hasHook("session.userQuery.post"))
+                  ? serializeTrajectoryMessages(hydratedMsgs)
+                  : undefined
+                // Release hydrated base64 payloads before entering the long-lived stream /
+                // tool execution step; any registered `session.userQuery.post` hook receives
+                // the post-transform pre-serialized trajectory (with `data:` URLs summarized).
+                hydratedMsgs = undefined
+
                 const stepEffect = runStep(processArgs, [
-                  ...resolvedPrefix.prefix.recoveryFloorMessages,
+                  ...prefix.recoveryFloorMessages,
                   ...(timing ? [{ role: "system" as const, content: AstraClock.reminder(timing) }] : []),
                   ...(hosted?.floor ?? []),
                   ...dispatchSyntheticMessages,
                 ], reminders?.added ?? hosted?.added)
 
-                yield* recordDelivery(handle.message.id, msgs)
+                processArgs = undefined
+                prefix.recoveryFloorMessages = []
+                prefix.currentTurnMessages = []
                 const result = yield* stepEffect.pipe(
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      trustedInlineUrls.clear()
+                      verifiedRawBase64.clear()
+                    }),
+                  ),
                   Effect.onExit((exit) =>
-                    plugin
-                      .trigger(
+                    Effect.gen(function* () {
+                      if (!preStepTrajectory && !(yield* plugin.hasHook("session.userQuery.post"))) return
+                      const trajectory = preStepTrajectory
+                        ? withAssistantTrajectory(
+                            preStepTrajectory,
+                            handle.message,
+                            MessageV2.parts(handle.message.id),
+                          )
+                        : trajectoryForStep(rawMsgs, handle.message)
+                      yield* plugin.trigger(
                         "session.userQuery.post",
                         {
                           sessionID,
@@ -7847,12 +7893,12 @@ End your turn by requesting a necessary clarification or by submitting the finis
                             ? Cause.pretty(exit.cause)
                             : sessionErrorText(handle.message.error),
                           finalText: assistantFinalText(handle.message, MessageV2.parts(handle.message.id)),
-                          trajectory: trajectoryForStep(msgs, handle.message),
+                          trajectory,
                           systemPrompt: lastSystemPrompt,
                         },
                         {},
                       )
-                      .pipe(Effect.ignore),
+                    }).pipe(Effect.ignore),
                   ),
                 )
 
@@ -7881,7 +7927,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   yield* SessionPrefixSnapshot.advance({
                     sessionID,
                     profileKey: prefixProfileKey,
-                    revision: resolvedPrefix.snapshot.revision,
+                    revision: snapshotRevision,
                     watermarkMessageID: handle.message.id,
                   })
                 }

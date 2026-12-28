@@ -389,6 +389,7 @@ let userMessageCommitGate:
 const taskMetadataPlugin = Layer.succeed(
   Plugin.Service,
   Plugin.Service.of({
+    hasHook: () => Effect.succeed(true),
     trigger: (name, input, output) =>
       Effect.gen(function* () {
         if (name === "session.pre" || name === "session.post") {

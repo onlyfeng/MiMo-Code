@@ -1168,7 +1168,12 @@ const HYDRATE_CONCURRENCY = 4
  * rows (session/attachment-blob.ts); `toModelMessagesEffect` repeats it for
  * callers without a transform step, which is a no-op on data URLs.
  */
-export async function hydrateMedia(input: WithParts[], stripMedia?: boolean, agentID?: string): Promise<WithParts[]> {
+export async function hydrateMedia(
+  input: WithParts[],
+  stripMedia?: boolean,
+  agentID?: string,
+  trustedUrls?: Set<string>,
+): Promise<WithParts[]> {
   const output = input.map((message) => ({ ...message, parts: [...message.parts] }))
   const selected = agentID == null ? output : output.filter((message) => message.info.agentID === agentID)
   const pending = selected.flatMap((message) =>
@@ -1192,6 +1197,7 @@ export async function hydrateMedia(input: WithParts[], stripMedia?: boolean, age
       item.parts[item.index] = await AttachmentBlob.hydrateFilesAsync(item.parts[item.index]!, undefined, {
         media: item.media,
         toolOutput: true,
+        trustedUrls,
       })
     }
   }
@@ -1223,6 +1229,8 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
     stripMedia?: boolean
     collapseCheckpointTail?: boolean
     languageProvider?: string
+    trustedUrls?: Set<string>
+    verifiedRawBase64?: Set<string>
   },
 ) {
   const result: UIMessage[] = []
@@ -1231,6 +1239,8 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
     hydrateMedia(
       compactionProjection(options?.collapseCheckpointTail ? collapseCheckpointTail(input) : input),
       options?.stripMedia,
+      undefined,
+      options?.trustedUrls,
     ),
   )
   const projection = source
@@ -1244,8 +1254,8 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
     .at(-1)
   let currentTurnUIIndex: number | undefined
 
-  const toModelOutput = (options: { toolCallId: string; input: unknown; output: unknown }) => {
-    const output = options.output
+  const toModelOutput = (params: { toolCallId: string; input: unknown; output: unknown }) => {
+    const output = params.output
     if (typeof output === "string") {
       return { type: "text", value: output }
     }
@@ -1263,7 +1273,7 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
         attachments?: Array<{ mime: string; url: string; filename?: string }>
       }
       const attachments = (outputObject.attachments ?? []).flatMap((attachment) => {
-        const inline = inlineToolAttachment(attachment)
+        const inline = inlineToolAttachment(attachment, options?.trustedUrls, options?.verifiedRawBase64)
         return inline ? [{ ...attachment, ...inline }] : []
       })
 
@@ -1436,6 +1446,7 @@ const toModelMessagesWithCurrentTurnInternalEffect = Effect.fnUntraced(function*
             attachment,
             allowNative: input.allowNative,
             languageProvider: options?.languageProvider,
+            trustedUrls: options?.trustedUrls,
           })
           if (route === "native") native.push(attachment)
           if (route === "synthetic") {
@@ -1671,6 +1682,8 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
     stripMedia?: boolean
     collapseCheckpointTail?: boolean
     languageProvider?: string
+    trustedUrls?: Set<string>
+    verifiedRawBase64?: Set<string>
   },
 ) {
   return (yield* toModelMessagesWithCurrentTurnInternalEffect(input, model, undefined, options)).messages
@@ -1684,6 +1697,8 @@ export const toModelMessagesWithCurrentTurnEffect = Effect.fnUntraced(function* 
     stripMedia?: boolean
     collapseCheckpointTail?: boolean
     languageProvider?: string
+    trustedUrls?: Set<string>
+    verifiedRawBase64?: Set<string>
   },
 ) {
   return yield* toModelMessagesWithCurrentTurnInternalEffect(input, model, currentUserID, options)
@@ -1696,6 +1711,8 @@ export function toModelMessages(
     stripMedia?: boolean
     collapseCheckpointTail?: boolean
     languageProvider?: string
+    trustedUrls?: Set<string>
+    verifiedRawBase64?: Set<string>
   },
 ): Promise<ModelMessage[]> {
   return Effect.runPromise(toModelMessagesEffect(input, model, options).pipe(Effect.provide(EffectLogger.layer)))
@@ -1709,6 +1726,8 @@ export function toModelMessagesWithCurrentTurn(
     stripMedia?: boolean
     collapseCheckpointTail?: boolean
     languageProvider?: string
+    trustedUrls?: Set<string>
+    verifiedRawBase64?: Set<string>
   },
 ) {
   return Effect.runPromise(
