@@ -128,7 +128,6 @@ import {
   TEXT_NGRAM_RECOVERY_REMIND,
   TEXT_NGRAM_RECOVERY_REPLAN,
 } from "../session/prompt/text-ngram-detection"
-import { builtinSkillRoot, matchDocumentSkills } from "@/skill/builtin/extract"
 import { canLoadSkills, canSearchSkills } from "@/skill/search-access"
 import { ToolRegistry } from "../tool"
 import { MCP } from "../mcp"
@@ -1770,43 +1769,6 @@ export const layer = Layer.effect(
       const cfg = yield* config.get()
       const assistantMessage = input.messages.findLast((msg) => msg.info.role === "assistant")
       const directUser = isDirectUserMessage(userMessage)
-      if (directUser && !Flag.MIMOCODE_DISABLE_BUILTIN_SKILLS && !Flag.MIMOCODE_DISABLE_OFFICIAL_SKILLS) {
-        const fileCandidates = userMessage.parts.flatMap((p) => {
-          if (p.type !== "file") return []
-          const filenameFromSource =
-            p.source?.type === "file" && p.source.path ? path.basename(p.source.path) : undefined
-          return [{ mime: p.mime, filename: p.filename ?? filenameFromSource }]
-        })
-        const effectivePermission = Agent.runtimePermission(input.agent, input.session.permission)
-        const skillAccess = {
-          permission: effectivePermission,
-          toolAllowlist: input.agent.toolAllowlist,
-          tools: userMessage.info.role === "user" ? userMessage.info.tools : undefined,
-        }
-        const available =
-          canLoadSkills(skillAccess) || (Flag.MIMOCODE_ENABLE_SKILL_SEARCH && canSearchSkills(skillAccess))
-            ? new Set(
-                (yield* sys.available({ ...input.agent, permission: effectivePermission })).map((skill) => skill.name),
-              )
-            : new Set<string>()
-        const skills = matchDocumentSkills(fileCandidates).filter((skill) => available.has(skill))
-        if (skills.length > 0) {
-          const root = builtinSkillRoot()
-          const entries = skills.map((skill) => `- ${skill}: ${path.join(root, skill, "SKILL.md")}`).join("\n")
-          const part = yield* sessions.updatePart({
-            id: PartID.ascending(),
-            messageID: userMessage.info.id,
-            sessionID: userMessage.info.sessionID,
-            type: "text",
-            text: `<system-reminder>
-The user's message attaches office document file(s). The following built-in skill(s) may be relevant for producing, reading, or transforming these files. You are recommended to consult the SKILL.md when it fits the task — prefer using these skills over ad-hoc approaches when applicable:
-${entries}
-</system-reminder>`,
-            synthetic: true,
-          })
-          userMessage.parts.push(part)
-        }
-      }
 
       // Sole injection point for skill bodies — free-text mentions ("/foo ... /bar") and slash-command
       // invocations alike. Only harness-generated synthetic parts count as already loaded.
