@@ -39,7 +39,8 @@
 
 - **切档位置**　MiMo 在启动持续模式的用户消息前插入 `configuration_update`，再用 `additional_tools` 声明当前获准的内置时钟。外部同名工具保留在普通工具列表中。时间提醒跟在用户消息后，后续步骤和重试按原位置回放。提醒达到上限时保留切档位置和当前截止时间声明。
 - **普通档基准**　MiMo 记录本进程内最近成功的普通主请求在插件和 SDK 处理后的推理强度。相同会话、提供方、端点和模型才会复用。普通请求省略强度时，切档时也省略。MaxMode 只采用获胜候选。失败请求和未发送的选择不会覆盖记录。重启、记录被淘汰或线路变化后使用当前普通配置。
-- **回退条件**　普通档强度不受支持、历史已有前一轮的时钟调用、无法确认原位置或工具可见性变化时，本轮剩余请求改用顶层 `disabled` 和当前允许的顶层工具。插话撤销的工具不会因下一条插话省略工具设置而重新开放。
+- **连续回合**　同一进程内，紧接着的下一轮 Persistent 会在原位置回放上一轮的切档项、时钟声明和时间项，然后追加新的截止时间声明，前一轮的请求前缀因此保持不变。中间插入普通档或托管回合、重启进程、改写历史或切换线路后，MiMo 会重建这些项。
+- **回退条件**　普通档强度不受支持、历史中已有前一轮的时钟调用但其声明无法按原位置回放、无法确认原位置或工具可见性变化时，本轮剩余请求改用顶层 `disabled` 和当前允许的顶层工具。插话撤销的工具不会因下一条插话省略工具设置而重新开放。
 - **发送检查**　启用稳定前缀时，`truncation: "auto"` 和 `reasoningMode: "pro"` 会触发发送前错误。已准备的切档请求若遇端点、部署或必要能力变化，MiMo 会停止发送。确认新配置后再发起请求。网关返回 HTTP 400 时会保留原始错误。若错误带有 `input[n].reasoning.effort`，只有索引指向这次请求的切档项且明确拒绝 `disabled` 时才追加线路提示。MiMo 不会换协议重发。
 
 ### 时限和托管模式
@@ -91,7 +92,7 @@ mimo run --model test/alias --variant persistent "运行测试，跟进到测试
 
 - 普通请求优先使用已有模型、Agent 和档位配置。没有目录声明的自定义模型提供 `low`、`medium`、`high`、`xhigh`、`max`，默认使用 `medium`。如果目录只提供部分档位或用 `disabled: true` 关闭了某档，自动选择只考虑仍可用的固定档位。没有可用固定档位或目录显式声明空列表时，MiMo 不自动填入推理强度。
 - 两种模式都要求实际模型使用 `@ai-sdk/openai` 的 `POST /responses`、推理能力、developer 消息和函数调用。本机模式要求网关接受 `reasoning.effort = "disabled"`。只支持 Chat Completions 的 `@ai-sdk/openai-compatible` 线路不能使用此功能。
-- 本机主会话在请求中保留一份完整时间提示，历史前缀不变时最多保留 64 条仅随请求发送的时间项（1 条完整指令加最多 63 条 UTC 更新），更新间隔至少一秒。时间项标明相应步骤的开始时间，重试同一步时复用原提示，以便命中提示缓存。需要实时读数时可调用 `clock_curr_time`。前缀未变时的 12 小时截止时间续期会在尾部追加替换声明。历史改写、压缩、达到上限或切换线路时重建提示。模型可按任务目标提前结束，用户给定的更短时限和停止指令优先。固定上限不续期时会提醒提前交接。该预算不保证运行时长，也不会启动后台定时任务。
+- 本机主会话在请求中保留一份完整时间提示，历史前缀不变时最多保留 64 条仅随请求发送的时间项（1 条完整指令加最多 63 条 UTC 更新），更新间隔至少一秒。时间项标明相应步骤的开始时间，重试同一步时复用原提示，以便命中提示缓存。需要实时读数时可调用 `clock_curr_time`。前缀未变时的 12 小时截止时间续期会在尾部追加替换声明。同一进程内连续的 Persistent 回合沿用上一轮的时间项，新一轮的截止时间以替换声明追加在尾部。这些时间项仍不写入消息历史，进程重启后从新一轮重建。历史改写、压缩、达到上限、切换线路或中间插入普通档回合时也会重建提示。模型可按任务目标提前结束，用户给定的更短时限和停止指令优先。固定上限不续期时会提醒提前交接。该预算不保证运行时长，也不会启动后台定时任务。
 - 开启 `astraConfigurationUpdate` 时，切档项和时钟工具声明只随请求发送，不写入消息历史或子代理前缀。切回普通档后不再发送这些更新。回退到顶层配置不会重置已保存的截止时间。
 - `clock_curr_time` 读取本机时间和截止时间。`clock_sleep` 接受 1 至 43,200,000 毫秒的整数 `duration_ms`，有固定上限时按最多 60 秒的切片重查墙钟并在已超时时立即返回 `deadline`。新输入会唤醒等待，取消会中止等待。工具遵守会话权限和 Agent 工具白名单。可在 `permission` 中将 `clock_sleep` 设为 `"deny"`。
 - 内置提示词会引导模型先检查代码和上下文、在结束大任务前自检是否仍有可独立完成并验证的步骤、不在已有权限时将下一步转交用户或自设阻塞门禁、在等待与压缩间保留目标/状态/停止条件/下一次检查点，并在遇到阻塞或固定时限时留下包含已验证进展、阻塞点与剩余步骤的交接。确实需要用户决定且当前请求可调用 `question` 时，模型会收到使用该工具的指引，包括在回合结束时。自定义 Agent 提示词保持原样，计划审批仍由 `plan_exit` 处理。
@@ -138,6 +139,8 @@ MiMo 的默认 OpenAI OAuth 路线使用 Codex Responses。OpenCode [按订阅�
 
 跨 Responses 提供方的档位处理参考 [OpenCode PR #74258](https://github.com/anomalyco/opencode/pull/74258)。可选的稳定切档实现遵循官方的 [会话内推理档更新](https://developers.openai.com/api/docs/guides/reasoning#change-reasoning-mid-conversation)、[提示缓存](https://developers.openai.com/api/docs/guides/prompt-caching) 和 [在指定位置添加工具](https://developers.openai.com/api/docs/guides/tools-tool-search#add-tools-at-a-specific-point-in-the-input)：保持请求级基准，将更新按原位置回放，不把 resume 或缓存 key 当作命中保证。
 
+2026-12-29 对照 Codex `cfbdbdcc` 与 OpenCode `83aea184` 复核。连续回合的原位回放对应 Codex 把切档项和时间提示留在历史中、OpenCode 持久化提醒的做法，也符合官方"手动管理历史时按原位置回放更新"的要求。本分支仍只在进程内保留这些项。以下几项未采用。Codex [#68967](https://github.com/openai/codex/pull/68967) 的 `persistent_cost_budget` 依赖官方模型目录的计价字段，第三方网关没有这些字段。Codex [#68979](https://github.com/openai/codex/pull/68979) 让新会话以首个请求为基准。本分支在稳定前缀模式下仍以普通档作为顶层基准，切回同一普通档时可复用切档位置之前的前缀。OpenCode [#76788](https://github.com/anomalyco/opencode/pull/76788) 的原位工具更新是实验性的通用功能，不属于 Astra 范围。托管模式目前只回放当前轮的服务端输出。
+
 在 `packages/cli` 下执行 `bun test --timeout 120000 ./test/session/astra.test.ts ./test/session/astra-hosted.test.ts` 可用本机 Responses 测试服务验证两种协议、工具可见性、插话、停止、跨进程恢复、自动压缩和会话隔离，无需外部 API 密钥。环回测试可比较实际请求前缀，线上缓存命中率仍需依据服务端用量统计。
 
 ## DC-PROVIDER-002 — GPT-6.3 Astra on Responses providers
@@ -166,10 +169,13 @@ Insert `configuration_update(effort=disabled)` and `additional_tools` for visibl
 clock functions **before the initiating user message**, independently of time
 reminders. Replay them in place on live continuations and retries. Keep the
 anchor and the current deadline declaration when evicting old reminders.
-Use top-level `disabled` and the currently allowed clock functions for the rest
-of the turn if a fixed effort is unsupported, an earlier turn already has clock
-calls, hard recovery or rewritten history loses the original position, or tool
-visibility changes. Never send the internal marker or restore a denied tool.
+An immediately following local Persistent turn of the same main session in the
+same process replays the previous request's update, clock declaration and time
+items in place when route and history still match. Any mismatch rebuilds them
+for that turn. Use top-level `disabled` and the currently allowed clock
+functions for the rest of the turn if a fixed effort is unsupported, an earlier
+turn has clock calls whose declaration cannot be replayed, hard recovery or
+rewritten history loses the original position, or tool visibility changes. Never send the internal marker or restore a denied tool.
 Never silently change wire shape after a gateway rejection; the default remains
 the legacy request. The pinned SDK filters `disabled`, so the fetch adapter
 restores that effort inside the selected model call when no configuration
@@ -199,7 +205,9 @@ or exit from local Persistent. The optional `astraMaxDurationMs` bounds renewal,
 sleep and retry waits (including silent retries), rechecking fixed wall-clock
 deadlines in `<= 60s` slices so OS suspend cannot overshoot. Keep up to 64
 prompt-only step start times while the request prefix is stable, appending 12h
-deadline renewals at the tail without wiping the cached prefix, and include
+deadline renewals and the next consecutive turn's deadline at the tail without
+wiping the cached prefix. Keep that carried state process-local, bounded to 512
+sessions, and drop it on an ordinary or hosted main step. Include
 non-renewing handoff guidance on fixed caps. Keep clock ticks out of durable
 messages.
 

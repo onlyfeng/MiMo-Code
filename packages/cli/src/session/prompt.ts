@@ -842,6 +842,10 @@ export const layer = Layer.effect(
     // A configured variant can differ from the actual effort after chat.params.
     // Bound this process-local optimization and look up only accepted steps.
     const astraBaselines = new Map<MessageID, Astra.Baseline>()
+    // The last local Persistent request of each main session. A following
+    // Persistent turn replays its request-only items in place when the
+    // history still matches; otherwise it rebuilds them.
+    const astraTurnReminders = new Map<SessionID, AstraClock.Reminders>()
     // Bumped by SessionPrompt.cancel so remaining cascade items that have not
     // yet acquired ActorExecution are not started after Stop.
     const cascadeEpochBySession = new Map<SessionID, number>()
@@ -6967,7 +6971,11 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 }
                 const { timing, hosted } = clockState
                 astraTime = timing
-                if (!timing) astraReminders = undefined
+                if (!timing) {
+                  astraReminders = undefined
+                  // An ordinary or hosted main request ends the local prefix.
+                  if (primary) astraTurnReminders.delete(sessionID)
+                }
                 hostedUser = hosted ? lastUser.id : undefined
                 if ((timing?.expiresAt != null && timing.now >= timing.expiresAt) || hosted?.expired) {
                   yield* writeModelError({ assistant: handle.message, reason: hosted ? AstraHosted.expired : AstraClock.expired })
@@ -7707,6 +7715,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   if (!sent || sent.route !== astraRoute) return { at }
                   return sent.effort === "unsupported" ? undefined : { at, effort: sent.effort }
                 })()
+                // Recovery rebuilds its own position, as before.
+                const carried = timing && !astraReminders && !recovery ? astraTurnReminders.get(sessionID) : undefined
                 const reminders = timing
                   ? yield* Effect.try({
                       try: () => AstraClock.reminders(
@@ -7716,8 +7726,9 @@ End your turn by requesting a necessary clarification or by submitting the finis
                           model.providerID, model.id, model.api,
                           astraRoute ? [astraRoute, currentToolsHash, resolvedTools.turnToolIDs] : false,
                         ]),
-                        astraReminders,
+                        astraReminders ?? carried,
                         configurationUpdate,
+                        carried != null,
                       ),
                       catch: (cause) => cause,
                     }).pipe(Effect.orElseSucceed(() => undefined))
@@ -7727,6 +7738,15 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   return "break" as const
                 }
                 astraReminders = reminders?.state
+                if (reminders) {
+                  // Refresh the insertion order so the bound evicts idle sessions first.
+                  astraTurnReminders.delete(sessionID)
+                  astraTurnReminders.set(sessionID, reminders.state)
+                  if (astraTurnReminders.size > 512) {
+                    const oldest = astraTurnReminders.keys().next().value
+                    if (oldest) astraTurnReminders.delete(oldest)
+                  }
+                }
                 lastSystemPrompt = prebuiltSystem
                 let baseline: Astra.Baseline | undefined
                 let processArgs: LLM.StreamInput | undefined = {

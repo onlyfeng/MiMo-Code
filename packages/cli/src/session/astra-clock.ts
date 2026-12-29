@@ -124,6 +124,8 @@ function renewalReminder(time: Timing) {
 // Retain positions and a digest, never another copy of the conversation.
 // A changed prefix (including compaction) or route starts over; a deadline
 // renewal on the same prefix appends an update without busting the cache.
+// A state carried from the previous turn is only a candidate: when its prefix
+// no longer matches, this turn starts as if there were no previous state.
 export type Reminders = {
   route: string
   deadline: number
@@ -135,6 +137,7 @@ export type Reminders = {
 
 export function reminders(
   messages: ModelMessage[], time: Timing, route: string, previous?: Reminders, initial?: Reminders["configurationUpdate"],
+  carried = false,
 ) {
   const last = previous?.entries.at(-1)
   // Rapid tool steps may add messages without a new tick. Compare against
@@ -151,7 +154,7 @@ export function reminders(
     previous.digest === (messages.length === previous.length ? current : prefix),
   )
   const renewed = prefixMatch && previous!.deadline !== time.deadline
-  const update = !previous ? initial : prefixMatch ? previous.configurationUpdate : undefined
+  const update = prefixMatch ? previous!.configurationUpdate : !previous || carried ? initial : undefined
   let entries = prefixMatch ? [...previous!.entries] : []
   // Keep one full instruction plus bounded short updates. Retries of the same
   // request (unchanged length and deadline) stay byte-identical.
@@ -179,7 +182,7 @@ export function reminders(
   if (update) {
     const content = Astra.configurationUpdateMarker
     result.splice(update.at, 0, { role: "system", content })
-    if (!previous) added.unshift(content)
+    if (!prefixMatch) added.unshift(content)
   }
   return {
     state: { route, deadline: time.deadline, length: messages.length, digest: current, configurationUpdate: update, entries },

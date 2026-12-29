@@ -283,10 +283,13 @@ it.live("Astra local clock runs through a third-party Responses tool loop and le
   ),
 )
 
+// Returns the deadline in force. A replayed earlier turn keeps its own
+// declaration, and every later declaration must replace its predecessor.
 function deadlineOf(body: Record<string, unknown>) {
-  const deadlines = [...JSON.stringify(body.input).matchAll(/The task deadline is (.+?Z)\./g)]
-  expect(deadlines).toHaveLength(1)
-  return deadlines[0][1]
+  const deadlines = [...JSON.stringify(body.input).matchAll(/The task deadline is (.+?Z)\.( This replaces the previous task deadline\.)?/g)]
+  expect(deadlines.length).toBeGreaterThan(0)
+  expect(deadlines.slice(1).every((match) => match[2] != null)).toBe(true)
+  return deadlines.at(-1)![1]
 }
 
 
@@ -660,15 +663,18 @@ it.live("Astra keeps clock declarations before calls from an earlier Persistent 
     const prompt = yield* SessionPrompt.Service
     const sessionID = (yield* sessions.create({ title: "Separate Persistent turns" })).id
     yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
-    for (const text of ["Read clock_curr_time.", "Check again."]) {
-      yield* llm.tool("clock_curr_time", {})
+    // The ordinary turn ends the replayable prefix, so the later turn cannot
+    // restore the earlier request-only declaration.
+    for (const [variant, text] of [["persistent", "Read clock_curr_time."], ["high", "Summarize."], ["persistent", "Check again."]]) {
+      if (variant === "persistent") yield* llm.tool("clock_curr_time", {})
       yield* llm.text("done")
-      yield* prompt.prompt({ sessionID, model: ref, agent: "build", variant: "persistent", parts: [{ type: "text", text }] })
+      yield* prompt.prompt({ sessionID, model: ref, agent: "build", variant, parts: [{ type: "text", text }] })
     }
     const hits = yield* llm.hits
-    expect(hits).toHaveLength(4)
+    expect(hits).toHaveLength(5)
     expect(JSON.stringify(hits[0].body.input)).toContain("additional_tools")
-    for (const { body } of hits.slice(2)) {
+    expect(hits[2].body.reasoning).toMatchObject({ effort: "high" })
+    for (const { body } of hits.slice(3)) {
       const input = z.array(z.record(z.string(), z.unknown())).parse(body.input)
       expect(input.some((item) => item.type === "function_call" && item.name === "clock_curr_time")).toBe(true)
       expect(input.some((item) => item.type === "configuration_update" || item.type === "additional_tools")).toBe(false)
@@ -678,6 +684,40 @@ it.live("Astra keeps clock declarations before calls from an earlier Persistent 
     }
   }), { config: incremental }),
 )
+
+for (const stable of [false, true]) {
+  it.live(`Astra replays the previous Persistent turn's request-only items in place (stable=${stable})`, () =>
+    provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const sessionID = (yield* sessions.create({ title: "Consecutive Persistent turns" })).id
+      yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+      const input = { sessionID, model: ref, agent: "build", variant: "persistent" }
+      yield* llm.tool("clock_curr_time", {})
+      yield* llm.text("first")
+      yield* prompt.prompt({ ...input, parts: [{ type: "text", text: "Read clock_curr_time." }] })
+      yield* llm.text("second")
+      const result = yield* prompt.prompt({ ...input, parts: [{ type: "text", text: "Keep going." }] })
+      expect(result.info).toMatchObject({ finish: "stop" })
+      const hits = yield* llm.hits
+      expect(hits).toHaveLength(3)
+      const [, last, next] = hits.map((hit) => hit.body)
+      const items = z.array(z.record(z.string(), z.unknown()))
+      const previous = items.parse(last.input)
+      const current = items.parse(next.input)
+      // The new turn extends the previous request instead of rebuilding its time items.
+      expect(current.slice(0, previous.length)).toEqual(previous)
+      for (const key of ["reasoning", "tools", "instructions", "include"]) expect(next[key]).toEqual(last[key])
+      const tail = JSON.stringify(current.slice(previous.length))
+      expect(tail).toContain("This replaces the previous task deadline.")
+      expect(tail).not.toContain("<persistent_mode>")
+      expect(current.filter((item) => item.type === "configuration_update")).toHaveLength(stable ? 1 : 0)
+      expect(current.filter((item) => item.type === "additional_tools")).toHaveLength(stable ? 1 : 0)
+      expect(next.reasoning).toMatchObject({ effort: stable ? "medium" : "disabled" })
+      expect(JSON.stringify(current)).not.toContain(Astra.configurationUpdateMarker)
+    }), { config: stable ? incremental : config }),
+  )
+}
 
 for (const when of ["before dispatch", "during the hook"]) {
   it.live(`a queued subtask stops when the cutoff passes ${when}`, () =>
@@ -987,6 +1027,26 @@ test("local reminders preserve prefix across renewal, cap at MAX_REMINDERS, and 
   expect(markerIndex(rewritten)).toBe(-1)
   expect(rewritten.state.configurationUpdate).toBeUndefined()
   expect(markerIndex(Clock.reminders([{ role: "user", content: "Still legacy" }], now, "test/pinned", rewritten.state, update))).toBe(-1)
+
+  // A state carried from the previous turn is only a candidate. A matching
+  // history keeps its anchor; a mismatch starts this turn from its own update.
+  const turn = [{ role: "user" as const, content: "First turn" }]
+  const earlier = Clock.reminders(turn, time, "test/pinned", undefined, update)
+  const nextTurn = [...turn, { role: "assistant" as const, content: "Done" }, { role: "user" as const, content: "Next turn" }]
+  const fresh = Clock.step(undefined, start + 60_000)
+  const kept = Clock.reminders(nextTurn, fresh, "test/pinned", earlier.state, { at: nextTurn.length - 1 }, true)
+  expect(markerIndex(kept)).toBe(0)
+  expect(kept.state.configurationUpdate).toEqual(update)
+  expect(kept.messages.slice(0, earlier.messages.length)).toEqual(earlier.messages)
+  expect(kept.added.join("\n")).toContain("This replaces the previous task deadline.")
+  expect(kept.added.some((item) => item.startsWith(Astra.configurationUpdateMarker))).toBe(false)
+  const replaced = [{ role: "user" as const, content: "Edited history" }, { role: "user" as const, content: "Next turn" }]
+  const restarted = Clock.reminders(replaced, fresh, "test/pinned", earlier.state, { at: 1 }, true)
+  expect(markerIndex(restarted)).toBe(1)
+  expect(restarted.state.configurationUpdate).toEqual({ at: 1 })
+  expect(restarted.state.entries).toHaveLength(1)
+  expect(restarted.added[0]).toBe(Astra.configurationUpdateMarker)
+  expect(restarted.added[1]).toContain("<persistent_mode>")
 })
 
 test("a fixed local cap survives renewal, a shorter override and a later clock tick", () => {
