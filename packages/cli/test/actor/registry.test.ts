@@ -12,6 +12,7 @@ import { testEffect } from "../lib/effect"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { startProcessOwner } from "../lib/process-owner"
 import { ProcessLiveness } from "../../src/session/process-liveness"
+import { clearTestTable } from "../fixture/db"
 
 void Log.init({ print: false })
 
@@ -27,7 +28,7 @@ afterEach(async () => {
 // orphan recovery only touches rows whose instance_id differs, and same-process
 // tests share the same PROCESS_INSTANCE_ID — so wipe leftover rows before each test.
 beforeEach(() => {
-  Database.use((db) => db.delete(ActorRegistryTable).run())
+  clearTestTable(ActorRegistryTable)
 })
 
 /**

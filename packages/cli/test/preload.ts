@@ -128,6 +128,7 @@ await fs.mkdir(dir, { recursive: true })
 const fixtureRoot = await claimRoot(await fixtureBase(), ".mimocode-test-fixtures-")
 await fs.mkdir(fixtureRoot, { recursive: true })
 process.env["MIMOCODE_TEST_TMPDIR_ROOT"] = fixtureRoot
+process.env["MIMOCODE_TEST_FIXTURE_ROOT"] = fixtureRoot
 
 // outsideGit fixtures need a directory no checkout can contain; /tmp is that on
 // POSIX. Group them per process so a killed run's leftovers are reclaimable too.
@@ -310,8 +311,9 @@ delete process.env["MIMOCODE_SERVER_PASSWORD"]
 delete process.env["MIMOCODE_SERVER_USERNAME"]
 delete process.env["MIMOCODE_HOME"]
 
-// Use in-memory sqlite
+// Use in-memory sqlite and mark process as isolated before any src/ imports
 process.env["MIMOCODE_DB"] = ":memory:"
+process.env["MIMOCODE_TEST_ISOLATED"] = "1"
 
 // Now safe to import from src/
 const { Log } = await import("../src/util")
