@@ -17,14 +17,14 @@ This record covers both this registry and
 
 - Status: active
 - Canonical owner: fork `main`; inherited unchanged by `dev/compat`
-- Last reviewed: 2026-12-28
-- Upstream: `0435afc6d4baa958db409c4d9da2e3957e033e86`
-- Prior reviewed upstream: `ab58b8649af506895906ec22740ef079f9f0d5bd` ([2026-12-27 record](upstream-sync-2026-12-27-ab58b864.md))
-- Review completion: C01–C08 cover stream payloads, media, hooks, frozen prefixes, skill discovery and instance isolation. [Synchronization record](upstream-sync-2026-12-28-0435afc6.md).
-- Main behavior (runtime/tests): `344668c1d9730d8232ae2bb86da9854373cffac6`
-- Inherited compat behavior: `f949fd1862360a2a260d35e8a05dbd44fca8b1f9`
+- Last reviewed: 2026-12-30
+- Upstream: `ab82c93dcc044dffede97906134202ecb914b636`
+- Prior reviewed upstream: `0435afc6d4baa958db409c4d9da2e3957e033e86` ([2026-12-28 record](upstream-sync-2026-12-28-0435afc6.md))
+- Review completion: C01–C04 cover Global and database isolation, guarded test resets and RPC worker imports. [Synchronization record](upstream-sync-2026-12-30-ab82c93d.md).
+- Main behavior (runtime/tests): `c8c5aaf26f4af68923f551b9c2c7cf6714d435f9`
+- Inherited compat behavior: `ea8bd898fd745949bab2ad646f770a445cf706e2`
 - Bundled guidance content: `771f8f56993e47a822b7498a002723231a9f4994` (Python, DOCX and PPTX skills).
-- Prior fork `main` tip is `b4826a60536b48c31a462ab68380a3c4048ce35d`. Prior fork `dev/compat` tip is `d5529c8c6d432fe3117f102bdceda979934eb61f`.
+- Prior fork `main` tip is `328c7fc6957a9b578e71fc49fc531d574e9ababf`. Prior fork `dev/compat` tip is `915b3ad3f2ef4a3a809b1370e5d0c956ffe101bf`.
 - Complete code-difference audit: [2026-09-15 implementation closure](fork-difference-closure-2026-09-15.md), with fixed Git trees, per-file ownership, completed F01–F11 decisions and retained boundaries.
 - Original audit baseline: [2026-09-15 findings](fork-difference-audit-2026-09-15.md); its 529 file pairs, source snapshots and pre-implementation findings remain historical.
 - History: [fork-registry-history.md](fork-registry-history.md)

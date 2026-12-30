@@ -1598,6 +1598,15 @@ own source list remains the complete watch surface.
   `packages/**` paths. Root `bun run test` delegates to `packages/cli`, and root
   `script/generate.ts` rebuilds the SDK without formatting the repository; the
   OpenAPI tests check the runtime and generated documents.
+- Test isolation: the root and CLI preloads set `MIMOCODE_TEST_ISOLATED=1`
+  before loading runtime modules. The CLI keeps `MIMOCODE_TEST_FIXTURE_ROOT`
+  stable while outside-Git tests switch `MIMOCODE_TEST_TMPDIR_ROOT`.
+  Shared and CLI Global initialization and the database client, query and
+  migration commands check test paths before use. Whole-table resets go
+  through `packages/cli/test/fixture/db.ts` and require both the marker and
+  an isolated database, even outside a detected test process. See
+  `packages/shared/src/test-isolation.ts` and
+  `packages/cli/test/storage/test-isolation.test.ts`.
 - Test harness: the preload roots the process-wide data directory
   (`mimocode-test-data-<pid>`, holding the XDG directories and HOME) under the
   resolved `os.tmpdir()` and points `os.homedir()` at that home, because Bun
