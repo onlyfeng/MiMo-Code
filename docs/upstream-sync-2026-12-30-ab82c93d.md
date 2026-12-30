@@ -108,3 +108,47 @@ The review commits only change docs. Verify each remote tip against the
 corresponding runtime and test SHA with
 `git diff --quiet <source> <tip> -- . ':(exclude)docs'`.
 Tree equality cannot provide missing CI results.
+
+## Astra propagation on 2026-12-30
+
+The fork-only follow-up at 09:35 UTC selected main
+`7bb3aa3b63768e4e84c06cce4d593a8fd5d4ee7c` through compat
+`0177d213e07873c9e770ecd58bdfd50c7a1651e8` for Astra
+`8de0a0e987323f3193ae5d88795178b56975e9e6`. The seven missing commits
+since the starting compat tip above cover the same four capabilities.
+All other fork heads were already in Astra or in the selected compat history.
+No upstream baseline or shared review entry moved. Integration used a detached
+worktree to preserve the existing checkout and its untracked directory.
+
+The merge tree `b0876843d48a80374ea82e8fbeab76cdd020bc5b` was reproduced
+twice with separate Git indexes. Apply the binary diff from the common base
+to each parent onto the other parent. Both yield that exact tree. The only
+shared path was `test/session/attachment-blob.test.ts`. It retains all four
+hydrated replay checks and uses the guarded v2 queue reset. The Astra restart
+worker inherits the isolated roots and selects its own fixture database.
+The two Astra SQL journals, SDK, lockfile and DC-PROVIDER-002 behavior are
+unchanged. The process lock cleanup and direct RPC worker import are inherited.
+
+Local validation used the same Bun, Node, selector cleanup, package preloads
+and commands as above. Separate processes passed the 28-file affected set
+(275), process ownership (30), boot (14), benchmark (5), shared (6) and
+root (15). The focus run added session/attachment-blob to the four files
+above (101). Direct yargs probes for query, shell and migrate each raised
+UnisolatedTestDatabaseError before creating the disallowed database.
+Both package typechecks passed. Root lint reported 4,162 warnings and no
+errors. Additional CLI groups used `bun test --timeout 60000` without name
+filters, with paths relative to test/ as above.
+
+- session/astra and session/astra-hosted (124), including hard restart,
+  consecutive Persistent turns and hosted tool replay.
+- migration/merge, session/{prefix-snapshot,retry,fork-prefix-invariant,llm-request-prefix},
+  provider/transform and cli/tui/variant-resume (.tsx) (444).
+
+All nine groups passed with no failures or skips. The 1,014 passes include
+overlap. The merge commit `deda4515f415d94f042aec8c1b0489c3316801a7`
+was pushed to Astra. It had zero workflow runs, check runs and commit
+status entries. Astra is outside the push filters. Manual dispatch of
+lint.yml, typecheck.yml and test.yml each returned HTTP 422 with the same
+Actions-disabled message as above despite enabled repository permissions
+and active workflows. Hosted validation remains pending. This record alone
+changes no files outside docs.
