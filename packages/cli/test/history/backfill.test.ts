@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url"
 import { History } from "../../src/history"
 import { Instance } from "../../src/project/instance"
 import { provideTmpdirInstance } from "../fixture/fixture"
+import { resetHistoryTestTables } from "../fixture/db"
 import { testEffect } from "../lib/effect"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 
@@ -20,13 +21,7 @@ async function resetHistoryTestState() {
   await Instance.disposeAll()
   Database.close()
   stopIndexMigration(Database.Client())
-  Database.use((db) => {
-    db.delete(HistoryFtsTable).run()
-    db.delete(PartTable).run()
-    db.delete(MessageTable).run()
-    db.delete(SessionTable).run()
-    db.delete(ProjectTable).run()
-  })
+  await resetHistoryTestTables({ disposeInstances: false })
 }
 
 beforeEach(resetHistoryTestState)

@@ -6,6 +6,7 @@ import { Database } from "../../src/storage"
 import { History } from "../../src/history"
 import { backfillAll } from "./fixtures/seed-index"
 import { provideTmpdirInstance } from "../fixture/fixture"
+import { clearTestTablesByName } from "../fixture/db"
 import { testEffect } from "../lib/effect"
 
 // Opt-in, synthetic/in-memory only. Run from packages/cli:
@@ -43,7 +44,7 @@ for (const variant of cases.filter((x) => !process.env.HISTORY_BENCH_CASE || x =
         yield* measure(
           "seed_ms",
           Effect.sync(() => {
-            client.exec("DELETE FROM history_fts; DELETE FROM part; DELETE FROM message; DELETE FROM session;")
+            clearTestTablesByName(["history_fts", "part", "message", "session"])
             client
               .prepare(
                 "INSERT OR IGNORE INTO project(id,worktree,sandboxes,time_created,time_updated) VALUES(?,?,?,?,?)",
@@ -141,7 +142,18 @@ for (const variant of cases.filter((x) => !process.env.HISTORY_BENCH_CASE || x =
           .prepare("SELECT count(*) AS rows, sum(length(CAST(body AS BLOB))) AS body_bytes FROM history_fts")
           .get() as { rows: number; body_bytes: number }
         // backfill logs and swallows session errors: explicitly reject partial indexing.
-        expect(index.rows).toBe(count + (variant === "file" ? 0 : images))
+        expect(index.rows).toBe(count + images)
+        if (variant === "file") {
+          // File parts contribute searchable metadata without the inline image.
+          const row = client.prepare("SELECT body, body_idx, tool_name FROM history_fts WHERE part_id = ?")
+          for (let i = anchor - 3; i < anchor - 3 + images; i++) {
+            expect(row.get(`prt_${String(i).padStart(8, "0")}_media`)).toEqual({
+              body: "synthetic.png image/png",
+              body_idx: "synthetic.png image/png",
+              tool_name: null,
+            })
+          }
+        }
         expect(index.body_bytes).toBeLessThan(bytes * images)
         expect(outputBytes).toBeLessThan(20 * 1024)
         expect(mediaHits.every((h) => Buffer.byteLength(h.snippet) < 3200)).toBe(true)
@@ -160,7 +172,7 @@ for (const variant of cases.filter((x) => !process.env.HISTORY_BENCH_CASE || x =
             bun: Bun.version,
           }),
         )
-        client.exec("DELETE FROM history_fts; DELETE FROM part; DELETE FROM message; DELETE FROM session;")
+        clearTestTablesByName(["history_fts", "part", "message", "session"])
       }),
     ),
   )
