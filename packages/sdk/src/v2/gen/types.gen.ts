@@ -730,7 +730,7 @@ export type EventSessionTryBestDetected = {
 export type EventHookExecuted = {
   type: "hook.executed"
   properties: {
-    event: "actor.preStop" | "actor.postStop"
+    event: "actor.preStop" | "actor.postStop" | "session.preStop"
     hookID: string
     pluginName: string
     actorID: string
@@ -745,7 +745,7 @@ export type EventHookExecuted = {
 export type EventHookReactReentered = {
   type: "hook.react.reentered"
   properties: {
-    phase: "pre" | "post"
+    phase: "pre" | "post" | "session-pre"
     actorID: string
     agentType: string
     iteration: number
@@ -757,7 +757,7 @@ export type EventHookReactReentered = {
 export type EventHookReactMaxReached = {
   type: "hook.react.max_reached"
   properties: {
-    phase: "pre" | "post"
+    phase: "pre" | "post" | "session-pre"
     actorID: string
     agentType: string
   }
@@ -1187,7 +1187,7 @@ export type OutputFormatJsonSchema = {
 export type OutputFormat = OutputFormatText | OutputFormatJsonSchema
 
 export type HookProvenance = {
-  hookPhase: "pre" | "post"
+  hookPhase: "pre" | "post" | "session-pre"
   hookIteration: number
   pluginNames: Array<string>
   hookIDs: Array<string>
