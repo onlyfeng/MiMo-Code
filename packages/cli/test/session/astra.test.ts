@@ -52,6 +52,43 @@ const config = (url: string) => ({
 const toolNames = (body: Record<string, unknown>) =>
   z.array(z.object({ name: z.string().optional() })).parse(body.tools).map((item) => item.name)
 
+it.live("agent task clock overrides the model setting and preserves ordinary reasoning without a deadline", () =>
+  provideTmpdirServer(Effect.fnUntraced(function* ({ llm }) {
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessionID = (yield* sessions.create({ title: "Ordinary clock" })).id
+    yield* Effect.addFinalizer(() => prompt.cancel(sessionID))
+    yield* llm.tool("clock_curr_time", {})
+    yield* llm.text("Read the time.")
+    const result = yield* prompt.prompt({
+      sessionID, agent: "build", model: ref, variant: "xhigh",
+      parts: [{ type: "text", text: "Read the clock." }],
+    })
+    expect(result.info).toMatchObject({ finish: "stop" })
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(2)
+    for (const { body } of hits) {
+      expect(toolNames(body)).toEqual(expect.arrayContaining(["clock_curr_time", "clock_sleep"]))
+      expect(body.reasoning).toMatchObject({ effort: "xhigh" })
+      expect(body).not.toHaveProperty("enableTaskClock")
+      expect(body).not.toHaveProperty("taskClock")
+      expect(JSON.stringify(body.input)).not.toMatch(/<persistent_mode>|<current_time_reminder>/)
+    }
+    const parts = (yield* sessions.messages({ sessionID })).flatMap((message) => message.parts)
+    const call = parts.find((part) => part.type === "tool" && part.tool === "clock_curr_time")
+    if (call?.type !== "tool" || call.state.status !== "completed") throw new Error("Clock did not complete")
+    expect(JSON.parse(call.state.output)).toEqual({ current: expect.any(String) })
+  }), { config: (url) => {
+    const settings = config(url)
+    const provider = settings.provider.test
+    return {
+      ...settings,
+      agent: { build: { options: { enableTaskClock: true } } },
+      provider: { test: { ...provider, models: { alias: { ...provider.models.alias, options: { taskClock: false } } } } },
+    }
+  } }),
+)
+
 const limited = (url: string, duration: number) => {
   const settings = config(url)
   const model = settings.provider.test.models.alias

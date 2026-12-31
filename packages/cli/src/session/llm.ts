@@ -262,6 +262,7 @@ export type StreamInput = {
   astraUpdate?: Astra.ConfigurationUpdate & { route: string }
   onAstraBaseline?: (baseline: Astra.Baseline) => void
   astraExpiresAt?: number
+  genericTurnDeadline?: boolean
   astraHosted?: AstraHosted.Step
   astraDraw?: ReturnType<AstraHosted.Step["draw"]>
   tools: Record<string, Tool>
@@ -549,13 +550,16 @@ const live: Layer.Layer<
       const reserved = Astra.reserved(input.model, selected)
       const clock = Astra.selection(input.model, selected)
       const persistent = !input.small && !input.ephemeral ? input.astraPersistent : undefined
+      const deadlineMessage = input.astraHosted ? AstraHosted.expired : input.genericTurnDeadline ? AstraClock.turnExpired : AstraClock.expired
       if ((reserved && !clock && !input.small && !input.ephemeral) ||
         (persistent && (persistent !== clock?.mode || !language.provider.endsWith(".responses") ||
           (persistent === "hosted" && !input.astraHosted)))) {
         return yield* Effect.fail(new MessageV2.ModelError({ message: Astra.unavailable }))
       }
       if (input.astraExpiresAt != null && Date.now() >= input.astraExpiresAt) {
-        return yield* Effect.fail(new MessageV2.ModelError({ message: input.astraHosted ? AstraHosted.expired : AstraClock.expired }))
+        return yield* Effect.fail(new MessageV2.ModelError({
+          message: deadlineMessage,
+        }))
       }
       const variant =
         !input.small && (!reserved || persistent) && selected
@@ -574,6 +578,11 @@ const live: Layer.Layer<
         mergeDeep(input.agent.options),
       )
       const options: Record<string, any> = mergeDeep(ordinary, variant)
+      // These options are consumed by runLoop. Provider adapters may forward
+      // unknown options verbatim, so keep them out of the model request.
+      delete options.maxDurationMs
+      delete options.enableTaskClock
+      delete options.taskClock
       const configurationUpdate = persistent === "local" && clock?.configurationUpdate === true
       const ordinaryRoute = input.onAstraBaseline && Provider.languageCacheKey(input.model, item.options)
       const checkUpdate = () => {
@@ -968,7 +977,7 @@ const live: Layer.Layer<
                 // Plugin hooks and request preparation can consume the remaining budget.
                 checkUpdate()
                 if (input.astraExpiresAt != null && Date.now() >= input.astraExpiresAt)
-                  throw new MessageV2.ModelError({ message: input.astraHosted ? AstraHosted.expired : AstraClock.expired })
+                  throw new MessageV2.ModelError({ message: deadlineMessage })
                 const forwardRaw = params.includeRawChunks === true
                 params.includeRawChunks = true
                 const draw = input.astraDraw ?? input.astraHosted?.draw(false)

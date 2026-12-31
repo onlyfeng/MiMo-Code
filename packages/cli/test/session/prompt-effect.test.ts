@@ -429,6 +429,8 @@ const taskMetadataPlugin = Layer.succeed(
       Effect.succeed({ continue: false, contributingPluginNames: [], contributingHookIDs: [] }),
     triggerActorPostStop: () =>
       Effect.succeed({ continue: false, contributingPluginNames: [], contributingHookIDs: [] }),
+    triggerSessionPreStop: () =>
+      Effect.succeed({ continue: false, contributingPluginNames: [], contributingHookIDs: [] }),
   }),
 )
 

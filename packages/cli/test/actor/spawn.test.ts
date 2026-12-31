@@ -442,6 +442,8 @@ const pausePreStopPlugin = Layer.succeed(
         }
         return { continue: false, contributingPluginNames: [], contributingHookIDs: [] }
       }),
+    triggerSessionPreStop: () =>
+      Effect.succeed({ continue: false, contributingPluginNames: [], contributingHookIDs: [] }),
   }),
 )
 const pauseIt = testEffect(makeLayer(pausePreStopPlugin).pipe(Layer.provideMerge(ActorExecution.layer)))

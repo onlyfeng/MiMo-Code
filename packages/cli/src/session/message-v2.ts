@@ -609,10 +609,10 @@ const Base = z.object({
   agentID: z.string().optional(),
 })
 
-/** Plugin hook envelope: actor/spawn pre/post hook sends. */
+/** Plugin hook envelope: actor/spawn and root-session pre/post hook sends. */
 export const HookProvenance = z
   .object({
-    hookPhase: z.enum(["pre", "post"]),
+    hookPhase: z.enum(["pre", "post", "session-pre"]),
     hookIteration: z.number().int().nonnegative(),
     pluginNames: z.array(z.string()),
     hookIDs: z.array(z.string()),

@@ -102,6 +102,8 @@ describe("session.llm GitLab workflow system prompt", () => {
               Effect.succeed({ continue: false, contributingPluginNames: [], contributingHookIDs: [] }),
             triggerActorPostStop: () =>
               Effect.succeed({ continue: false, contributingPluginNames: [], contributingHookIDs: [] }),
+            triggerSessionPreStop: () =>
+              Effect.succeed({ continue: false, contributingPluginNames: [], contributingHookIDs: [] }),
           }),
         )
         const provider = ProviderTest.fake({
