@@ -73,6 +73,7 @@ export type MaxStepInput = {
   astraUpdate?: LLM.StreamInput["astraUpdate"]
   onAstraBaseline?: LLM.StreamInput["onAstraBaseline"]
   astraExpiresAt?: number
+  genericTurnDeadline?: boolean
   astraHosted?: LLM.StreamInput["astraHosted"]
   permission?: Permission.Ruleset
   /** Custom system additions (same array passed to handle.process). */
@@ -185,6 +186,7 @@ export const runCandidate = (input: MaxStepInput, index: number): Effect.Effect<
       astraHosted: input.astraHosted,
       astraDraw: candidate.astraDraw,
       astraExpiresAt: input.astraExpiresAt,
+      ...(input.genericTurnDeadline && { genericTurnDeadline: true }),
       sessionID: input.sessionID,
       parentSessionID: input.parentSessionID,
       model: input.model,
@@ -383,6 +385,7 @@ export const judge = (input: MaxStepInput, candidates: Candidate[]): Effect.Effe
       quietRetryDiagnostics: true,
       retryScope: "max-judge",
       astraExpiresAt: input.astraExpiresAt,
+      ...(input.genericTurnDeadline && { genericTurnDeadline: true }),
     })
 
     yield* Stream.runForEach(stream, (event: LLM.Event) => {
@@ -456,6 +459,7 @@ export const runMaxStep = (input: MaxStepInput): Effect.Effect<SessionProcessor.
         onAstraBaseline: input.onAstraBaseline,
         astraHosted: input.astraHosted,
         astraExpiresAt: input.astraExpiresAt,
+        ...(input.genericTurnDeadline && { genericTurnDeadline: true }),
         agent: input.agent,
         permission: input.permission,
         sessionID: input.sessionID,
@@ -522,6 +526,7 @@ export const runMaxStep = (input: MaxStepInput): Effect.Effect<SessionProcessor.
     return yield* input.handle.replay({
       commitHosted: winner.astraDraw?.commit,
       astraExpiresAt: input.astraExpiresAt,
+      ...(input.genericTurnDeadline && { genericTurnDeadline: true }),
       astraHosted: input.astraHosted,
       reasoning: winner.reasoning,
       reasoningMetadata: winner.reasoningMetadata,

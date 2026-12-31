@@ -49,6 +49,24 @@
 
 托管模式使用流式 HTTP 和 `store: false`，请求加密推理内容并关闭自动截断。MiMo 在同一轮中按顺序回传服务端的推理、消息、时钟及函数调用，另附已保存的客户端工具结果。切入托管模式时，已有对话通过 `configuration_update` 在新用户消息前启用时钟。切回普通档时，托管时间项不会进入普通请求。服务端没有确认首个截止时间时，MiMo 会停止，并阻止尚未执行的客户端函数。托管协议处于测试阶段，使用前请确认线路支持。
 
+## 普通模型的回合时限和停止检查
+
+普通回合可以单独启用本地时钟。下面的设置让 `build` 沿用所选模型的推理档位，允许调用 `clock_curr_time` 和 `clock_sleep`，并从本次运行开始限制后续调度。已经发出的请求或已经启动的工具可以在截止后返回。
+
+```json
+{
+  "agent": {
+    "build": {
+      "options": { "maxDurationMs": 900000, "enableTaskClock": true }
+    }
+  }
+}
+```
+
+`maxDurationMs` 和 `enableTaskClock` 分别生效。只启用时钟时，读时结果只包含当前 UTC 时间。设置可以来自模型的 `options`、代理的 `options` 或 `session.pre` 钩子的输出，后者依次覆盖前者。配置中的 `taskClock` 也是时钟开关。普通回合保持原有消息前缀，Astra Persistent 使用上节的专用配置。
+
+项目可以在 `.mimocode/hooks/` 注册 `session.preStop`，在根会话正常结束前检查交付物。钩子收到 `finalText`、`task_id` 和从零开始的 `iteration`。设置 `output.continue = true` 并填写 `output.reason` 会让模型继续处理该原因，每次运行最多续跑两次。新输入优先。单个停止钩子抛错或超过 5 秒时，MiMo 记录错误并继续处理其余钩子。
+
 ## 新增第三方提供方
 
 将以下示例合入 `mimocode.json` 或 `mimocode.jsonc`，用实际的 Responses API 基址替换示例地址，并在启动进程的环境中设置 `TEST_API_KEY`。配置了提供方白名单时也要加入对应的 ID。示例用 `test/alias` 选择模型，请求体里的模型名仍为 `gpt-6.3-astra`。

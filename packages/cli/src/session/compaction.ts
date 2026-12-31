@@ -320,6 +320,7 @@ export interface Interface {
     sessionID: SessionID
     auto: boolean
     astraExpiresAt?: number
+    genericTurnDeadline?: boolean
     overflow?: boolean
     agentID?: string
     /** A live full-context actor retains the tool and system profile it inherited. */
@@ -572,6 +573,7 @@ export const layer: Layer.Layer<
         permission: parentSession.permission,
         sessionID: input.sessionID,
         astraExpiresAt,
+        genericTurnDeadline: input.genericTurnDeadline,
         tools: frozen?.tools ? SessionPrefixSnapshot.restoreTools(frozen.tools) : {},
         // compat keeps its active-only membership (DC-CONTEXT-001); the
         // `as const` is main's type narrowing and is adopted.

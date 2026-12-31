@@ -8,6 +8,8 @@ import type {
   ActorPostStopInput,
   ActorStopOutput,
   ActorMatcher,
+  SessionPreStopInput,
+  SessionPreStopMatcher,
 } from "@mimo-ai/plugin"
 import { z } from "zod"
 import { matchesActor } from "./matcher"
@@ -95,7 +97,7 @@ export const HookEvent = {
   Executed: BusEvent.define(
     "hook.executed",
     z.object({
-      event: z.enum(["actor.preStop", "actor.postStop"]),
+      event: z.enum(["actor.preStop", "actor.postStop", "session.preStop"]),
       hookID: z.string(),
       pluginName: z.string(),
       actorID: z.string(),
@@ -109,7 +111,7 @@ export const HookEvent = {
   ReActReentered: BusEvent.define(
     "hook.react.reentered",
     z.object({
-      phase: z.enum(["pre", "post"]),
+      phase: z.enum(["pre", "post", "session-pre"]),
       actorID: z.string(),
       agentType: z.string(),
       iteration: z.number(),
@@ -120,7 +122,7 @@ export const HookEvent = {
   ReActMaxReached: BusEvent.define(
     "hook.react.max_reached",
     z.object({
-      phase: z.enum(["pre", "post"]),
+      phase: z.enum(["pre", "post", "session-pre"]),
       actorID: z.string(),
       agentType: z.string(),
     }),
@@ -172,7 +174,7 @@ export interface Interface {
     input: Input,
     output: Output,
   ) => Effect.Effect<Output>
-  readonly hasHook: (name: TriggerName) => Effect.Effect<boolean>
+  readonly hasHook: (name: TriggerName | "session.preStop") => Effect.Effect<boolean>
   readonly list: (options?: { initialize?: boolean }) => Effect.Effect<Hooks[]>
   readonly init: () => Effect.Effect<void>
   readonly reloadFileHooks: () => Effect.Effect<void>
@@ -181,6 +183,9 @@ export interface Interface {
   ) => Effect.Effect<ActorStopAggregatedDecision>
   readonly triggerActorPostStop: (
     input: ActorPostStopInput,
+  ) => Effect.Effect<ActorStopAggregatedDecision>
+  readonly triggerSessionPreStop: (
+    input: SessionPreStopInput,
   ) => Effect.Effect<ActorStopAggregatedDecision>
 }
 
@@ -678,6 +683,105 @@ export const layer = Layer.effect(
     const CIRCUIT_BREAKER_THRESHOLD = 3
     const hookFailures = new Map<string, number>()
 
+    const matchesSessionPreStop = (matcher: SessionPreStopMatcher | undefined, input: SessionPreStopInput): boolean => {
+      if (!matcher) return true
+      if (matcher.excludeAgents?.includes(input.agent)) return false
+      if (matcher.agents && !matcher.agents.includes(input.agent)) return false
+      if (matcher.filter) {
+        try {
+          if (!matcher.filter(input)) return false
+        } catch (err) {
+          log.warn("session.preStop matcher.filter threw; skipping hook", { error: errorMessage(err) })
+          return false
+        }
+      }
+      return true
+    }
+
+    const triggerSessionPreStop = Effect.fn("Plugin.triggerSessionPreStop")(function* (
+      input: SessionPreStopInput,
+    ) {
+      const s = yield* InstanceState.get(state)
+      const fh = yield* freshFileHooks
+      const reasons: string[] = []
+      const pluginNames: string[] = []
+      const hookIDs: string[] = []
+      const eventName = "session.preStop" as const
+
+      for (const entry of [...(s.hooksWithMeta ?? []), ...(fh.meta ?? [])]) {
+        const hook = entry?.hook
+        if (!isHookObject(hook)) continue
+        const reg = hook[eventName]
+        if (!reg) continue
+
+        const fn = typeof reg === "function" ? reg : reg.run
+        const matcher: SessionPreStopMatcher | undefined = typeof reg === "function" ? undefined : reg.matcher
+        const hookID = entry.hookIDFor(eventName)
+
+        if (!matchesSessionPreStop(matcher, input)) {
+          yield* bus.publish(HookEvent.Executed, {
+            event: eventName,
+            hookID,
+            pluginName: entry.pluginName,
+            actorID: input.agentID,
+            agentType: input.agent,
+            durationMs: 0,
+            outcome: "skipped",
+            continueRequested: false,
+            reasonLength: 0,
+          })
+          continue
+        }
+
+        const startedAt = Date.now()
+        const output: ActorStopOutput = { continue: false }
+        const succeeded = yield* Effect.tryPromise({ try: async () => fn(input, output), catch: (error) => error }).pipe(
+          Effect.timeout(HOOK_TIMEOUT_MS),
+          Effect.as(true),
+          Effect.catch((error) => {
+            log.error(`${eventName} hook failed`, { pluginName: entry.pluginName, hookID, error })
+            return bus.publish(Session.Event.Error, {
+              sessionID: input.sessionID as SessionID,
+              error: new NamedError.Unknown({
+                message: `${eventName} hook (${entry.pluginName}) failed: ${errorMessage(error)}`,
+              }).toObject(),
+            }).pipe(Effect.as(false))
+          }),
+        )
+        const requested = succeeded && output.continue === true
+        const reason = succeeded && typeof output.reason === "string" ? output.reason.trim() : ""
+        const durationMs = Date.now() - startedAt
+        yield* bus.publish(HookEvent.Executed, {
+          event: eventName,
+          hookID,
+          pluginName: entry.pluginName,
+          actorID: input.agentID,
+          agentType: input.agent,
+          durationMs,
+          outcome: succeeded ? "success" : "error",
+          continueRequested: requested,
+          reasonLength: reason.length,
+        })
+
+        if (requested && reason) {
+          reasons.push(reason)
+          pluginNames.push(entry.pluginName)
+          hookIDs.push(hookID)
+        } else if (requested) {
+          log.warn(`${eventName} hook returned continue=true without reason; ignored`, {
+            pluginName: entry.pluginName,
+          })
+        }
+      }
+
+      return {
+        continue: reasons.length > 0,
+        reason: reasons.join("\n\n") || undefined,
+        contributingPluginNames: pluginNames,
+        contributingHookIDs: hookIDs,
+      } satisfies ActorStopAggregatedDecision
+    })
+
     const trigger = Effect.fn("Plugin.trigger")(function* <
       Name extends TriggerName,
       Input = Parameters<Required<Hooks>[Name]>[0],
@@ -757,14 +861,18 @@ export const layer = Layer.effect(
       return output
     })
 
-    const hasHook = Effect.fn("Plugin.hasHook")(function* (name: TriggerName) {
+    const hasHook = Effect.fn("Plugin.hasHook")(function* (name: TriggerName | "session.preStop") {
+      const registered = (hook: Hooks | undefined) => {
+        const value = hook?.[name]
+        return typeof value === "function" || (name === "session.preStop" && typeof value?.run === "function")
+      }
       const s = yield* InstanceState.get(state)
       for (const entry of s.hooksWithMeta ?? []) {
-        if (typeof entry?.hook?.[name] === "function") return true
+        if (registered(entry?.hook)) return true
       }
       const fh = yield* freshFileHooks
       for (const entry of fh.meta ?? []) {
-        if (typeof entry?.hook?.[name] === "function") return true
+        if (registered(entry?.hook)) return true
       }
       return false
     })
@@ -784,7 +892,16 @@ export const layer = Layer.effect(
       yield* InstanceState.invalidate(fileHookState)
     })
 
-    return Service.of({ trigger, hasHook, list, init, reloadFileHooks, triggerActorPreStop, triggerActorPostStop })
+    return Service.of({
+      trigger,
+      hasHook,
+      list,
+      init,
+      reloadFileHooks,
+      triggerActorPreStop,
+      triggerActorPostStop,
+      triggerSessionPreStop,
+    })
   }),
 )
 

@@ -125,6 +125,8 @@ const plugin = Layer.succeed(
       Effect.succeed({ continue: false, contributingPluginNames: [], contributingHookIDs: [] }),
     triggerActorPostStop: () =>
       Effect.succeed({ continue: false, contributingPluginNames: [], contributingHookIDs: [] }),
+    triggerSessionPreStop: () =>
+      Effect.succeed({ continue: false, contributingPluginNames: [], contributingHookIDs: [] }),
   }),
 )
 const metricEvents: z.infer<typeof Metrics.ToolCall.properties>[] = []

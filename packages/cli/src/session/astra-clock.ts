@@ -24,6 +24,20 @@ export interface Timing {
 }
 
 export const expired = "The local Astra Persistent time limit has been reached. Start a new turn to continue."
+export const turnExpired = "The turn wall-clock time limit has been reached. Start a new turn to continue."
+
+export function turnDeadline(start: number, ...durations: unknown[]) {
+  for (const duration of durations) {
+    if (typeof duration !== "number" || !Number.isFinite(duration)) continue
+    const end = start + Math.floor(duration)
+    if (end > start && Number.isFinite(new Date(end).getTime())) return end
+  }
+}
+
+export function taskClockEnabled(options?: Record<string, unknown>) {
+  if (typeof options?.enableTaskClock === "boolean") return options.enableTaskClock
+  if (typeof options?.taskClock === "boolean") return options.taskClock
+}
 
 // Recheck fixed wall-clock limits in bounded slices so OS sleep or clock jumps
 // cannot overshoot an explicit turn cutoff.
@@ -227,8 +241,8 @@ export function wait(ms: number, signal: AbortSignal, input?: Effect.Effect<void
   })
 }
 
-export const tools = Effect.fn("AstraClock.tools")(function* (time: Timing, input?: Effect.Effect<void>) {
-  const deadline = new Date(time.deadline).toISOString()
+export const tools = Effect.fn("AstraClock.tools")(function* (time: { deadline?: number; expiresAt?: number }, input?: Effect.Effect<void>) {
+  const deadline = time.deadline == null ? undefined : new Date(time.deadline).toISOString()
   const read = yield* Tool.define("clock_curr_time", Effect.succeed({
     description: "Read the local UTC clock and the current task deadline.",
     parameters: z.strictObject({}),

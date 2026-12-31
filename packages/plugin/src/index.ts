@@ -303,6 +303,36 @@ export type ActorPostStopRegistration =
   | ActorPostStopHook
   | { matcher?: ActorMatcher; run: ActorPostStopHook }
 
+export type SessionPreStopMatcher = {
+  /** Whitelist of agent names (e.g. ["build"]). */
+  agents?: string[]
+  /** Blacklist of agent names. */
+  excludeAgents?: string[]
+  /** Optional custom predicate on the stop context. */
+  filter?: (input: SessionPreStopInput) => boolean
+}
+
+export type SessionPreStopInput = {
+  sessionID: string
+  agentID: string
+  agent: string
+  messageID: string
+  assistantMessageID: string
+  finalText?: string
+  finish?: string
+  task_id?: string
+  iteration: number
+}
+
+export type SessionPreStopHook = (
+  input: SessionPreStopInput,
+  output: ActorStopOutput,
+) => Promise<void>
+
+export type SessionPreStopRegistration =
+  | SessionPreStopHook
+  | { matcher?: SessionPreStopMatcher; run: SessionPreStopHook }
+
 /**
  * Wire-format part inside a trajectory. Mirrors MessageV2.Part with full
  * field-level fidelity for replay: `id`, `time`, `metadata`, `source`,
@@ -467,7 +497,15 @@ export interface Hooks {
     output: { parts: Part[] },
   ) => Promise<void>
   "tool.execute.before"?: (
-    input: { tool: string; sessionID: string; callID: string },
+    input: {
+      tool: string
+      sessionID: string
+      callID: string
+      agentID?: string
+      agent?: string
+      messageID?: string
+      task_id?: string
+    },
     output: { args: any; cancel?: boolean; cancelReason?: string },
   ) => Promise<void>
   "shell.env"?: (
@@ -475,7 +513,16 @@ export interface Hooks {
     output: { env: Record<string, string> },
   ) => Promise<void>
   "tool.execute.after"?: (
-    input: { tool: string; sessionID: string; callID: string; args: any },
+    input: {
+      tool: string
+      sessionID: string
+      callID: string
+      args: any
+      agentID?: string
+      agent?: string
+      messageID?: string
+      task_id?: string
+    },
     output: {
       title: string
       output: string
@@ -550,13 +597,28 @@ export interface Hooks {
    */
   "actor.postStop"?: ActorPostStopRegistration
   /**
+   * Fires when a root primary session (`agentID === "main"`, no `parentID`) is
+   * about to finish a normal stop turn (before `goalGate` and inbox settlement).
+   * Set `output.continue = true` with `output.reason = "..."` to inject a
+   * synthetic hook continuation message and re-enter the loop (bounded by
+   * `MAX_SESSION_PRE_REACT`).
+   */
+  "session.preStop"?: SessionPreStopRegistration
+  /**
    * Fires once when SessionPrompt.runLoop starts (before the first LLM step).
    * Fires for every agent slice — main and any subagent that drives its own runLoop.
    * Set `output.cancel = true` to abort the run without calling the model.
    */
   "session.pre"?: (
     input: { sessionID: string; agentID: string; task_id?: string },
-    output: { cancel?: boolean; cancelReason?: string },
+    output: {
+      cancel?: boolean
+      cancelReason?: string
+      /** Optional model-agnostic wall-clock budget (ms) for this runLoop invocation. */
+      maxDurationMs?: number
+      /** Optional opt-in pull-based clock_curr_time / clock_sleep tools without prompt reminders or effort changes. */
+      enableTaskClock?: boolean
+    },
   ) => Promise<void>
   /**
    * Fires once when SessionPrompt.runLoop finishes — guaranteed to fire even on

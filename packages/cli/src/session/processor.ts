@@ -143,7 +143,7 @@ export type ProposedToolCall = {
  * processor can replay it: lay down the reasoning/text parts and actually
  * execute the tool calls via the execute-bearing tools.
  */
-export type ReplayInput = Pick<LLM.StreamInput, "astraExpiresAt" | "astraHosted"> & {
+export type ReplayInput = Pick<LLM.StreamInput, "astraExpiresAt" | "astraHosted" | "genericTurnDeadline"> & {
   commitHosted?: () => void
   reasoning?: string
   reasoningMetadata?: Record<string, any>
@@ -363,12 +363,12 @@ export const layer: Layer.Layer<
       // so capturing inside the event handler can be too late.
       const initialSnapshot = yield* snapshot.track()
       const toolGate = new ToolGate()
-      let clock: Pick<LLM.StreamInput, "astraExpiresAt" | "astraHosted"> | undefined
+      let clock: Pick<LLM.StreamInput, "astraExpiresAt" | "astraHosted" | "genericTurnDeadline"> | undefined
       const checkToolTime = Effect.suspend(() => {
         const deadline = clock?.astraHosted?.cutoff ?? clock?.astraExpiresAt
         if (deadline == null || Date.now() < deadline) return Effect.void
         return Effect.fail(new MessageV2.ModelError({
-          message: clock?.astraHosted ? AstraHosted.expired : AstraClock.expired,
+          message: clock?.astraHosted ? AstraHosted.expired : clock?.genericTurnDeadline ? AstraClock.turnExpired : AstraClock.expired,
           metadata: { astraDeadline: "true" },
         }))
       })

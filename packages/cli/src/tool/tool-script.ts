@@ -1148,7 +1148,15 @@ export const ToolScriptTool = Tool.define(
                 const beforeOutput: { args: unknown; cancel?: boolean; cancelReason?: string } = { args: toolArgs }
                 yield* plugin.trigger(
                   "tool.execute.before",
-                  { tool: def?.id ?? id, sessionID: ctx.sessionID, callID: subCtx.callID },
+                  {
+                    tool: def?.id ?? id,
+                    sessionID: ctx.sessionID,
+                    callID: subCtx.callID,
+                    agentID: ctx.actorID ?? "main",
+                    agent: ctx.agent,
+                    messageID: ctx.messageID,
+                    task_id: ctx.taskId,
+                  },
                   beforeOutput,
                 )
                 if (beforeOutput.cancel) {
@@ -1174,7 +1182,16 @@ export const ToolScriptTool = Tool.define(
                 const output = yield* input.execute(beforeOutput.args)
                 yield* plugin.trigger(
                   "tool.execute.after",
-                  { tool: def?.id ?? id, sessionID: ctx.sessionID, callID: subCtx.callID, args: beforeOutput.args },
+                  {
+                    tool: def?.id ?? id,
+                    sessionID: ctx.sessionID,
+                    callID: subCtx.callID,
+                    args: beforeOutput.args,
+                    agentID: ctx.actorID ?? "main",
+                    agent: ctx.agent,
+                    messageID: ctx.messageID,
+                    task_id: ctx.taskId,
+                  },
                   output,
                 )
                 yield* bus

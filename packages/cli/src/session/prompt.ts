@@ -299,6 +299,8 @@ export function buildLoopStreakReminderText(threshold: number): string {
  * TODO: lift to mimocode.json config (e.g. session.maxGoalReact).
  */
 const MAX_GOAL_REACT = 12
+/** Cap on deterministic `session.preStop` hook re-entries per root runLoop invocation. */
+export const MAX_SESSION_PRE_REACT = 2
 
 /**
  * Number of consecutive finished assistant steps with an identical action
@@ -2303,7 +2305,15 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 const beforeOutput: { args: any; cancel?: boolean; cancelReason?: string } = { args }
                 yield* plugin.trigger(
                   "tool.execute.before",
-                  { tool: item.id, sessionID: ctx.sessionID, callID: ctx.callID },
+                  {
+                    tool: item.id,
+                    sessionID: ctx.sessionID,
+                    callID: ctx.callID,
+                    agentID: input.agentID ?? "main",
+                    agent: input.agent.name,
+                    messageID: ctx.messageID,
+                    task_id: input.task_id,
+                  },
                   beforeOutput,
                 )
                 if (beforeOutput.cancel) {
@@ -2345,7 +2355,16 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 yield* ToolSettlement.record(ctx.callID, Effect.succeed(output))
                 yield* plugin.trigger(
                   "tool.execute.after",
-                  { tool: item.id, sessionID: ctx.sessionID, callID: ctx.callID, args: beforeOutput.args },
+                  {
+                    tool: item.id,
+                    sessionID: ctx.sessionID,
+                    callID: ctx.callID,
+                    args: beforeOutput.args,
+                    agentID: input.agentID ?? "main",
+                    agent: input.agent.name,
+                    messageID: ctx.messageID,
+                    task_id: input.task_id,
+                  },
                   output,
                 )
                 // These tools report failures as structured results rather than throwing.
@@ -2503,7 +2522,15 @@ End your turn by requesting a necessary clarification or by submitting the finis
               const mcpBeforeOutput: { args: any; cancel?: boolean; cancelReason?: string } = { args }
               yield* plugin.trigger(
                 "tool.execute.before",
-                { tool: key, sessionID: ctx.sessionID, callID: opts.toolCallId },
+                {
+                  tool: key,
+                  sessionID: ctx.sessionID,
+                  callID: opts.toolCallId,
+                  agentID: input.agentID ?? "main",
+                  agent: input.agent.name,
+                  messageID: ctx.messageID,
+                  task_id: input.task_id,
+                },
                 mcpBeforeOutput,
               )
               if (mcpBeforeOutput.cancel) {
@@ -2608,7 +2635,16 @@ End your turn by requesting a necessary clarification or by submitting the finis
               })))
               yield* plugin.trigger(
                 "tool.execute.after",
-                { tool: key, sessionID: ctx.sessionID, callID: opts.toolCallId, args: mcpBeforeOutput.args },
+                {
+                  tool: key,
+                  sessionID: ctx.sessionID,
+                  callID: opts.toolCallId,
+                  args: mcpBeforeOutput.args,
+                  agentID: input.agentID ?? "main",
+                  agent: input.agent.name,
+                  messageID: ctx.messageID,
+                  task_id: input.task_id,
+                },
                 result,
               )
 
@@ -3001,17 +3037,56 @@ End your turn by requesting a necessary clarification or by submitting the finis
           time: { start: Date.now() },
         },
       })
+      const subtaskBeforeOutput: { args: typeof taskArgs; cancel?: boolean; cancelReason?: string } = { args: taskArgs }
       yield* plugin.trigger(
         "tool.execute.before",
-        { tool: ActorTool.id, sessionID, callID: part.id },
-        { args: taskArgs },
+        {
+          tool: ActorTool.id,
+          sessionID,
+          callID: part.id,
+          agentID: lastUser.agentID ?? "main",
+          agent: lastUser.agent,
+          messageID: assistantMessage.id,
+          task_id: lastUser.task_id,
+        },
+        subtaskBeforeOutput,
       )
+      if (subtaskBeforeOutput.cancel) {
+        const cancelMsg = subtaskBeforeOutput.cancelReason || "Tool call cancelled by hook"
+        assistantMessage.finish = "tool-calls"
+        assistantMessage.time.completed = Date.now()
+        yield* sessions.updateMessage(assistantMessage)
+        part = yield* sessions.updatePart({
+          ...part,
+          state: {
+            status: "error",
+            error: cancelMsg,
+            time: {
+              start: part.state.status === "running" ? part.state.time.start : Date.now(),
+              end: Date.now(),
+            },
+            input: subtaskBeforeOutput.args,
+          },
+        } satisfies MessageV2.ToolPart)
+        yield* bus
+          .publish(Metrics.ToolCall, {
+            sessionID,
+            tool_name: ActorTool.id,
+            input_bytes: Metrics.jsonByteLength(subtaskBeforeOutput.args),
+            output_bytes: 0,
+            tool_call_id: part.callID,
+            tool_call_status: "cancelled",
+          })
+          .pipe(Effect.ignore)
+        return
+      }
 
-      const taskAgent = yield* agents.get(task.agent)
+      const toolAgent = subtaskBeforeOutput.args.operation.subagent_type
+      const taskAgent = yield* agents.get(toolAgent)
       if (!taskAgent) {
         const available = (yield* agents.list()).filter((a) => !a.hidden).map((a) => a.name)
         const hint = available.length ? ` Available agents: ${available.join(", ")}` : ""
-        const error = new NamedError.Unknown({ message: `Agent not found: "${task.agent}".${hint}` })
+        const error = new NamedError.Unknown({ message: `Agent not found: "${toolAgent}".${hint}` })
         yield* bus.publish(Session.Event.Error, { sessionID, error: error.toObject() })
         throw error
       }
@@ -3020,10 +3095,10 @@ End your turn by requesting a necessary clarification or by submitting the finis
       const taskAbort = new AbortController()
       const runApproval = yield* RunApproval.current
       const result = yield* Effect.gen(function* () {
-        if (input.deadlineReached()) return yield* Effect.fail(new Error("Astra Persistent deadline reached"))
-        return yield* actorTool.execute(taskArgs, {
+        if (input.deadlineReached()) return yield* Effect.fail(new Error("Turn deadline reached"))
+        return yield* actorTool.execute(subtaskBeforeOutput.args, {
           runApproval,
-          agent: task.agent,
+          agent: toolAgent,
           messageID: assistantMessage.id,
           sessionID,
           abort: taskAbort.signal,
@@ -3087,7 +3162,16 @@ End your turn by requesting a necessary clarification or by submitting the finis
 
       yield* plugin.trigger(
         "tool.execute.after",
-        { tool: ActorTool.id, sessionID, callID: part.id, args: taskArgs },
+        {
+          tool: ActorTool.id,
+          sessionID,
+          callID: part.id,
+          args: subtaskBeforeOutput.args,
+          agentID: lastUser.agentID ?? "main",
+          agent: lastUser.agent,
+          messageID: assistantMessage.id,
+          task_id: lastUser.task_id,
+        },
         result,
       )
 
@@ -4972,6 +5056,10 @@ End your turn by requesting a necessary clarification or by submitting the finis
         // prose text instead of a structured tool_use). Local to runLoop so each
         // fresh user turn starts clean.
         let textToolCallRetries = 0
+        let sessionPreStopIterations = 0
+        const runStartMs = Date.now()
+        let hookMaxDurationMs: number | undefined
+        let hookEnableTaskClock: boolean | undefined
         let runFirstUserID: MessageID | undefined
         let astraTime: AstraClock.Turn | undefined
         let astraExpiresAt: number | undefined
@@ -5452,6 +5540,115 @@ End your turn by requesting a necessary clarification or by submitting the finis
           return true
         })
 
+
+        // A newer user or accepted inbox receipt owns the next step, including
+        // input accepted while an asynchronous stop hook is running.
+        const sessionPreStopGate = Effect.fn("SessionPrompt.sessionPreStopGate")(function* (
+          lastUser: MessageV2.User,
+          assistant: MessageV2.Assistant,
+          inputRevision: number,
+        ) {
+          if (resolvedAgentID !== "main" || session.parentID) return false
+          if (assistant.finish !== "stop" && !(assistant.structured !== undefined && assistant.finish === "tool-calls")) return false
+          if (assistant.error || assistant.summary || deadlineReached()) return false
+          if (!(yield* plugin.hasHook("session.preStop"))) return false
+          const superseded = Effect.gen(function* () {
+            const controller = inboxControllerRef.current
+            if (controller && (yield* controller.observeInput({ sessionID, agentID: resolvedAgentID }, -1)) > inputRevision) return true
+            return !(yield* latestUserIs(lastUser.id))
+          })
+          if (yield* superseded) return true
+
+          const decision = yield* plugin.triggerSessionPreStop({
+            sessionID,
+            agentID: resolvedAgentID,
+            agent: lastUser.agent,
+            messageID: lastUser.id,
+            assistantMessageID: assistant.id,
+            finalText: assistantFinalText(assistant, MessageV2.parts(assistant.id)),
+            finish: assistant.finish,
+            task_id: lastUser.task_id,
+            iteration: sessionPreStopIterations,
+          })
+
+          if (yield* superseded) return true
+          if (deadlineReached()) return false
+          if (!decision.continue || !decision.reason) return false
+
+          if (sessionPreStopIterations >= MAX_SESSION_PRE_REACT) {
+            yield* bus.publish(Plugin.HookEvent.ReActMaxReached, {
+              phase: "session-pre",
+              actorID: resolvedAgentID,
+              agentType: lastUser.agent,
+            })
+            yield* slog.warn("session.preStop hit MAX_SESSION_PRE_REACT cap; allowing stop", {
+              sessionID,
+              count: sessionPreStopIterations,
+            })
+            return false
+          }
+
+          const nextIteration = sessionPreStopIterations + 1
+          const reentry: MessageV2.User = {
+            id: MessageID.ascending(),
+            role: "user",
+            sessionID,
+            agentID: lastUser.agentID,
+            agent: lastUser.agent,
+            model: lastUser.model,
+            tools: lastUser.tools,
+            format: lastUser.format,
+            task_id: lastUser.task_id,
+            source: "hook",
+            provenance: {
+              hookPhase: "session-pre",
+              hookIteration: nextIteration,
+              pluginNames: decision.contributingPluginNames,
+              hookIDs: decision.contributingHookIDs,
+            },
+            time: { created: Date.now() },
+          }
+          const created = yield* commitContinuation(
+            {
+              expectedUserID: lastUser.id,
+              message: reentry,
+              parts: [
+                {
+                  id: PartID.ascending(),
+                  messageID: reentry.id,
+                  sessionID,
+                  type: "text",
+                  synthetic: true,
+                  text: [
+                    "<system-reminder>",
+                    "Session pre-stop check reported remaining requirements before completing this turn:",
+                    decision.reason,
+                    "</system-reminder>",
+                  ].join("\n"),
+                } satisfies MessageV2.TextPart,
+              ],
+            },
+            assistant,
+          )
+          if (created == null) return false
+          if (!created) return true
+
+          sessionPreStopIterations = nextIteration
+          yield* bus.publish(Plugin.HookEvent.ReActReentered, {
+            phase: "session-pre",
+            actorID: resolvedAgentID,
+            agentType: lastUser.agent,
+            iteration: nextIteration,
+            triggeredByPlugins: decision.contributingPluginNames,
+            reasonPreview: decision.reason.slice(0, 200),
+          })
+          yield* slog.info("session.preStop requested continuation; re-entering", {
+            sessionID,
+            iteration: nextIteration,
+            plugins: decision.contributingPluginNames,
+          })
+          return true
+        })
 
         // Goal stop-condition gate (main agent only). Before honoring a stop,
         // an independent judge model reads the transcript and decides whether
@@ -6356,6 +6553,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
             const preSession = {
               cancel: undefined as boolean | undefined,
               cancelReason: undefined as string | undefined,
+              maxDurationMs: undefined as number | undefined,
+              enableTaskClock: undefined as boolean | undefined,
             }
             yield* plugin.trigger(
               "session.pre",
@@ -6370,6 +6569,10 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   message: preSession.cancelReason ?? "Session cancelled by plugin",
                 }),
               )
+            }
+            hookMaxDurationMs = preSession.maxDurationMs
+            if (typeof preSession.enableTaskClock === "boolean") {
+              hookEnableTaskClock = preSession.enableTaskClock
             }
           }
           const usageRecovered = !!lastFinished && MessageV2.usageRecovered(msgs, lastFinished)
@@ -6482,6 +6685,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 subagentWaitUser = lastUser
                 continue
               }
+              if (classification.type === "final" && (yield* sessionPreStopGate(lastUser, lastAssistant, inputRevision))) continue
               if (yield* goalGate(lastUser, lastAssistant)) continue
               if (classification.type === "final" && runFirstUserID)
                 yield* clearTurnRetryRecords(sessionID, resolvedAgentID, runFirstUserID)
@@ -6572,6 +6776,13 @@ End your turn by requesting a necessary clarification or by submitting the finis
             savedClock = saved.mode
             astraExpiresAt = saved.cutoff
           }
+          const persistentClock = resolvedAgentID === "main" && !session.parentID
+            ? Astra.selection(model, lastUser.model.variant)
+            : undefined
+          const genericExpiresAt = persistentClock ? undefined : AstraClock.turnDeadline(
+            runStartMs, hookMaxDurationMs, agent?.options?.maxDurationMs, model.options?.maxDurationMs,
+          )
+          if (!persistentClock && !savedClock) astraExpiresAt = genericExpiresAt
           const expired = deadlineReached()
           if (expired) skipOverflowCheck = true
 
@@ -6588,7 +6799,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
           // Detect compaction boundary: if the last user message has a compaction
           // part, route to compact.process() instead of the normal LLM flow.
           const lastUserMsgForCompaction = msgs.findLast((m) => m.info.role === "user")
-          if (lastUserMsgForCompaction?.parts.some((p) => p.type === "compaction")) {
+          if (!(genericExpiresAt != null && expired) && lastUserMsgForCompaction?.parts.some((p) => p.type === "compaction")) {
             const compactionPart = lastUserMsgForCompaction.parts.find(
               (p): p is MessageV2.CompactionPart => p.type === "compaction",
             )
@@ -6597,6 +6808,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
             const result = yield* compaction.process({
               parentID: lastUser.id,
               astraExpiresAt,
+              genericTurnDeadline: genericExpiresAt != null,
               onUserCommitted: recoveryCommitted(lastUser.id),
               messages: allMsgs,
               sessionID,
@@ -6936,7 +7148,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 }
 
                 const primary = resolvedAgentID === "main" && !session.parentID && !forkCtx
-                const clock = primary ? Astra.selection(model, lastUser.model.variant) : undefined
+                const clock = primary ? persistentClock : undefined
                 const activeClock = astraTime ? "local" : hostedUser ? "hosted" : savedClock
                 if (activeClock && (clock || savedClock) && clock?.mode !== activeClock) {
                   yield* writeModelError({ assistant: handle.message, reason: savedClock === "unreadable"
@@ -6977,12 +7189,21 @@ End your turn by requesting a necessary clarification or by submitting the finis
                   if (primary) astraTurnReminders.delete(sessionID)
                 }
                 hostedUser = hosted ? lastUser.id : undefined
+                astraExpiresAt = timing?.expiresAt ?? hosted?.cutoff ?? genericExpiresAt
                 if ((timing?.expiresAt != null && timing.now >= timing.expiresAt) || hosted?.expired) {
                   yield* writeModelError({ assistant: handle.message, reason: hosted ? AstraHosted.expired : AstraClock.expired })
                   return "break" as const
                 }
-                const turnTools = timing
-                  ? yield* AstraClock.tools(timing, awaitNewInput({ sessionID, agentID: resolvedAgentID })).pipe(
+                if (genericExpiresAt != null && Date.now() >= genericExpiresAt) {
+                  yield* writeModelError({ assistant: handle.message, reason: AstraClock.turnExpired, astraDeadline: true })
+                  return "break" as const
+                }
+                const enableGenericClock = !clock && (
+                  hookEnableTaskClock ?? AstraClock.taskClockEnabled(agent?.options) ?? AstraClock.taskClockEnabled(model.options)
+                )
+                const effectiveClockTiming = timing ?? (enableGenericClock ? { deadline: genericExpiresAt, expiresAt: genericExpiresAt } : undefined)
+                const turnTools = effectiveClockTiming
+                  ? yield* AstraClock.tools(effectiveClockTiming, awaitNewInput({ sessionID, agentID: resolvedAgentID })).pipe(
                       Effect.provideService(Agent.Service, agents),
                       Effect.provideService(Truncate.Service, truncate),
                     )
@@ -7421,6 +7642,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
                       messages: [...modelMsgs, ...dispatchSyntheticMessages],
                       mergeTurnContextIntoLastUser: true,
                       tools: forkTools,
+                      astraExpiresAt: genericExpiresAt,
+                      genericTurnDeadline: genericExpiresAt != null,
                       activeTools: activeTools.filter(
                         (id) =>
                           forkTools[id] &&
@@ -7770,7 +7993,8 @@ End your turn by requesting a necessary clarification or by submitting the finis
                     effort: reminders.state.configurationUpdate.effort,
                     clocks: resolvedTools.turnToolIDs,
                   } : undefined,
-                  astraExpiresAt: timing?.expiresAt ?? hosted?.cutoff,
+                  astraExpiresAt: timing?.expiresAt ?? hosted?.cutoff ?? genericExpiresAt,
+                  genericTurnDeadline: genericExpiresAt != null,
                   astraHosted: hosted,
                   model,
                   toolChoice: isLastStep ? ("none" as const) : format.type === "json_schema" ? ("required" as const) : undefined,
@@ -7885,14 +8109,16 @@ End your turn by requesting a necessary clarification or by submitting the finis
                 )
 
                 // The first hosted response can establish the cutoff during this step.
-                astraExpiresAt = timing?.expiresAt ?? hosted?.cutoff
+                astraExpiresAt = timing?.expiresAt ?? hosted?.cutoff ?? genericExpiresAt
                 if (result === "superseded") return "continue" as const
                 if (result === "overflow" && deadlineReached()) {
                   if (handle.message.finish !== "stop") {
                     // This completed step cannot be continued with a fresh budget.
                     handle.message.finish = "error"
                     yield* writeModelError({
-                      assistant: handle.message, reason: hosted ? AstraHosted.expired : AstraClock.expired, astraDeadline: true,
+                      assistant: handle.message,
+                      reason: hosted ? AstraHosted.expired : timing ? AstraClock.expired : AstraClock.turnExpired,
+                      astraDeadline: true,
                     })
                   }
                   return "break" as const
@@ -8170,6 +8396,10 @@ End your turn by requesting a necessary clarification or by submitting the finis
           if (outcome === "break") {
             if (structured !== undefined && !handle.message.error && (yield* waitForSubagents(inputRevision, lastUser))) {
               subagentWaitUser = lastUser
+              structured = undefined
+              continue
+            }
+            if ((terminal.type === "final" || handle.message.structured !== undefined) && (yield* sessionPreStopGate(lastUser, handle.message, inputRevision))) {
               structured = undefined
               continue
             }
