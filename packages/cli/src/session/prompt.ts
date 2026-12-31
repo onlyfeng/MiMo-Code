@@ -5557,7 +5557,9 @@ End your turn by requesting a necessary clarification or by submitting the finis
             if (controller && (yield* controller.observeInput({ sessionID, agentID: resolvedAgentID }, -1)) > inputRevision) return true
             return !(yield* latestUserIs(lastUser.id))
           })
-          if (yield* superseded) return true
+          // The claim scheduler owns newer input. A noReply message may be
+          // persisted beyond this run's frontier and never be selectable here.
+          if (yield* superseded) return false
 
           const decision = yield* plugin.triggerSessionPreStop({
             sessionID,
@@ -5571,7 +5573,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
             iteration: sessionPreStopIterations,
           })
 
-          if (yield* superseded) return true
+          if (yield* superseded) return false
           if (deadlineReached()) return false
           if (!decision.continue || !decision.reason) return false
 
@@ -5630,8 +5632,7 @@ End your turn by requesting a necessary clarification or by submitting the finis
             },
             assistant,
           )
-          if (created == null) return false
-          if (!created) return true
+          if (!created) return false
 
           sessionPreStopIterations = nextIteration
           yield* bus.publish(Plugin.HookEvent.ReActReentered, {
